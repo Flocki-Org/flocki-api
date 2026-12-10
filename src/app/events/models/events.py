@@ -213,12 +213,8 @@ class PlanItemInput(BaseModel):
     duration_minutes: Optional[int] = Field(None, ge=0, le=600)
     notes: Optional[str] = None
 
-    @model_validator(mode="after")
-    def song_needs_song(self):
-        if self.item_type == "song" and not self.song_id and not self.title:
-            raise ValueError("A song item needs a song from the library or a title")
-        return self
-
+    def is_unfilled_song(self) -> bool:
+        return self.item_type == "song" and not self.song_id and not (self.title or "").strip()
 
 class PlanItemView(PlanItemInput):
     id: int
@@ -263,6 +259,14 @@ class NamedTemplateView(NamedTemplateSummary):
 class PlanInput(BaseModel):
     status: Literal["draft", "final"] = "draft"
     items: List[PlanItemInput] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def final_songs_need_selection(self):
+        if self.status == "final":
+            missing = [str(i) for i, item in enumerate(self.items, start=1) if item.is_unfilled_song()]
+            if missing:
+                raise ValueError(f"Choose a library song or enter a title for song rows {', '.join(missing)} before marking the plan final")
+        return self
 
     model_config = ConfigDict(json_schema_extra={"example": {
         "status": "draft",
