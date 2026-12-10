@@ -90,6 +90,22 @@ def test_get_all_songs_ordered_by_code(test_db):
     assert [song.code for song in page.items] == ["A1", "B1"]
 
 
+def test_song_codes_sort_naturally_before_pagination(test_db):
+    codes = ["A10", "A3", "B1", "A1", "A11", "A2", "A9", "A-LEGACY", None]
+    song_dao.db.add_all(
+        models.Song(id=index, code=code, name=f"Song {index}")
+        for index, code in enumerate(codes, 1)
+    )
+    song_dao.db.commit()
+    first_page = song_dao.get_all_songs(Params(page=1, size=3))
+    second_page = song_dao.get_all_songs(Params(page=2, size=3), search="Song")
+    assert [song.code for song in first_page.items] == ["A1", "A2", "A3"]
+    assert [song.code for song in second_page.items] == ["A9", "A10", "A11"]
+    assert [song.code for song in song_dao.get_all_songs_without_pagination()] == [
+        "A1", "A2", "A3", "A9", "A10", "A11", "A-LEGACY", "B1", None,
+    ]
+
+
 def test_get_song_by_code_and_name(test_db):
     song_dao.create_song(models.Song(id=1, code="A1", name="Amazing Grace"))
 
