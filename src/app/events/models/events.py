@@ -203,6 +203,8 @@ class OccurrenceView(BaseModel):
 
 
 class PlanItemInput(BaseModel):
+    sermon_id: Optional[int] = Field(None, gt=0)
+    sermon_revision: Optional[int] = Field(None, gt=0)
     item_type: PlanItemType
     title: Optional[str] = None
     song_id: Optional[int] = None
@@ -217,6 +219,8 @@ class PlanItemInput(BaseModel):
         return self.item_type == "song" and not self.song_id and not (self.title or "").strip()
 
 class PlanItemView(PlanItemInput):
+    sermon_series_name: Optional[str] = None
+    sermon_youtube_url: Optional[str] = None
     id: int
     position: int
     song_name: Optional[str] = None

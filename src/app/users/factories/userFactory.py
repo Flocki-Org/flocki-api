@@ -17,7 +17,7 @@ class UserFactory:
             first_name=user_entity.first_name,
             last_name=user_entity.last_name,
             email=user_entity.email,
-            mobile_number=user_entity.mobile_number,
+            mobile_number=user_entity.mobile_number or "",
             password=user_entity.password,
             person_id=user_entity.person_id
         )
@@ -30,8 +30,7 @@ class UserFactory:
             last_name=user_entity.last_name,
             email=user_entity.email,
             mobile_number=user_entity.mobile_number,
-            password=user_entity.password,
-            person=user_entity.person
+            person_id=user_entity.person_id
         )
         return user_response
 

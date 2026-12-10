@@ -107,3 +107,10 @@ Song usage comes from saved plans on dates that were not cancelled: `GET /songs/
 `GET /dashboard/summary` returns people and group counts. `GET`, `PUT` and `DELETE /dashboard/layout` read, save and reset the signed-in staff member's widget order and visibility; unknown widgets are dropped and new ones are appended.
 
 OpenAPI examples are on the request models at `/docs`.
+
+### Sermon library
+
+Revision 008 lifts saved service sermon rows into the private library without changing their running-order position, timing or notes. Templates remain templates; materialising a service creates its own sermon, not a shared reference to the template. Library-created records can be linked to one service; unlinking leaves the record in the library. The normal plan response never includes the outline or manuscript.
+
+- The existing Flocki administrator is the only account that can read or edit private outlines and manuscripts or manage account permissions. No additional environment variables are required. Private content stays out of the service plan, printout and advert. Use a strong, unique password for the administrator account before entering sensitive notes.
+- Invites use an exported PNG and caption. Marking a sermon ready never publishes a public page or sends a social post. The recording share option uses the supplied YouTube link. Facebook Page connection and the public listening archive are not part of this release.

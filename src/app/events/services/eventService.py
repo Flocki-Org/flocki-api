@@ -34,6 +34,7 @@ from src.app.events.models.events import (
 from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.people.models.database.models import Address, Person
 from src.app.people.models.people import ViewAddress
+from src.app.sermons.service import lock_occurrence, sync_plan_sermons
 
 MAX_WINDOW_DAYS = 400
 
@@ -454,11 +455,15 @@ class EventService:
         occurrence = self._existing_or_scheduled(series, original_date)
         return self._plan_view(series, original_date, occurrence)
 
-    def save_plan(self, series_id, original_date, payload: PlanInput):
+    def save_plan(self, series_id, original_date, payload: PlanInput, actor=None):
         series = self._require_series(series_id)
         self._require_order_of_service(series)
-        occurrence = self._materialise(series, original_date)
-        self.dao.replace_occurrence_items(occurrence.id, [self._new_item(item) for item in payload.items])
+        occurrence = self._materialise(series, original_date, commit=False)
+        self.dao.db.flush()
+        occurrence = lock_occurrence(self.dao.db, occurrence)
+        new_items = [self._new_item(item) for item in payload.items]
+        sync_plan_sermons(self.dao.db, occurrence, payload.items, new_items, actor)
+        self.dao.replace_occurrence_items(occurrence.id, new_items)
         if "service_theme" in payload.model_fields_set:
             occurrence.service_theme = (payload.service_theme or "").strip() or None
         occurrence.plan_status = payload.status
@@ -471,6 +476,7 @@ class EventService:
         self._require_order_of_service(series)
         occurrence = self.dao.get_occurrence(series.id, original_date)
         if occurrence is not None:
+            occurrence = lock_occurrence(self.dao.db, occurrence)
             self.dao.replace_occurrence_items(occurrence.id, [])
             occurrence.plan_initialised = False
             occurrence.plan_status = "draft"
@@ -620,22 +626,27 @@ class EventService:
 
     def _item_view(self, item):
         song = item.song
+        sermon = item.sermon
         return PlanItemView(
             id=item.id,
             position=item.position,
             item_type=item.item_type,
-            title=item.title,
+            title=sermon.title if sermon else item.title,
+            sermon_id=sermon.id if sermon else None,
+            sermon_revision=sermon.revision if sermon else None,
+            sermon_series_name=sermon.series.name if sermon and sermon.series else None,
+            sermon_youtube_url=sermon.youtube_url if sermon else None,
             song_id=item.song_id,
             song_key=item.song_key,
-            scripture_reference=item.scripture_reference,
-            person_id=item.person_id,
-            person_name=item.person_name,
+            scripture_reference=sermon.passage if sermon else item.scripture_reference,
+            person_id=sermon.preacher_id if sermon else item.person_id,
+            person_name=sermon.preacher_name if sermon else item.person_name,
             duration_minutes=item.duration_minutes,
-            notes=item.notes,
+            notes=sermon.service_notes if sermon else item.notes,
             song_name=song.name if song else None,
             song_ccli_number=song.ccli_number if song else None,
             song_default_key=song.song_key if song else None,
-            person_display_name=_person_name(item.person) or item.person_name,
+            person_display_name=(_person_name(sermon.preacher) or sermon.preacher_name) if sermon else (_person_name(item.person) or item.person_name),
         )
 
     # Internals
@@ -905,7 +916,7 @@ class EventService:
             raise InvalidEventException(f"No song with ID {item.song_id}")
         if item.person_id is not None and self.dao.db.get(Person, item.person_id) is None:
             raise InvalidEventException(f"No person with ID {item.person_id}")
-        return models.ServicePlanItem(**item.model_dump())
+        return models.ServicePlanItem(**item.model_dump(exclude={"sermon_id", "sermon_revision"}))
 
     def _require_type(self, type_id, allow_inactive=False):
         event_type = self.dao.get_type(type_id)

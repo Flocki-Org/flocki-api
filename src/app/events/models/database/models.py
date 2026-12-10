@@ -7,6 +7,7 @@ from src.app.database import Base
 from src.app.groups.models.database.models import Group  # noqa: F401
 from src.app.media.models.database.models import MediaItem  # noqa: F401
 from src.app.people.models.database.models import Address, Person  # noqa: F401
+from src.app.sermons.models import Sermon  # noqa: F401
 from src.app.worship.models.database.models import Song  # noqa: F401
 
 
@@ -149,12 +150,15 @@ class ServicePlanItem(Base):
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)
     updated_at = Column(DateTime, default=_naive_utcnow, onupdate=_naive_utcnow, nullable=False)
     occurrence = relationship("EventOccurrence", back_populates="plan_items")
+    sermon_id = Column(Integer, ForeignKey("sermons.id", ondelete="SET NULL"))
+    sermon = relationship("Sermon")
     song = relationship("Song")
     person = relationship("Person")
     __table_args__ = (
         Index("ix_service_plan_items_series", "series_id"),
         Index("ix_service_plan_items_occurrence", "occurrence_id"),
         Index("ix_service_plan_items_song", "song_id"),
+        Index("ux_service_plan_items_sermon", "sermon_id", unique=True),
     )
 
 

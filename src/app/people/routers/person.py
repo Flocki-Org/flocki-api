@@ -18,6 +18,7 @@ from fastapi import APIRouter
 from typing import List, Union
 from ...users.models.user import User
 from ...users.routers.login import get_current_user
+from src.app.sermons.access import get_sermon_actor, is_admin
 
 router = APIRouter(tags=['People'])
 
@@ -213,7 +214,9 @@ def add_people_from_spreadsheet(file: UploadFile, people_service: PeopleService 
 @router.post('/people', status_code=status.HTTP_201_CREATED, response_model=FullViewPerson)
 def add_person(create_login: Union[bool, None], person: CreatePerson,
                people_service: PeopleService = Depends(PeopleService),
-               current_user: User = Depends(get_current_user)):
+               current_user=Depends(get_sermon_actor)):
+    if create_login and not is_admin(current_user):
+        raise HTTPException(status_code=403, detail="Administrator access required to create a login")
     try:
         return people_service.create_person(person, create_login)
     except (NoHouseholdExceptionForPersonCreation, UnableToRemoveLeaderFromHouseholdException, NoAddressException,
