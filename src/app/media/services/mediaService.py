@@ -46,9 +46,19 @@ class MediaService:
                                access_key = settings.flocki_s3_access_key,
                                secret_access_key = settings.flocki_s3_secret_access_key)
 
-    def get_media_item_by_id(self, id, as_attachment=True) -> FileResponse:
+    def get_media_item_by_id(self, id, as_attachment=True, *, allow_private=False) -> FileResponse:
         media_item = self.media_DAO.get_media_item_by_id(id)
         if media_item is None:
+            raise NoMediaItemException("No media item with that ID")
+        # Generic media URLs (including image and logo aliases) must never serve song sheets.
+        # Classify PDFs by name/content type too, so replaced or unlinked sheets stay private.
+        content_type = (media_item.content_type or "").partition(";")[0].strip().lower()
+        private = (
+            content_type == "application/pdf"
+            or (media_item.filename or "").lower().endswith(".pdf")
+            or bool(media_item.sheets)
+        )
+        if private and not allow_private:
             raise NoMediaItemException("No media item with that ID")
         if media_item.store == 'local':
             if not os.path.isfile(media_item.address):
@@ -58,6 +68,8 @@ class MediaService:
                 file_rsp.headers['Content-Disposition'] = f'attachment; filename="{media_item.filename}"'
             else:
                 file_rsp.headers['Content-Disposition'] = f'inline; filename="{media_item.filename}"'
+            if private or allow_private:
+                file_rsp.headers["Cache-Control"] = "private, no-store"
             return file_rsp
         elif media_item.store == 's3':
             if(media_item is None):
@@ -76,9 +88,11 @@ class MediaService:
             else:
                 filename = media_item.filename
 
-            headers = {
-                "Content-Disposition": f"attachment; filename={filename}"
-            }
+            disposition = "attachment" if as_attachment else "inline"
+            safe_filename = filename.replace('"', "").replace("\r", "").replace("\n", "")
+            headers = {"Content-Disposition": f'{disposition}; filename="{safe_filename}"'}
+            if private or allow_private:
+                headers["Cache-Control"] = "private, no-store"
             streaming_rsp = StreamingResponse(obj['Body'].iter_chunks(), media_type=content_type, headers=headers)
             return streaming_rsp
         else:

@@ -95,9 +95,14 @@ def test_get_media_item_by_id_s3():
         body.iter_chunks.return_value = iter([b"chunk"])
         mock_get_file.return_value = {"Body": body, "Key": "file.pdf"}
 
-        response = service.get_media_item_by_id(1)
+        with pytest.raises(NoMediaItemException):
+            service.get_media_item_by_id(1)
+        mock_get_file.assert_not_called()
+        response = service.get_media_item_by_id(1, as_attachment=False, allow_private=True)
 
     assert isinstance(response, StreamingResponse)
+    assert response.headers["Cache-Control"] == "private, no-store"
+    assert response.headers["Content-Disposition"].startswith("inline")
     mock_get_file.assert_called_once_with("file.pdf")
 
 
