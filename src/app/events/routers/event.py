@@ -291,10 +291,11 @@ def song_usage(start: datetime.date, end: datetime.date, limit: Optional[int] = 
 
 @router.get("/songs/usage-summaries", response_model=List[SongUsageSummary])
 def song_usage_summaries(song_ids: List[int] = Query(..., min_length=1, max_length=100),
+                         before: datetime.date | None = None,
                          usage_service: SongUsageService = Depends(SongUsageService),
                          current_user: User = Depends(get_current_user)):
-    """Usage from past, non-cancelled, final service plans (one per song per service)."""
-    return usage_service.summaries(song_ids)
+    """Usage in finalized, non-cancelled plans strictly before the given service date."""
+    return usage_service.summaries(song_ids, before=before)
 
 
 @router.get("/songs/ccli-report")
