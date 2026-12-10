@@ -128,6 +128,12 @@ class SongDAO:
             raise ValueError(f"Unsupported song sort field: {sort_by}")
         return paginate(query.order_by(*order), params)
 
+    def get_service_song_candidates(self):
+        song = models.Song
+        return self.db.query(song.id, song.name, song.code, song.secondary_name, song.song_key,
+                             song.themes, song.tags, song.scripture_references).yield_per(200)
+
+
     def get_all_songs_without_pagination(self) -> List[models.Song]:
         return self.db.query(models.Song).order_by(*_song_code_order())
 
