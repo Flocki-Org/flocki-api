@@ -12,7 +12,7 @@ from src.app.events.models.database.models import EventOccurrence, ServicePlanIt
 from src.app.events.services.eventService import (
     EventService, InvalidEventException, NoOccurrenceException, NoOrderOfServiceException, NoSeriesException,
 )
-from src.app.sermons.access import can_read_private, can_write_private, get_sermon_actor
+from src.app.sermons.access import is_admin, get_sermon_actor
 from src.app.sermons.models import Sermon, SermonSeries
 from src.app.sermons.schemas import PrivateNotes, SermonInput, SeriesInput, ServiceLink, ShareStatus
 from src.app.sermons.service import (
@@ -57,14 +57,13 @@ def service_values(row):
 
 
 def view(item, actor, row=None):
-    leader = row.occurrence.service_leader_id if row and row.occurrence else None
     return {
         "id": item.id, "title": item.title, "passage": item.passage, "preacher_id": item.preacher_id,
         "preacher_name": display_name(item.preacher, item.preacher_name), "series_id": item.series_id,
         "series_name": item.series.name if item.series else None, "youtube_url": item.youtube_url,
         "has_image": bool(item.image_present), "summary": item.summary, "service_notes": item.service_notes,
         "share_ready": bool(item.share_ready), "revision": item.revision,
-        "can_view_private": can_read_private(actor, item, leader), "can_edit_private": can_write_private(actor, item),
+        "can_view_private": is_admin(actor), "can_edit_private": is_admin(actor),
         "can_manage_link": can_link(actor, item), "service": service_values(row),
     }
 
@@ -251,9 +250,7 @@ def unlink(id: int, db: Session = Depends(get_db), actor=Depends(get_sermon_acto
 @router.get("/{id}/private-notes", response_model=PrivateNotes)
 def get_private(id: int, response: Response, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
     item = get_sermon(db, id)
-    row = linked_row(db, id)
-    leader = row.occurrence.service_leader_id if row and row.occurrence else None
-    if not can_read_private(actor, item, leader):
+    if not is_admin(actor):
         raise HTTPException(403, "You cannot view these preaching notes")
     response.headers.update(NO_STORE)
     return PrivateNotes(outline=item.outline, manuscript=item.manuscript)
@@ -262,7 +259,7 @@ def get_private(id: int, response: Response, db: Session = Depends(get_db), acto
 @router.put("/{id}/private-notes", response_model=PrivateNotes)
 def save_private(id: int, payload: PrivateNotes, response: Response, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
     item = sermon_for_update(db, id)
-    if not can_write_private(actor, item):
+    if not is_admin(actor):
         raise HTTPException(403, "You cannot edit these preaching notes")
     item.outline, item.manuscript = clean(payload.outline), clean(payload.manuscript)
     finish(db)
