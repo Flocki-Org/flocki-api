@@ -75,7 +75,8 @@ def update_song_sheet(song_id: int, type: str, sheet_key: str,  file: UploadFile
 
 #endpoint to get a sheet by song id, for a given type and given song key unless key not provided use song_key of song
 @router.get('/song_sheet/{song_id}/{type}/{sheet_key}')
-def get_song_sheet(song_id: int, type: str, sheet_key: str = None, sheet_service : SheetService = Depends(SheetService)):
+def get_song_sheet(song_id: int, type: str, sheet_key: str = None, sheet_service: SheetService = Depends(SheetService),
+                   current_user: User = Depends(get_current_user)):
     try:
         sheet = sheet_service.get_song_sheet(song_id, type, sheet_key)
         if sheet is None:
@@ -86,7 +87,8 @@ def get_song_sheet(song_id: int, type: str, sheet_key: str = None, sheet_service
 
 #endpoint to get a sheet by song id, for a given type and given song key unless key not provided use song_key of song
 @router.get('/song_sheet/{song_id}/{type}')
-def get_song_sheet(song_id: int, type: str, sheet_service : SheetService = Depends(SheetService)):
+def get_song_sheet(song_id: int, type: str, sheet_service: SheetService = Depends(SheetService),
+                   current_user: User = Depends(get_current_user)):
     try:
         sheet = sheet_service.get_song_sheet(song_id, type, None)
         if sheet is None:

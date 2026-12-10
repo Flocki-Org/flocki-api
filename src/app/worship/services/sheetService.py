@@ -61,7 +61,7 @@ class SheetService:
         if sheet_entity is None:
             raise NoSongException("Sheet with that id does not exist")
 
-        return self.media_service.get_media_item_by_id(sheet_entity.media_item_id, as_attachment=False)
+        return self.media_service.get_media_item_by_id(sheet_entity.media_item_id, as_attachment=False, allow_private=True)
 
     def get_sheet_types(self):
         return [type.value for type in SheetType]

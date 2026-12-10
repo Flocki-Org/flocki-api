@@ -95,7 +95,7 @@ def test_get_song_sheet_uses_song_key_when_missing(mock_get_song, mock_get_sheet
 
     assert result == "file-response"
     mock_get_sheet.assert_called_once_with(1, "LYRICS", "G")
-    mock_get_media.assert_called_once_with(9, as_attachment=False)
+    mock_get_media.assert_called_once_with(9, as_attachment=False, allow_private=True)
 
 
 @mock.patch.object(SongDAO, "get_song_by_id")
