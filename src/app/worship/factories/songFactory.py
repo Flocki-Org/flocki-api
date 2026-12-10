@@ -47,6 +47,7 @@ class SongFactory:
             id=song_entity.id,
             code=song_entity.code,
             name=song_entity.name,
+            secondary_name=song_entity.secondary_name,
             song_key=song_entity.song_key,
             style=song_entity.style,
             tempo=song_entity.tempo,
