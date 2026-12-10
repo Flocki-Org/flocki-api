@@ -213,6 +213,7 @@ class PlanItemInput(BaseModel):
     person_id: Optional[int] = None
     person_name: Optional[str] = None
     assigned_group_id: Optional[int] = Field(None, gt=0)
+    skip_worship_team_default: bool = False
     duration_minutes: Optional[int] = Field(None, ge=0, le=600)
     notes: Optional[str] = None
 
@@ -220,6 +221,8 @@ class PlanItemInput(BaseModel):
         return self.item_type == "song" and not self.song_id and not (self.title or "").strip()
 
 class PlanItemView(PlanItemInput):
+    effective_group_id: Optional[int] = None
+    effective_group_name: Optional[str] = None
     assigned_group_name: Optional[str] = None
     sermon_series_name: Optional[str] = None
     sermon_youtube_url: Optional[str] = None
@@ -265,6 +268,7 @@ class NamedTemplateView(NamedTemplateSummary):
 
 class PlanInput(BaseModel):
     service_theme: Optional[str] = Field(None, max_length=120)
+    worship_team_group_id: Optional[int] = Field(None, gt=0)
     status: Literal["draft", "final"] = "draft"
     items: List[PlanItemInput] = Field(default_factory=list)
 
@@ -318,6 +322,8 @@ class ServiceLeaderAssignment(BaseModel):
 
 class PlanView(BaseModel):
     service_theme: Optional[str] = None
+    worship_team_group_id: Optional[int] = None
+    worship_team_group_name: Optional[str] = None
     occurrence: OccurrenceView
     initialised: bool
     service_leader: Optional[ServiceLeaderPerson] = None
