@@ -1,3 +1,5 @@
+import re
+import unicodedata
 from typing import List, Optional
 
 from fastapi import Depends
@@ -34,26 +36,42 @@ class SongDAO:
         return self.db.query(models.Song).filter(models.Song.id == id).first()
 
     def create_song(self, song: models.Song):
-        if not song.code:
-            song.code = self.get_next_code(song)
-        try:
-            self.db.add(song)
-            self.db.commit()
-        except exc.IntegrityError:
-            self.db.rollback()
-            raise ValueError("Song with that code already exists")
-        self.db.refresh(song)
-        return song
+        automatic = not song.code or not song.code.strip()
+        attempts = 5 if automatic else 1
+        for attempt in range(attempts):
+            if automatic:
+                song.code = self.get_next_code(song)
+            code = song.code
+            try:
+                self.db.add(song)
+                self.db.commit()
+            except exc.IntegrityError as error:
+                self.db.rollback()
+                if self.get_song_by_code(code) is None:
+                    raise
+                if attempt + 1 == attempts:
+                    raise ValueError("Song with that code already exists") from error
+                # A concurrent creation took this code. The unique constraint
+                # is authoritative; recalculate from committed rows and retry.
+                continue
+            self.db.refresh(song)
+            return song
 
     def get_next_code(self, song: models.Song):
-        if not song.name:
+        if not song.name or not song.name.strip():
             raise ValueError("Song name is required")
-        first_char = song.name[0]
-        # get the max code for the first character
-        max_code = self.db.query(func.max(models.Song.code)).filter(models.Song.code.like(f"{first_char}%")).scalar()
-        if not max_code:
-            return f"{first_char}1"
-        return f"{first_char}{int(max_code[1:]) + 1}"
+        letters = unicodedata.normalize("NFKD", song.name)
+        match = re.search(r"[A-Za-z]", letters)
+        prefix = match.group().upper() if match else "X"
+        codes = self.db.query(models.Song.code).filter(
+            func.upper(models.Song.code).like(f"{prefix}%")
+        ).all()
+        max_number = 0
+        for (code,) in codes:
+            match = re.fullmatch(rf"{prefix}([0-9]+)", code.upper())
+            if match:
+                max_number = max(max_number, int(match.group(1)))
+        return f"{prefix}{max_number + 1}"
 
     def create_sheet(self, sheet: models.Sheet):
         try:

@@ -57,7 +57,7 @@ class SongService:
 
     def create_song(self, song: CreateSong) -> ViewSong:
         #check if song with that code exists and if so raise error
-        if self.song_DAO.get_song_by_code(song.code):
+        if song.code and song.code.strip() and self.song_DAO.get_song_by_code(song.code):
             raise SongWithThatCodeExists("Song with that code already exists")
         valid_authors = []
         if song.author_ids:
