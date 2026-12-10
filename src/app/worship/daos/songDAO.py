@@ -12,7 +12,13 @@ from fastapi_pagination.ext.sqlalchemy import paginate
 
 from src.app.database import SessionLocal, get_db
 from src.app.worship.models.database import models
-from sqlalchemy import case, func, exc, or_
+from sqlalchemy import String, case, cast, func, exc, or_
+from src.app.worship.models.songs import normalize_scripture_text, scripture_span, spans_overlap
+
+
+def _contains(value, needle):
+    escaped = needle.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    return value.ilike(f"%{escaped}%", escape="!")
 
 
 def _song_code_order(descending=False):
@@ -56,6 +62,17 @@ class SongDAO:
     def __init__(self, db: SessionLocal = Depends(get_db)):
         self.db = db
 
+    def suggest_classification_labels(self, kind: str, term: str) -> list[str]:
+        column = models.Song.themes if kind == "themes" else models.Song.tags
+        if self.db.get_bind().dialect.name == "postgresql":
+            label = func.jsonb_array_elements_text(column).column_valued("label", joins_implicitly=True)
+        else:
+            label = func.json_each(column).table_valued("value", joins_implicitly=True).c.value
+        folded = func.lower(label)
+        query = (self.db.query(func.min(label)).select_from(models.Song)
+                 .filter(_contains(label, term)).group_by(folded).order_by(folded).limit(10))
+        return [value for (value,) in query]
+
     def get_all_songs(
         self, params: Params = Params(page=1, size=100), search: Optional[str] = None,
         sort_by: str = "code", sort_direction: str = "asc", *, today: Optional[date] = None,
@@ -63,13 +80,30 @@ class SongDAO:
         query = self.db.query(models.Song)
         term = (search or "").strip()
         if term:
-            pattern = f"%{term}%"
-            query = query.filter(or_(
-                models.Song.name.ilike(pattern),
-                models.Song.secondary_name.ilike(pattern),
-                models.Song.code.ilike(pattern),
-                models.Song.ccli_number.ilike(pattern),
-            ))
+            scripture = cast(models.Song.scripture_references, String)
+            scripture_term = normalize_scripture_text(term)
+            filters = [
+                _contains(models.Song.name, term),
+                _contains(models.Song.secondary_name, term),
+                _contains(models.Song.code, term),
+                _contains(models.Song.ccli_number, term),
+                _contains(cast(models.Song.tags, String), term),
+                _contains(cast(models.Song.themes, String), term),
+            ]
+            span = scripture_span(scripture_term)
+            if span:
+                # Narrow to the requested chapter first, then compare numeric intervals
+                # before sorting and paging (John 10:28 matches John 10:27-29).
+                candidates = self.db.query(models.Song.id, models.Song.scripture_references).filter(
+                    _contains(scripture, f"{span[0]} {span[1]}")
+                )
+                matched_ids = [song_id for song_id, refs in candidates
+                               if any(spans_overlap(span, scripture_span(ref)) for ref in (refs or []))]
+                if matched_ids:
+                    filters.append(models.Song.id.in_(matched_ids))
+            else:
+                filters.append(_contains(scripture, scripture_term))
+            query = query.filter(or_(*filters))
         descending = sort_direction == "desc"
         if sort_by == "code":
             order = _song_code_order(descending)

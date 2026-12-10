@@ -188,3 +188,28 @@ def test_sort_song_columns_before_pagination(test_db, field, direction, expected
         ).items
     ]
     assert results == expected
+
+
+def test_search_classifications_before_pagination(test_db):
+    song_dao.create_song(models.Song(id=1, code="A2", name="First", tags=["100% Grace"],
+                                   themes=["Christ Alone"], scripture_references=["John 10:27-29"]))
+    song_dao.create_song(models.Song(id=2, code="A10", name="Second", themes=["Christ Alone"]))
+    song_dao.create_song(models.Song(id=3, code="A1", name="Other", secondary_name="Other title"))
+    for term in ("100%", "John 10", "John 10:28", "JOHN 10:27–29"):
+        result = song_dao.get_all_songs(Params(page=1, size=1), search=term)
+        assert [song.code for song in result.items] == ["A2"]
+        assert result.total == 1
+    page = song_dao.get_all_songs(Params(page=2, size=1), search="christ alone")
+    assert [song.code for song in page.items] == ["A10"]
+    assert page.total == 2
+    assert song_dao.get_song_by_id(3).tags == []
+
+
+def test_suggest_labels_reuses_case_insensitive_distinct_values(test_db):
+    song_dao.create_song(models.Song(id=1, code="A1", name="First", tags=["Easter"],
+                                   themes=["Christ Alone", "Christ's Righteousness"]))
+    song_dao.create_song(models.Song(id=2, code="A2", name="Second", themes=["christ alone"]))
+    assert song_dao.suggest_classification_labels("themes", "christ") == ["Christ Alone", "Christ's Righteousness"]
+    assert song_dao.suggest_classification_labels("tags", "christ") == []
+    assert song_dao.suggest_classification_labels("tags", "ast") == ["Easter"]
+    assert song_dao.get_all_songs(Params(page=1, size=10), search="John 10:2").total == 0

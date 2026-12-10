@@ -1,8 +1,9 @@
 # create pydantic models for songs
+import re
 from enum import Enum
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from src.app.media.models.media import ViewMediaItem
 
 class SheetType(str, Enum):
@@ -10,6 +11,51 @@ class SheetType(str, Enum):
     GUITAR = "GUITAR"
     LEAD = "LEAD"
     PIANO = "PIANO"
+
+def normalize_scripture_text(value: str) -> str:
+    return re.sub(r"\s*([-:])\s*", r"\1", value.replace("–", "-").replace("—", "-"))
+
+
+_SCRIPTURE = re.compile(r"(?P<book>(?:[1-3] )?[a-z]+(?: [a-z]+)*) (?P<chapter>[1-9]\d*)"
+                        r"(?::(?P<first>[1-9]\d*)(?:-(?P<last>[1-9]\d*))?)?", re.I)
+
+
+def scripture_span(value: str):
+    match = _SCRIPTURE.fullmatch(normalize_scripture_text(" ".join(value.split())))
+    if not match:
+        return None
+    book, chapter, first, last = match.groups()
+    if first is None:
+        return book.casefold(), chapter, 1, float("inf")
+    lo, hi = int(first), int(last or first)
+    return (book.casefold(), chapter, lo, hi) if hi >= lo else None
+
+
+def spans_overlap(left, right) -> bool:
+    return bool(left and right and left[:2] == right[:2] and left[2] <= right[3] and right[2] <= left[3])
+
+
+class SongClassification(BaseModel):
+    tags: List[str] = Field(max_length=24)
+    themes: List[str] = Field(max_length=24)
+    scripture_references: List[str] = Field(max_length=24)
+
+    @field_validator("tags", "themes", "scripture_references")
+    @classmethod
+    def clean_entries(cls, values: List[str], info):
+        entries = []
+        seen = set()
+        for value in values:
+            entry = " ".join(value.split())
+            if info.field_name == "scripture_references":
+                entry = normalize_scripture_text(entry)
+            if not entry or len(entry) > 100:
+                raise ValueError("Each entry must contain 1 to 100 characters.")
+            if entry.casefold() not in seen:
+                entries.append(entry)
+                seen.add(entry.casefold())
+        return entries
+
 
 class CreateSong(BaseModel):
     code: Optional[str] = Field(None, title="The code of the song")
@@ -54,3 +100,6 @@ class ViewSong(BaseModel):
     video_link: Optional[str] = Field(None, title="The video link of the song")
     sheets: Optional[List[ViewSheet]] = Field(None, title="The sheets of the song")
     authors: List[ViewAuthor] = Field([], title="A list of authors")
+    tags: List[str] = Field(default_factory=list)
+    themes: List[str] = Field(default_factory=list)
+    scripture_references: List[str] = Field(default_factory=list)

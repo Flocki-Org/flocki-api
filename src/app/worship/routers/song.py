@@ -1,11 +1,11 @@
 from typing import List, Literal, Optional
 
-from fastapi import status, Depends, HTTPException, UploadFile, APIRouter, Response
+from fastapi import status, Depends, HTTPException, UploadFile, APIRouter, Response, Query
 from fastapi.security import OAuth2PasswordBearer
 from fastapi_pagination import Params, Page
 
 from src.app.media.models.media import ViewMediaItem
-from src.app.worship.models.songs import ViewSong, CreateAuthor, ViewAuthor, CreateSong
+from src.app.worship.models.songs import ViewSong, CreateAuthor, ViewAuthor, CreateSong, SongClassification
 
 from src.app.worship.services.songService import SongService, NoSongException, SongWithThatCodeExists, \
     NoAuthorException, RequiredColumnsNotPresentException
@@ -66,6 +66,23 @@ def update_song(id: int, song: CreateSong, song_service: SongService = Depends(S
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Author with that id does not exist")
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.get('/songs/classification-suggestions', response_model=List[str])
+def suggest_classification_labels(kind: Literal["themes", "tags"], q: str = Query("", max_length=100),
+                                  song_service: SongService = Depends(SongService),
+                                  current_user: User = Depends(get_current_user)):
+    return song_service.suggest_classification_labels(kind, q)
+
+
+@router.put('/song/{id}/classification', response_model=ViewSong)
+def update_classification(id: int, classification: SongClassification,
+                          song_service: SongService = Depends(SongService),
+                          current_user: User = Depends(get_current_user)):
+    try:
+        return song_service.update_classification(id, classification)
+    except NoSongException as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post('/song_sheet', response_model=ViewSong)

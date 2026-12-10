@@ -14,7 +14,7 @@ from starlette.responses import StreamingResponse
 from src.app.worship.daos.songDAO import SongDAO
 from src.app.worship.models.database.models import Song
 from src.app.worship.factories.songFactory import SongFactory
-from src.app.worship.models.songs import ViewSong, CreateAuthor, ViewAuthor, CreateSong
+from src.app.worship.models.songs import ViewSong, CreateAuthor, ViewAuthor, CreateSong, SongClassification
 
 
 class NoSongException (Exception):
@@ -126,6 +126,16 @@ class SongService:
 
         song_entity = self.song_DAO.update_song(song_entity, update_values)
         return self.song_factory.create_song_from_song_entity(song_entity)
+
+    def suggest_classification_labels(self, kind: str, term: str) -> list[str]:
+        return self.song_DAO.suggest_classification_labels(kind, " ".join(term.split()))
+
+    def update_classification(self, song_id: int, classification: SongClassification) -> ViewSong:
+        song = self.song_DAO.get_song_by_id(song_id)
+        if song is None:
+            raise NoSongException("Song with that id does not exist")
+        saved = self.song_DAO.update_song(song, classification.model_dump())
+        return self.song_factory.create_song_from_song_entity(saved)
 
     def upload_songs(self, file, force_song_creation_with_same_name):
         # parse excel sheet. It will have a row with title of the columns. Some columns are optional, and some

@@ -1,4 +1,5 @@
-from sqlalchemy import Column, Integer, String, ForeignKey, Boolean, UniqueConstraint
+from sqlalchemy import Column, Integer, String, ForeignKey, Boolean, UniqueConstraint, JSON, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql.sqltypes import BigInteger
 from src.app.database import Base
@@ -14,6 +15,9 @@ class Song(Base):
     tempo = Column(String)
     ccli_number = Column(String)
     video_link = Column(String)
+    tags = Column(JSON().with_variant(JSONB(), "postgresql"), nullable=False, server_default=text("'[]'"))
+    themes = Column(JSON().with_variant(JSONB(), "postgresql"), nullable=False, server_default=text("'[]'"))
+    scripture_references = Column(JSON().with_variant(JSONB(), "postgresql"), nullable=False, server_default=text("'[]'"))
     sheets = relationship("Sheet", backref="song")
     authors = relationship("AuthorSong", back_populates="song", cascade="all, delete-orphan")
 
