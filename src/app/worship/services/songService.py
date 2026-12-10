@@ -38,9 +38,12 @@ class SongService:
         self.song_factory = song_factory
         self.song_DAO = song_DAO
 
-    def get_all_songs(self, params: Params = Params(page=1, size=100), search: Optional[str] = None) -> Page[ViewSong]:
+    def get_all_songs(
+        self, params: Params = Params(page=1, size=100), search: Optional[str] = None,
+        sort_by: str = "code", sort_direction: str = "asc",
+    ) -> Page[ViewSong]:
         song_entities = []
-        song_entities_page = self.song_DAO.get_all_songs(params, search=search)
+        song_entities_page = self.song_DAO.get_all_songs(params, search=search, sort_by=sort_by, sort_direction=sort_direction)
         if song_entities_page:
             for song_entity in song_entities_page.items:
                 song_entities.append(self.song_factory.create_song_from_song_entity(song_entity))

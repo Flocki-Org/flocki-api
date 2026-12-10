@@ -1,4 +1,5 @@
-from datetime import datetime
+from calendar import monthrange
+from datetime import date, datetime
 
 from fastapi import Depends
 from sqlalchemy import and_, case, distinct, func, or_
@@ -12,6 +13,15 @@ from src.app.worship.models.database.models import Song
 
 def effective_date_column():
     return func.coalesce(models.EventOccurrence.moved_to_date, models.EventOccurrence.original_date)
+
+
+def three_month_window_start(cutoff: date) -> date:
+    year, month_index = divmod(cutoff.year * 12 + cutoff.month - 1 - 3, 12)
+    month = month_index + 1
+    return (
+        date(year, month, min(cutoff.day, monthrange(year, month)[1]))
+        if year >= 1 else date.min
+    )
 
 
 class EventDAO:
@@ -271,28 +281,32 @@ class EventDAO:
             return {}
         return {song.id: song for song in self.db.query(Song).filter(Song.id.in_(song_ids)).all()}
 
-    def recent_song_usage(self, song_ids, start, end, today):
+    def recent_song_usage_query(self, start, end, today, song_ids=None):
         # Preserve the finalized-history cutoff; upcoming dates match song details
         # and include saved drafts as well as final, non-cancelled plans.
         effective = effective_date_column()
         past_final = and_(effective < end, models.EventOccurrence.plan_status == "final")
         upcoming = effective > today
-        return (
+        query = (
             self.db.query(
                 models.ServicePlanItem.song_id,
-                func.max(case((past_final, effective))),
-                func.count(distinct(case((and_(past_final, effective >= start), models.EventOccurrence.id)))),
-                func.min(case((upcoming, effective))),
+                func.max(case((past_final, effective))).label("last_used"),
+                func.count(distinct(case((and_(past_final, effective >= start), models.EventOccurrence.id)))).label("service_count"),
+                func.min(case((upcoming, effective))).label("next_scheduled"),
             )
             .join(models.EventOccurrence, models.ServicePlanItem.occurrence_id == models.EventOccurrence.id)
             .filter(
-                models.ServicePlanItem.song_id.in_(song_ids),
                 models.EventOccurrence.status != "cancelled",
                 or_(past_final, upcoming),
             )
             .group_by(models.ServicePlanItem.song_id)
-            .all()
         )
+        if song_ids is not None:
+            query = query.filter(models.ServicePlanItem.song_id.in_(song_ids))
+        return query
+
+    def recent_song_usage(self, song_ids, start, end, today):
+        return self.recent_song_usage_query(start, end, today, song_ids).all()
 
     def last_used_by_song(self, song_ids, on_or_before):
         if not song_ids:

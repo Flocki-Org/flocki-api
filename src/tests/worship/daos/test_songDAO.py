@@ -161,3 +161,30 @@ def test_create_sheet_via_song_dao(test_db):
         models.Sheet(id=1, type="LYRICS", sheet_key="G", song_id=song.id, media_item_id=media.id)
     )
     assert sheet.id == 1
+
+
+@pytest.mark.parametrize(("field", "direction", "expected"), [
+    ("name", "asc", ["A10", "A2", "A1", "A3"]),
+    ("name", "desc", ["A3", "A1", "A2", "A10"]),
+    ("code", "desc", ["A10", "A3", "A2", "A1"]),
+    ("song_key", "asc", ["A3", "A1", "A10", "A2"]),
+    ("song_key", "desc", ["A1", "A10", "A3", "A2"]),
+    ("ccli_number", "asc", ["A10", "A3", "A1", "A2"]),
+    ("ccli_number", "desc", ["A1", "A3", "A10", "A2"]),
+])
+def test_sort_song_columns_before_pagination(test_db, field, direction, expected):
+    song_dao.db.add_all([
+        models.Song(id=1, code="A1", name="Delta", song_key="G", ccli_number="100"),
+        models.Song(id=2, code="A2", name="charlie"),
+        models.Song(id=3, code="A3", name="Echo", song_key="A", ccli_number="12"),
+        models.Song(id=4, code="A10", name="Alpha", song_key="g", ccli_number="2"),
+    ])
+    song_dao.db.commit()
+    results = [
+        item.code
+        for number in (1, 2)
+        for item in song_dao.get_all_songs(
+            Params(page=number, size=2), sort_by=field, sort_direction=direction,
+        ).items
+    ]
+    assert results == expected

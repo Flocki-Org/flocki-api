@@ -1,11 +1,10 @@
-import calendar
 import csv
 import datetime
 import io
 
 from fastapi import Depends
 
-from src.app.events.daos.eventDAO import EventDAO
+from src.app.events.daos.eventDAO import EventDAO, three_month_window_start
 from src.app.events.models.events import SongHistoryEntry, SongUsageDetail, SongUsageSummary, SongUsageView
 
 
@@ -64,12 +63,7 @@ class SongUsageService:
     def summaries(self, song_ids: list[int], before: datetime.date | None = None, *, today: datetime.date | None = None):
         today = today or datetime.date.today()
         cutoff = before or today
-        year, month_index = divmod(cutoff.year * 12 + cutoff.month - 1 - 3, 12)
-        month = month_index + 1
-        start = (
-            datetime.date(year, month, min(cutoff.day, calendar.monthrange(year, month)[1]))
-            if year >= 1 else datetime.date.min
-        )
+        start = three_month_window_start(cutoff)
         ids = list(dict.fromkeys(song_ids))
         by_song = {
             song_id: SongUsageSummary(
