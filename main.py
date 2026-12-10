@@ -14,7 +14,7 @@ from src.app.media.routers import media
 from src.app.customfields.routers import customField
 from src.app.dashboard.routers import dashboard
 from src.app.departments.routers import department
-from src.app.events.routers import event
+from src.app.events.routers import event, named_template
 from src.app.groups.routers import group
 from src.app.imports.routers import importer
 from src.app.people.routers import address, catalogue, household, person
@@ -106,6 +106,7 @@ app.include_router(image.router)
 app.include_router(address.router)
 app.include_router(church.router)
 app.include_router(event.router)
+app.include_router(named_template.router)
 app.include_router(song.router)
 app.include_router(dashboard.router)
 app.include_router(customField.router)

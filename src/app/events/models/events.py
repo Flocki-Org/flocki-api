@@ -5,8 +5,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.app.people.models.people import ViewAddress
 
-PLAN_ITEM_TYPES = ("song", "reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "custom")
-PlanItemType = Literal["song", "reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "custom"]
+PLAN_ITEM_TYPES = ("song", "reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "ministry_slot", "testimony", "custom")
+PlanItemType = Literal["song", "reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "ministry_slot", "testimony", "custom"]
 EditScope = Literal["this", "following", "all"]
 
 
@@ -232,6 +232,32 @@ class PlanItemView(PlanItemInput):
 
 class TemplateInput(BaseModel):
     items: List[PlanItemInput] = Field(default_factory=list)
+
+
+class NamedTemplateInput(TemplateInput):
+    name: str = Field(min_length=1, max_length=120)
+
+    @model_validator(mode="after")
+    def validate_name(self):
+        self.name = self.name.strip()
+        if not self.name:
+            raise ValueError("Enter a template name")
+        return self
+
+
+class NamedTemplateSummary(BaseModel):
+    id: int
+    name: str
+    item_count: int
+
+
+class NamedTemplateItem(PlanItemInput):
+    song_name: Optional[str] = None
+    person_display_name: Optional[str] = None
+
+
+class NamedTemplateView(NamedTemplateSummary):
+    items: List[NamedTemplateItem]
 
 
 class PlanInput(BaseModel):

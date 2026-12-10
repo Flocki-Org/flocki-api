@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 REVISIONS = (
     "001_people_groups_expansion",
     "002_events_services_dashboard",
+    "003_named_service_templates",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
