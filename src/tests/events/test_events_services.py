@@ -455,3 +455,30 @@ def test_song_history_uses_selected_service_date_as_exclusive_cutoff(db, events)
     selected = usage.summaries([song.id], before=D(2026, 12, 20))[0]
     assert (early.last_used, early.times_used_last_3_months) == (None, 0)
     assert (selected.last_used, selected.times_used_last_3_months) == (D(2026, 12, 13), 1)
+
+
+
+def test_song_summaries_match_next_scheduled_date_on_song_detail(db, events):
+    song = Song(id=31, name="Scheduled Song", code="A1")
+    other = Song(id=32, name="No plans", code="N1")
+    db.add_all([song, other])
+    db.commit()
+    series = _sunday_service(events, db)
+    for date, status in [
+        (D(2026, 12, 6), "final"),
+        (D(2026, 12, 13), "final"),
+        (D(2026, 12, 20), "final"),
+        (D(2026, 12, 27), "draft"),
+        (D(2027, 1, 3), "final"),
+    ]:
+        events.save_plan(series.id, date, PlanInput(status=status, items=[
+            PlanItemInput(item_type="song", song_id=song.id),
+        ]))
+    events.cancel_occurrence(series.id, D(2026, 12, 20))
+    events.update_occurrence(series.id, D(2026, 12, 27), UpdateOccurrence(date=D(2026, 12, 26)))
+    today = D(2026, 12, 13)
+    service = SongUsageService(EventDAO(db))
+    scheduled, unscheduled = service.summaries([song.id, other.id], today=today)
+    assert scheduled.next_scheduled == service.detail(song.id, today=today).next_scheduled == D(2026, 12, 26)
+    assert (scheduled.last_used, scheduled.times_used_last_3_months) == (D(2026, 12, 6), 1)
+    assert unscheduled.next_scheduled is None
