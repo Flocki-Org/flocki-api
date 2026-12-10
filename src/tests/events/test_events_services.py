@@ -426,10 +426,32 @@ def test_recent_song_summaries_count_past_final_services_only(db, events):
     events.cancel_occurrence(series.id, D(2026, 11, 29))
 
     result = SongUsageService(EventDAO(db)).summaries(
-        [grace.id, older.id, unused.id, grace.id], today=D(2027, 2, 15)
+        [grace.id, older.id, unused.id, grace.id], before=D(2027, 2, 15)
     )
     assert [(row.song_id, row.last_used, row.times_used_last_3_months) for row in result] == [
         (grace.id, D(2026, 11, 15), 1),
         (older.id, D(2026, 11, 1), 0),
         (unused.id, None, 0),
     ]
+
+
+
+def test_song_history_uses_selected_service_date_as_exclusive_cutoff(db, events):
+    song = Song(id=31, name="Amazing Grace", code="A1")
+    db.add(song)
+    db.commit()
+    series = _sunday_service(events, db)
+    for date, status in [
+        (D(2026, 12, 6), "draft"),
+        (D(2026, 12, 13), "final"),
+        (D(2026, 12, 20), "final"),
+        (D(2026, 12, 27), "final"),
+    ]:
+        events.save_plan(series.id, date, PlanInput(
+            status=status, items=[PlanItemInput(item_type="song", song_id=song.id)]
+        ))
+    usage = SongUsageService(EventDAO(db))
+    early = usage.summaries([song.id], before=D(2026, 12, 10))[0]
+    selected = usage.summaries([song.id], before=D(2026, 12, 20))[0]
+    assert (early.last_used, early.times_used_last_3_months) == (None, 0)
+    assert (selected.last_used, selected.times_used_last_3_months) == (D(2026, 12, 13), 1)
