@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, String, Text, Time
+from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, JSON, String, Text, Time
 from sqlalchemy.orm import relationship
 
 from src.app.database import Base
@@ -146,3 +146,12 @@ class ServicePlanItem(Base):
         Index("ix_service_plan_items_occurrence", "occurrence_id"),
         Index("ix_service_plan_items_song", "song_id"),
     )
+
+
+class NamedServiceTemplate(Base):
+    __tablename__ = "named_service_templates"
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String(120), nullable=False)
+    name_key = Column(String(360), nullable=False, unique=True)
+    items = Column(JSON, nullable=False)
