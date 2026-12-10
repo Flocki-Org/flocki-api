@@ -1,3 +1,4 @@
+from src.app.sermons.access import require_admin, get_sermon_actor
 import datetime
 import os
 import uuid
@@ -287,7 +288,7 @@ def configure_worship_group(payload: ConfigureServiceLeaders, service: EventServ
 
 @router.put("/events/occurrences/{series_id}/{original_date}/service-leader", response_model=Optional[ServiceLeaderPerson])
 def assign_service_leader(series_id: int, original_date: datetime.date, payload: ServiceLeaderAssignment,
-                          service: EventService = Depends(EventService), current_user: User = Depends(get_current_user)):
+                          service: EventService = Depends(EventService), current_user=Depends(require_admin)):
     return _handle(service.assign_service_leader, series_id, original_date, payload.person_id)
 
 
@@ -300,8 +301,8 @@ def get_plan(series_id: int, original_date: datetime.date, service: EventService
 
 @router.put("/events/occurrences/{series_id}/{original_date}/plan", response_model=PlanView)
 def save_plan(series_id: int, original_date: datetime.date, payload: PlanInput,
-              service: EventService = Depends(EventService), current_user: User = Depends(get_current_user)):
-    return _handle(service.save_plan, series_id, original_date, payload)
+              service: EventService = Depends(EventService), current_user=Depends(get_sermon_actor)):
+    return _handle(service.save_plan, series_id, original_date, payload, current_user)
 
 
 @router.delete("/events/occurrences/{series_id}/{original_date}/plan", response_model=PlanView)

@@ -25,6 +25,7 @@ from src.app.users.routers import login, user
 from src.app.users.services.passwordUtil import PasswordUtil
 from src.app.users.services.userService import UserService
 from src.app.worship.routers import booklet, song
+from src.app.sermons import router as sermons
 
 # Ensure every SQLAlchemy model is registered on Base before init_db().
 from src.app.church.models.database import models as church_models  # noqa: F401
@@ -107,6 +108,7 @@ app.include_router(address.router)
 app.include_router(church.router)
 app.include_router(event.router)
 app.include_router(named_template.router)
+app.include_router(sermons.router)
 app.include_router(song.router)
 app.include_router(booklet.router)
 app.include_router(dashboard.router)

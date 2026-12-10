@@ -584,3 +584,35 @@ def test_service_theme_is_per_occurrence_and_older_plan_updates_preserve_it(even
     assert events.get_plan(series.id, next_sunday).service_theme is None
     assert events.save_plan(series.id, date, PlanInput(items=items, status="final")).service_theme == "Assurance"
     assert events.save_plan(series.id, date, PlanInput(items=items, service_theme=None)).service_theme is None
+
+
+def test_linked_sermon_is_canonical_and_stale_updates_fail(events, db):
+    from fastapi import HTTPException
+    from src.app.sermons.models import Sermon
+
+    service = _sunday_service(events, db)
+    date = D(2026, 11, 1)
+    row = PlanItemInput(item_type="sermon", title="The old title", scripture_reference="Romans 8:1",
+                        duration_minutes=25, notes="For the service team")
+    initial = events.save_plan(service.id, date, PlanInput(items=[row])).items[0]
+    sermon = db.get(Sermon, initial.sermon_id)
+    sermon.title = "Edited in the library"
+    sermon.manuscript = "Private content"
+    sermon.revision += 1
+    db.commit()
+    view = events.get_plan(service.id, date)
+    assert view.items[0].title == "Edited in the library"
+    assert "Private content" not in view.model_dump_json()
+    assert view.items[0].duration_minutes == 25
+    with pytest.raises(HTTPException, match="edited elsewhere"):
+        events.save_plan(service.id, date, PlanInput(items=[PlanItemInput(
+            sermon_id=sermon.id, sermon_revision=initial.sermon_revision,
+            item_type="sermon", title="Stale text")]))
+    db.rollback()
+    updated = events.save_plan(service.id, date, PlanInput(items=[PlanItemInput(
+        sermon_id=sermon.id, sermon_revision=view.items[0].sermon_revision,
+        item_type="sermon", title="Edited in the service", duration_minutes=29)]))
+    assert updated.items[0].sermon_id == sermon.id
+    assert db.get(Sermon, sermon.id).title == "Edited in the service"
+    events.reset_plan(service.id, date)
+    assert db.get(Sermon, sermon.id).manuscript == "Private content"

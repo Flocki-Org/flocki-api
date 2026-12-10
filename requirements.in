@@ -20,3 +20,5 @@ pytest-unordered
 
 pypdf
 reportlab
+
+pillow
