@@ -403,3 +403,33 @@ def test_dashboard_summary_counts(db):
     assert summary.people_without_mobile == 2
     assert summary.people_without_group == 1
     assert summary.groups_active == 1 and summary.group_memberships_active == 1
+
+
+def test_recent_song_summaries_count_past_final_services_only(db, events):
+    grace = Song(id=31, name="Amazing Grace", code="A1")
+    older = Song(id=32, name="Another song", code="A10")
+    unused = Song(id=33, name="Unused", code="U1")
+    db.add_all([grace, older, unused])
+    db.commit()
+    series = _sunday_service(events, db)
+    dates = [
+        (D(2026, 11, 1), "final", [older.id]),
+        (D(2026, 11, 15), "final", [grace.id, grace.id]),
+        (D(2026, 11, 22), "draft", [grace.id]),
+        (D(2026, 11, 29), "final", [grace.id]),
+        (D(2027, 2, 21), "final", [grace.id]),
+    ]
+    for date, status, songs in dates:
+        events.save_plan(series.id, date, PlanInput(status=status, items=[
+            PlanItemInput(item_type="song", song_id=song_id) for song_id in songs
+        ]))
+    events.cancel_occurrence(series.id, D(2026, 11, 29))
+
+    result = SongUsageService(EventDAO(db)).summaries(
+        [grace.id, older.id, unused.id, grace.id], today=D(2027, 2, 15)
+    )
+    assert [(row.song_id, row.last_used, row.times_used_last_3_months) for row in result] == [
+        (grace.id, D(2026, 11, 15), 1),
+        (older.id, D(2026, 11, 1), 0),
+        (unused.id, None, 0),
+    ]

@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from fastapi import Depends
-from sqlalchemy import func, or_
+from sqlalchemy import case, distinct, func, or_
 from sqlalchemy.orm import joinedload
 
 from src.app.church.models.database.models import Church
@@ -270,6 +270,26 @@ class EventDAO:
         if not song_ids:
             return {}
         return {song.id: song for song in self.db.query(Song).filter(Song.id.in_(song_ids)).all()}
+
+    def recent_song_usage(self, song_ids, start, end):
+        # The same song can occur twice in a plan. Count services, not rows.
+        effective = effective_date_column()
+        return (
+            self.db.query(
+                models.ServicePlanItem.song_id,
+                func.max(effective),
+                func.count(distinct(case((effective >= start, models.EventOccurrence.id)))),
+            )
+            .join(models.EventOccurrence, models.ServicePlanItem.occurrence_id == models.EventOccurrence.id)
+            .filter(
+                models.ServicePlanItem.song_id.in_(song_ids),
+                models.EventOccurrence.plan_status == "final",
+                models.EventOccurrence.status != "cancelled",
+                effective < end,
+            )
+            .group_by(models.ServicePlanItem.song_id)
+            .all()
+        )
 
     def last_used_by_song(self, song_ids, on_or_before):
         if not song_ids:
