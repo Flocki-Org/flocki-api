@@ -2,7 +2,7 @@
 from enum import Enum
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from src.app.media.models.media import ViewMediaItem
 
 class SheetType(str, Enum):
@@ -10,6 +10,32 @@ class SheetType(str, Enum):
     GUITAR = "GUITAR"
     LEAD = "LEAD"
     PIANO = "PIANO"
+
+def normalize_scripture_text(value: str) -> str:
+    return value.replace("–", "-").replace("—", "-")
+
+
+class SongClassification(BaseModel):
+    tags: List[str] = Field(max_length=24)
+    themes: List[str] = Field(max_length=24)
+    scripture_references: List[str] = Field(max_length=24)
+
+    @field_validator("tags", "themes", "scripture_references")
+    @classmethod
+    def clean_entries(cls, values: List[str], info):
+        entries = []
+        seen = set()
+        for value in values:
+            entry = " ".join(value.split())
+            if info.field_name == "scripture_references":
+                entry = normalize_scripture_text(entry)
+            if not entry or len(entry) > 100:
+                raise ValueError("Each entry must contain 1 to 100 characters.")
+            if entry.casefold() not in seen:
+                entries.append(entry)
+                seen.add(entry.casefold())
+        return entries
+
 
 class CreateSong(BaseModel):
     code: Optional[str] = Field(None, title="The code of the song")
@@ -54,3 +80,6 @@ class ViewSong(BaseModel):
     video_link: Optional[str] = Field(None, title="The video link of the song")
     sheets: Optional[List[ViewSheet]] = Field(None, title="The sheets of the song")
     authors: List[ViewAuthor] = Field([], title="A list of authors")
+    tags: List[str] = Field(default_factory=list)
+    themes: List[str] = Field(default_factory=list)
+    scripture_references: List[str] = Field(default_factory=list)

@@ -12,7 +12,8 @@ from fastapi_pagination.ext.sqlalchemy import paginate
 
 from src.app.database import SessionLocal, get_db
 from src.app.worship.models.database import models
-from sqlalchemy import case, func, exc, or_
+from sqlalchemy import String, case, cast, func, exc, or_
+from src.app.worship.models.songs import normalize_scripture_text
 
 
 def _song_code_order(descending=False):
@@ -63,12 +64,20 @@ class SongDAO:
         query = self.db.query(models.Song)
         term = (search or "").strip()
         if term:
-            pattern = f"%{term}%"
+            # Escape LIKE metacharacters so labels such as "100% Grace" are literal.
+            def contains(value, needle=term):
+                escaped = needle.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+                return value.ilike(f"%{escaped}%", escape="!")
+
+            scripture_term = normalize_scripture_text(term)
             query = query.filter(or_(
-                models.Song.name.ilike(pattern),
-                models.Song.secondary_name.ilike(pattern),
-                models.Song.code.ilike(pattern),
-                models.Song.ccli_number.ilike(pattern),
+                contains(models.Song.name),
+                contains(models.Song.secondary_name),
+                contains(models.Song.code),
+                contains(models.Song.ccli_number),
+                contains(cast(models.Song.tags, String)),
+                contains(cast(models.Song.themes, String)),
+                contains(cast(models.Song.scripture_references, String), scripture_term),
             ))
         descending = sort_direction == "desc"
         if sort_by == "code":

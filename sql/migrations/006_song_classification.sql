@@ -1,0 +1,4 @@
+ALTER TABLE songs
+    ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+    ADD COLUMN IF NOT EXISTS themes JSONB NOT NULL DEFAULT '[]'::jsonb,
+    ADD COLUMN IF NOT EXISTS scripture_references JSONB NOT NULL DEFAULT '[]'::jsonb;

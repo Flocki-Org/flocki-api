@@ -54,7 +54,10 @@ class SongFactory:
             ccli_number=song_entity.ccli_number,
             video_link=song_entity.video_link,
             sheets=sheets,
-            authors=view_authors)
+            authors=view_authors,
+            tags=song_entity.tags or [],
+            themes=song_entity.themes or [],
+            scripture_references=song_entity.scripture_references or [])
 
     def create_author_entity_from_author(self, author: CreateAuthor):
         if author is None:
