@@ -482,3 +482,53 @@ def test_song_summaries_match_next_scheduled_date_on_song_detail(db, events):
     assert scheduled.next_scheduled == service.detail(song.id, today=today).next_scheduled == D(2026, 12, 26)
     assert (scheduled.last_used, scheduled.times_used_last_3_months) == (D(2026, 12, 6), 1)
     assert unscheduled.next_scheduled is None
+
+
+@pytest.mark.parametrize(("field", "direction", "expected"), [
+    ("last_used", "asc", ["A10", "A2", "A1"]),
+    ("last_used", "desc", ["A2", "A10", "A1"]),
+    ("next_scheduled", "asc", ["A10", "A2", "A1"]),
+    ("next_scheduled", "desc", ["A2", "A10", "A1"]),
+    ("services_last_3_months", "asc", ["A1", "A10", "A2"]),
+    ("services_last_3_months", "desc", ["A2", "A10", "A1"]),
+])
+def test_song_library_sorts_usage_before_pagination(db, events, field, direction, expected):
+    from fastapi_pagination import Params
+    from src.app.worship.daos.songDAO import SongDAO
+
+    db.add_all([
+        Song(id=71, code="A1", name="Sample unscheduled"),
+        Song(id=72, code="A2", name="Sample frequent"),
+        Song(id=73, code="A10", name="Sample older"),
+        Song(id=74, code="A3", name="Not in the filtered results"),
+    ])
+    db.commit()
+    series = _sunday_service(events, db)
+    for occurrence_date, plan_status, songs in [
+        (D(2026, 11, 1), "final", [73]),
+        (D(2026, 11, 8), "final", [72, 72]),
+        (D(2026, 11, 15), "final", [72]),
+        (D(2026, 11, 22), "draft", [71]),
+        (D(2026, 11, 29), "final", [71]),
+        (D(2026, 12, 13), "final", [71]),
+        (D(2026, 12, 20), "final", [72]),
+        (D(2026, 12, 27), "draft", [73]),
+    ]:
+        events.save_plan(series.id, occurrence_date, PlanInput(status=plan_status, items=[
+            PlanItemInput(item_type="song", song_id=song_id) for song_id in songs
+        ]))
+    events.cancel_occurrence(series.id, D(2026, 11, 29))
+    events.cancel_occurrence(series.id, D(2026, 12, 13))
+    events.update_occurrence(series.id, D(2026, 12, 27), UpdateOccurrence(date=D(2026, 12, 19)))
+
+    dao = SongDAO(db)
+    actual = []
+    for page_number in (1, 2):
+        page = dao.get_all_songs(
+            Params(page=page_number, size=2), search="Sample", sort_by=field,
+            sort_direction=direction, today=D(2026, 12, 12),
+        )
+        assert page.total == 3
+        actual.extend(song.code for song in page.items)
+    # Sorting and pagination retain each matching song exactly once.
+    assert actual == expected

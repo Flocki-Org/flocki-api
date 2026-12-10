@@ -1,6 +1,7 @@
-from typing import List, Optional
+from typing import List, Literal, Optional
 
-from fastapi import status, Depends, HTTPException, UploadFile, APIRouter
+from fastapi import status, Depends, HTTPException, UploadFile, APIRouter, Response
+from fastapi.security import OAuth2PasswordBearer
 from fastapi_pagination import Params, Page
 
 from src.app.media.models.media import ViewMediaItem
@@ -11,8 +12,10 @@ from src.app.worship.services.songService import SongService, NoSongException, S
 from src.app.worship.services.sheetService import SheetService, NoSongException as NSException, NoSheetException
 from src.app.users.models.user import User
 from src.app.users.routers.login import get_current_user
+from src.app.users.services.authService import AuthService
 
 router = APIRouter(tags=['Songs'])
+_optional_song_token = OAuth2PasswordBearer(tokenUrl='login', auto_error=False)
 
 @router.get('/song/{id}', response_model=ViewSong)
 def get_song(id: int, song_service: SongService = Depends(SongService)):
@@ -25,11 +28,23 @@ def get_song(id: int, song_service: SongService = Depends(SongService)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Song with that id does not exist")
 
 @router.get('/songs', response_model=Page[ViewSong])
-def get_songs(page: int = 1, page_size: int = 10, search: Optional[str] = None,
-              song_service: SongService = Depends(SongService)):
-    """Songs ordered by code. `search` matches the name, secondary name, code or CCLI number."""
+def get_songs(response: Response, page: int = 1, page_size: int = 10, search: Optional[str] = None,
+              sort_by: Literal["code", "name", "song_key", "ccli_number", "last_used", "next_scheduled",
+                               "services_last_3_months"] = "code",
+              sort_direction: Literal["asc", "desc"] = "asc",
+              song_service: SongService = Depends(SongService),
+              token: Optional[str] = Depends(_optional_song_token),
+              auth_service: AuthService = Depends(AuthService)):
+    """Sort the filtered song library before selecting a page (default: natural code order)."""
+    if sort_by in {"last_used", "next_scheduled", "services_last_3_months"}:
+        # Even ordered IDs would reveal planning history, which is authenticated.
+        if not token:
+            raise HTTPException(status_code=401, detail="Not authenticated",
+                                headers={"WWW-Authenticate": "Bearer"})
+        get_current_user(token, auth_service)
+        response.headers["Cache-Control"] = "private, no-store"
     params = Params(page=max(page, 1), size=min(max(page_size, 1), 100))
-    return song_service.get_all_songs(params, search=search)
+    return song_service.get_all_songs(params, search=search, sort_by=sort_by, sort_direction=sort_direction)
 
 @router.post('/song', response_model=ViewSong)
 def create_song(song: CreateSong, song_service: SongService = Depends(SongService)):

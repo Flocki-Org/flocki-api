@@ -1,6 +1,9 @@
 import re
 import unicodedata
+from datetime import date
 from typing import List, Optional
+
+from src.app.events.daos.eventDAO import EventDAO, three_month_window_start
 
 from fastapi import Depends
 
@@ -12,18 +15,40 @@ from src.app.worship.models.database import models
 from sqlalchemy import case, func, exc, or_
 
 
-def _song_code_order():
+def _song_code_order(descending=False):
     """Put a letter's numbered codes in numeric order without casting arbitrary text."""
     code = func.upper(func.trim(models.Song.code))
     numbered = code.regexp_match(r"^[A-Z][0-9]+$")
     digits = func.ltrim(func.substr(code, 2), "0")
-    return (
-        case((models.Song.code.is_(None), 1), (code == "", 1), else_=0),
+    direction = _direction(descending)
+    keys = (
         case((numbered, func.substr(code, 1, 1)), else_=code),
         case((numbered, func.length(digits)), else_=0),
         case((numbered, digits), else_=""),
         code,
-        models.Song.id,
+    )
+    return (case((code.is_(None), 1), (code == "", 1), else_=0),
+            *(direction(key) for key in keys), models.Song.id.asc())
+
+
+def _direction(descending):
+    return lambda column: column.desc() if descending else column.asc()
+
+
+def _text_order(column, descending):
+    value = func.nullif(func.lower(func.trim(column)), "")
+    return _direction(descending)(value).nullslast()
+
+
+def _ccli_order(descending):
+    value = func.nullif(func.trim(models.Song.ccli_number), "")
+    numeric = value.regexp_match(r"^[0-9]+$")
+    digits = func.ltrim(value, "0")
+    direction = _direction(descending)
+    return (
+        case((value.is_(None), 2), (numeric, 0), else_=1),
+        direction(case((numeric, func.length(digits)), else_=0)),
+        direction(case((numeric, digits), else_=func.lower(value))),
     )
 
 
@@ -31,7 +56,10 @@ class SongDAO:
     def __init__(self, db: SessionLocal = Depends(get_db)):
         self.db = db
 
-    def get_all_songs(self, params: Params = Params(page=1, size=100), search: Optional[str] = None) -> Page[models.Song]:
+    def get_all_songs(
+        self, params: Params = Params(page=1, size=100), search: Optional[str] = None,
+        sort_by: str = "code", sort_direction: str = "asc", *, today: Optional[date] = None,
+    ) -> Page[models.Song]:
         query = self.db.query(models.Song)
         term = (search or "").strip()
         if term:
@@ -42,7 +70,29 @@ class SongDAO:
                 models.Song.code.ilike(pattern),
                 models.Song.ccli_number.ilike(pattern),
             ))
-        return paginate(query.order_by(*_song_code_order()), params)
+        descending = sort_direction == "desc"
+        if sort_by == "code":
+            order = _song_code_order(descending)
+        elif sort_by == "ccli_number":
+            order = (*_ccli_order(descending), *_song_code_order())
+        elif sort_by in {"name", "song_key"}:
+            order = (_text_order(getattr(models.Song, sort_by), descending), *_song_code_order())
+        elif sort_by in {"last_used", "next_scheduled", "services_last_3_months"}:
+            today = today or date.today()
+            matched_songs = query.with_entities(models.Song.id)
+            usage = EventDAO(self.db).recent_song_usage_query(
+                three_month_window_start(today), today, today, matched_songs.statement,
+            ).subquery()
+            query = query.outerjoin(usage, usage.c.song_id == models.Song.id)
+            column = {
+                "last_used": usage.c.last_used,
+                "next_scheduled": usage.c.next_scheduled,
+                "services_last_3_months": func.coalesce(usage.c.service_count, 0),
+            }[sort_by]
+            order = (_direction(descending)(column).nullslast(), *_song_code_order())
+        else:
+            raise ValueError(f"Unsupported song sort field: {sort_by}")
+        return paginate(query.order_by(*order), params)
 
     def get_all_songs_without_pagination(self) -> List[models.Song]:
         return self.db.query(models.Song).order_by(*_song_code_order())
