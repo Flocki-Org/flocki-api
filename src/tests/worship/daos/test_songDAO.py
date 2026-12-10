@@ -52,6 +52,25 @@ def test_create_song_auto_generates_code(test_db):
     assert second.code == "A2"
 
 
+def test_auto_code_increments_numerically_and_ignores_custom_codes(test_db):
+    song_dao.create_song(models.Song(id=1, code="A9", name="Nine"))
+    song_dao.create_song(models.Song(id=2, code="a10", name="Ten"))
+    song_dao.create_song(models.Song(id=3, code="A-LEGACY", name="Legacy"))
+    song = song_dao.create_song(models.Song(id=4, name="  Élan"))
+    assert song.code == "E1"
+    assert song_dao.create_song(models.Song(id=5, name='"Amazing"')).code == "A11"
+    assert song_dao.create_song(models.Song(id=6, name="100", code=" ")).code == "X1"
+
+
+def test_auto_code_retries_a_code_taken_by_another_creation(test_db, monkeypatch):
+    song_dao.create_song(models.Song(id=1, code="A1", name="First"))
+    candidates = iter(["A1", "A2"])
+    monkeypatch.setattr(song_dao, "get_next_code", lambda _: next(candidates))
+    song = song_dao.create_song(models.Song(id=2, name="Another"))
+    assert song.code == "A2"
+    assert song_dao.get_song_by_code("A1").name == "First"
+
+
 def test_create_song_requires_name_for_auto_code(test_db):
     with pytest.raises(ValueError, match="Song name is required"):
         song_dao.create_song(models.Song(id=1, name=None, code=None))
