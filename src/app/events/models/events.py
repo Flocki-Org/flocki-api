@@ -278,9 +278,40 @@ class PlanInput(BaseModel):
     }})
 
 
+
+class ServiceLeaderPerson(BaseModel):
+    id: int
+    name: str
+
+
+class ServiceLeaderRoster(BaseModel):
+    group_id: Optional[int] = None
+    group_name: Optional[str] = None
+    members: List[ServiceLeaderPerson] = Field(default_factory=list)
+
+
+class ConfigureServiceLeaders(BaseModel):
+    group_id: Optional[int] = Field(None, gt=0)
+    group_name: Optional[str] = Field(None, min_length=1, max_length=120)
+
+    @model_validator(mode="after")
+    def choose_group_source(self):
+        if (self.group_id is None) == (self.group_name is None):
+            raise ValueError("Choose an existing group or name a new one")
+        if self.group_name is not None:
+            self.group_name = self.group_name.strip()
+            if not self.group_name:
+                raise ValueError("Enter a group name")
+        return self
+
+
+class ServiceLeaderAssignment(BaseModel):
+    person_id: Optional[int] = Field(..., gt=0)
+
 class PlanView(BaseModel):
     occurrence: OccurrenceView
     initialised: bool
+    service_leader: Optional[ServiceLeaderPerson] = None
     status: Literal["draft", "final"]
     total_minutes: int
     items: List[PlanItemView]

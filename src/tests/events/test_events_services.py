@@ -18,6 +18,7 @@ from src.app.events.daos.eventDAO import EventDAO
 from src.app.events.models.database import models as event_models
 from src.app.events.models.events import (
     CancelRange,
+    ConfigureServiceLeaders,
     CreateEvent,
     DuplicateEvent,
     EventTypeInput,
@@ -532,3 +533,40 @@ def test_song_library_sorts_usage_before_pagination(db, events, field, direction
         actual.extend(song.code for song in page.items)
     # Sorting and pagination retain each matching song exactly once.
     assert actual == expected
+
+
+def test_service_leaders_use_ordinary_group_memberships(events, db):
+    assert events.ministry_roster("service_leaders").group_id is None
+    leader = Person(first_name="Ada", last_name="Leader")
+    nonmember = Person(first_name="Sam")
+    worship = Group(name="Worship team", status="active")
+    db.add_all([leader, nonmember, worship])
+    db.commit()
+    leaders = events.configure_ministry_roster("service_leaders", ConfigureServiceLeaders(group_name="Service Leaders"))
+    assert db.get(Group, leaders.group_id).name == "Service Leaders"
+    assert events.configure_ministry_roster("worship", ConfigureServiceLeaders(group_id=worship.id)).group_id == worship.id
+    membership = GroupMembership(group_id=leaders.group_id, person_id=leader.id, status="active")
+    db.add(membership)
+    db.commit()
+    assert [person.id for person in events.ministry_roster("service_leaders").members] == [leader.id]
+    assert events.ministry_roster("worship").members == []
+
+    series = _sunday_service(events, db)
+    first, second = D(2026, 11, 1), D(2026, 11, 8)
+    with pytest.raises(InvalidEventException, match="current member"):
+        events.assign_service_leader(series.id, first, nonmember.id)
+    events.assign_service_leader(series.id, first, leader.id)
+    assert events.get_plan(series.id, first).service_leader.id == leader.id
+    assert not events.get_plan(series.id, first).initialised
+    assert events.get_plan(series.id, second).service_leader is None
+    events.save_plan(series.id, first, PlanInput(status="final", items=[PlanItemInput(item_type="prayer", title="Opening")]))
+    membership.status = "inactive"
+    db.commit()
+    assert events.get_plan(series.id, first).service_leader.id == leader.id
+    with pytest.raises(InvalidEventException, match="current member"):
+        events.assign_service_leader(series.id, second, leader.id)
+    events.assign_service_leader(series.id, first, None)
+    unchanged = events.get_plan(series.id, first)
+    assert unchanged.service_leader is None
+    assert unchanged.status == "final"
+    assert unchanged.items[0].title == "Opening"

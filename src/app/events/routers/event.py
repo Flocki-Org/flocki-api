@@ -9,6 +9,10 @@ from starlette.responses import Response
 from src.app.events.models.events import (
     CancelOccurrence,
     CancelRange,
+    ConfigureServiceLeaders,
+    ServiceLeaderAssignment,
+    ServiceLeaderPerson,
+    ServiceLeaderRoster,
     CreateEvent,
     DuplicateEvent,
     EventTypeInput,
@@ -257,6 +261,34 @@ def duplicate_occurrence(series_id: int, original_date: datetime.date, payload: 
                          service: EventService = Depends(EventService), current_user: User = Depends(get_current_user)):
     """Copies this date into a new once-off event, for example next year's Good Friday."""
     return _handle(service.duplicate_occurrence, series_id, original_date, payload, _actor_id(current_user))
+
+
+@router.get("/services/service-leaders", response_model=ServiceLeaderRoster)
+def service_leader_roster(service: EventService = Depends(EventService), current_user: User = Depends(get_current_user)):
+    return service.ministry_roster("service_leaders")
+
+
+@router.put("/services/service-leaders", response_model=ServiceLeaderRoster)
+def configure_service_leaders(payload: ConfigureServiceLeaders, service: EventService = Depends(EventService),
+                              current_user: User = Depends(get_current_user)):
+    return _handle(service.configure_ministry_roster, "service_leaders", payload)
+
+
+@router.get("/worship/group", response_model=ServiceLeaderRoster)
+def worship_group(service: EventService = Depends(EventService), current_user: User = Depends(get_current_user)):
+    return service.ministry_roster("worship")
+
+
+@router.put("/worship/group", response_model=ServiceLeaderRoster)
+def configure_worship_group(payload: ConfigureServiceLeaders, service: EventService = Depends(EventService),
+                            current_user: User = Depends(get_current_user)):
+    return _handle(service.configure_ministry_roster, "worship", payload)
+
+
+@router.put("/events/occurrences/{series_id}/{original_date}/service-leader", response_model=Optional[ServiceLeaderPerson])
+def assign_service_leader(series_id: int, original_date: datetime.date, payload: ServiceLeaderAssignment,
+                          service: EventService = Depends(EventService), current_user: User = Depends(get_current_user)):
+    return _handle(service.assign_service_leader, series_id, original_date, payload.person_id)
 
 
 @router.get("/events/occurrences/{series_id}/{original_date}/plan", response_model=PlanView)
