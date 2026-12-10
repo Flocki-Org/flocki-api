@@ -154,10 +154,13 @@ class ServicePlanItem(Base):
     sermon = relationship("Sermon")
     song = relationship("Song")
     person = relationship("Person")
+    assigned_group_id = Column(Integer, ForeignKey("groups.id", ondelete="SET NULL"))
+    assigned_group = relationship("Group")
     __table_args__ = (
         Index("ix_service_plan_items_series", "series_id"),
         Index("ix_service_plan_items_occurrence", "occurrence_id"),
         Index("ix_service_plan_items_song", "song_id"),
+        Index("ix_service_plan_items_assigned_group", "assigned_group_id"),
         Index("ux_service_plan_items_sermon", "sermon_id", unique=True),
     )
 

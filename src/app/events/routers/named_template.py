@@ -13,6 +13,7 @@ from src.app.events.models.events import (
     NamedTemplateSummary,
     NamedTemplateView,
 )
+from src.app.groups.models.database.models import Group
 from src.app.people.models.database.models import Person
 from src.app.users.routers.login import get_current_user
 from src.app.worship.models.database.models import Song
@@ -49,6 +50,11 @@ def _view(db: Session, row):
         elif item.get("person_id"):
             item["person_id"] = None
             item["person_name"] = item.get("person_name") or item.get("person_display_name")
+        if item.get("assigned_group_id") is not None:
+            group = db.get(Group, item["assigned_group_id"])
+            item["assigned_group_name"] = group.name if group else None
+            if group is None:
+                item["assigned_group_id"] = None
         items.append(NamedTemplateItem.model_validate(item))
     return NamedTemplateView(**_summary(row).model_dump(), items=items)
 
@@ -71,6 +77,8 @@ def _save(db: Session, row, payload: NamedTemplateInput):
             if person is None:
                 raise HTTPException(400, "A selected person no longer exists")
             data["person_display_name"] = _person_label(person)
+        if item.assigned_group_id is not None and db.get(Group, item.assigned_group_id) is None:
+            raise HTTPException(400, "A selected group no longer exists")
         items.append(data)
     row.name = payload.name
     row.name_key = payload.name.casefold()

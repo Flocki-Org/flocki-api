@@ -639,6 +639,8 @@ class EventService:
             song_id=item.song_id,
             song_key=item.song_key,
             scripture_reference=sermon.passage if sermon else item.scripture_reference,
+            assigned_group_id=item.assigned_group_id,
+            assigned_group_name=item.assigned_group.name if item.assigned_group else None,
             person_id=sermon.preacher_id if sermon else item.person_id,
             person_name=sermon.preacher_name if sermon else item.person_name,
             duration_minutes=item.duration_minutes,
@@ -907,6 +909,7 @@ class EventService:
             scripture_reference=item.scripture_reference,
             person_id=item.person_id,
             person_name=item.person_name,
+            assigned_group_id=item.assigned_group_id,
             duration_minutes=item.duration_minutes,
             notes=item.notes,
         )
@@ -916,6 +919,7 @@ class EventService:
             raise InvalidEventException(f"No song with ID {item.song_id}")
         if item.person_id is not None and self.dao.db.get(Person, item.person_id) is None:
             raise InvalidEventException(f"No person with ID {item.person_id}")
+        self._require_group(item.assigned_group_id)
         return models.ServicePlanItem(**item.model_dump(exclude={"sermon_id", "sermon_revision"}))
 
     def _require_type(self, type_id, allow_inactive=False):

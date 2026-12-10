@@ -616,3 +616,36 @@ def test_linked_sermon_is_canonical_and_stale_updates_fail(events, db):
     assert db.get(Sermon, sermon.id).title == "Edited in the service"
     events.reset_plan(service.id, date)
     assert db.get(Sermon, sermon.id).manuscript == "Private content"
+
+
+def test_group_assignments_survive_saving_and_copying_service_items(db, events):
+    from src.app.events.models.events import NamedTemplateInput
+    from src.app.events.routers.named_template import create_template, read_template
+
+    first = Group(name="Worship team A")
+    second = Group(name="Worship team B")
+    db.add_all([first, second])
+    db.commit()
+    series = _sunday_service(events, db)
+    date = D(2026, 11, 1)
+    item = PlanItemInput(item_type="song", title="Opening hymn", assigned_group_id=second.id,
+                         person_name="Guest musician")
+    events.replace_template(series.id, TemplateInput(items=[item]))
+    assert events.get_plan(series.id, date).items[0].assigned_group_name == "Worship team B"
+    saved = events.save_plan(series.id, date, PlanInput(status="final", items=[item]))
+    assert saved.items[0].assigned_group_id == second.id
+    assert saved.items[0].person_display_name == "Guest musician"
+
+    row = create_template(NamedTemplateInput(name="Communion", items=[item]), db)
+    assert row.items[0].assigned_group_id == second.id
+    second.name = "Evening worship team"
+    db.commit()
+    assert read_template(row.id, db).items[0].assigned_group_name == "Evening worship team"
+    assert events.get_plan(series.id, date).items[0].assigned_group_name == "Evening worship team"
+    with pytest.raises(InvalidEventException, match="No group"):
+        events.save_plan(series.id, date, PlanInput(items=[item.model_copy(update={"assigned_group_id": 9999})]))
+    assert events.get_plan(series.id, date).items[0].assigned_group_id == second.id
+
+    cleared = events.save_plan(series.id, date, PlanInput(items=[item.model_copy(update={"assigned_group_id": None})]))
+    assert cleared.items[0].assigned_group_id is None
+    assert cleared.items[0].person_display_name == "Guest musician"

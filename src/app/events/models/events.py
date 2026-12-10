@@ -212,6 +212,7 @@ class PlanItemInput(BaseModel):
     scripture_reference: Optional[str] = None
     person_id: Optional[int] = None
     person_name: Optional[str] = None
+    assigned_group_id: Optional[int] = Field(None, gt=0)
     duration_minutes: Optional[int] = Field(None, ge=0, le=600)
     notes: Optional[str] = None
 
@@ -219,6 +220,7 @@ class PlanItemInput(BaseModel):
         return self.item_type == "song" and not self.song_id and not (self.title or "").strip()
 
 class PlanItemView(PlanItemInput):
+    assigned_group_name: Optional[str] = None
     sermon_series_name: Optional[str] = None
     sermon_youtube_url: Optional[str] = None
     id: int
@@ -252,6 +254,7 @@ class NamedTemplateSummary(BaseModel):
 
 
 class NamedTemplateItem(PlanItemInput):
+    assigned_group_name: Optional[str] = None
     song_name: Optional[str] = None
     person_display_name: Optional[str] = None
 
