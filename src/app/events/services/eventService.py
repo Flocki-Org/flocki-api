@@ -1,12 +1,17 @@
 import datetime
 
 from fastapi import Depends
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 
 from src.app.events import recurrence
 from src.app.events.daos.eventDAO import EventDAO
 from src.app.events.models.database import models
 from src.app.events.models.events import (
     CancelRange,
+    ConfigureServiceLeaders,
+    ServiceLeaderPerson,
+    ServiceLeaderRoster,
     CreateEvent,
     DuplicateEvent,
     EventTypeInput,
@@ -26,7 +31,7 @@ from src.app.events.models.events import (
     UpdateEventSeries,
     UpdateOccurrence,
 )
-from src.app.groups.models.database.models import Group
+from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.people.models.database.models import Address, Person
 from src.app.people.models.people import ViewAddress
 
@@ -364,6 +369,85 @@ class EventService:
         self.dao.save()
         return self.get_template(series.id)
 
+    def _roster_group(self, purpose):
+        settings = self.dao.db.get(models.MinistryRosterSettings, purpose)
+        group = self.dao.db.get(Group, settings.group_id) if settings else None
+        return group if group and group.status == "active" else None
+
+    def _service_leader_person(self, person):
+        return ServiceLeaderPerson(id=person.id, name=_person_name(person) or "Unnamed person") if person else None
+
+    def ministry_roster(self, purpose):
+        group = self._roster_group(purpose)
+        if not group:
+            return ServiceLeaderRoster()
+        people = (
+            self.dao.db.query(Person)
+            .join(GroupMembership, GroupMembership.person_id == Person.id)
+            .filter(GroupMembership.group_id == group.id, GroupMembership.status == "active", Person.archived_at.is_(None))
+            .all()
+        )
+        members = sorted(
+            (self._service_leader_person(person) for person in people),
+            key=lambda member: (member.name.casefold(), member.id),
+        )
+        return ServiceLeaderRoster(group_id=group.id, group_name=group.name, members=members)
+
+    def configure_ministry_roster(self, purpose, payload: ConfigureServiceLeaders):
+        db = self.dao.db
+        settings = db.get(models.MinistryRosterSettings, purpose)
+        try:
+            if payload.group_id is not None:
+                group = db.get(Group, payload.group_id)
+                if not group or group.status != "active":
+                    raise InvalidEventException("Choose an active group")
+            else:
+                if self._roster_group(purpose):
+                    raise InvalidEventException("A group is already configured for this roster")
+                if db.query(Group.id).filter(func.lower(Group.name) == payload.group_name.lower(), Group.status == "active").first():
+                    raise InvalidEventException("An active group already has that name. Choose it instead.")
+                group = Group(name=payload.group_name, status="active")
+                db.add(group)
+                db.flush()
+            if settings:
+                settings.group_id = group.id
+            else:
+                db.add(models.MinistryRosterSettings(purpose=purpose, group_id=group.id))
+            self.dao.save()
+        except IntegrityError as exc:
+            db.rollback()
+            raise InvalidEventException("The group changed. Reload and try again.") from exc
+        return self.ministry_roster(purpose)
+
+    def assign_service_leader(self, series_id, original_date, person_id):
+        series = self._require_series(series_id)
+        self._require_order_of_service(series)
+        existing = self._existing_or_scheduled(series, original_date)
+        view = self._single_view(series, original_date, existing)
+        if view.status == "cancelled" or series.archived_at:
+            raise InvalidEventException("A cancelled or archived service cannot be assigned a leader")
+        person = None
+        if person_id is not None:
+            group = self._roster_group("service_leaders")
+            if group:
+                person = (
+                    self.dao.db.query(Person)
+                    .join(GroupMembership, GroupMembership.person_id == Person.id)
+                    .filter(Person.id == person_id, GroupMembership.group_id == group.id, GroupMembership.status == "active", Person.archived_at.is_(None))
+                    .first()
+                )
+            if not person:
+                raise InvalidEventException("Choose a current member of the service leaders group")
+        if existing is not None or person is not None:
+            try:
+                occurrence = self._materialise(series, original_date, commit=False)
+                occurrence.service_leader_id = person_id
+                self.dao.save()
+            except IntegrityError as exc:
+                self.dao.db.rollback()
+                raise InvalidEventException("The service changed. Reload and try again.") from exc
+        return self._service_leader_person(person)
+
     def get_plan(self, series_id, original_date):
         series = self._require_series(series_id)
         self._require_order_of_service(series)
@@ -527,7 +611,9 @@ class EventService:
             if cursor is not None:
                 cursor += datetime.timedelta(minutes=minutes)
             item_views.append(item_view)
-        return PlanView(occurrence=view, initialised=initialised, status=status, total_minutes=total, items=item_views)
+        leader = self.dao.db.get(Person, occurrence.service_leader_id) if occurrence and occurrence.service_leader_id else None
+        return PlanView(occurrence=view, initialised=initialised, service_leader=self._service_leader_person(leader),
+                        status=status, total_minutes=total, items=item_views)
 
     def _item_view(self, item):
         song = item.song

@@ -101,6 +101,7 @@ class EventOccurrence(Base):
     cancel_reason = Column(Text)
     plan_status = Column(String, nullable=False, default="draft")
     plan_initialised = Column(Boolean, nullable=False, default=False)
+    service_leader_id = Column(Integer, ForeignKey("people.id", ondelete="SET NULL"))
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)
     updated_at = Column(DateTime, default=_naive_utcnow, onupdate=_naive_utcnow, nullable=False)
     series = relationship("EventSeries", back_populates="occurrences")
@@ -118,6 +119,14 @@ class EventOccurrence(Base):
         Index("ix_event_occurrence_status", "status"),
     )
 
+
+
+class MinistryRosterSettings(Base):
+    """A designated ordinary group for each ministry roster."""
+
+    __tablename__ = "ministry_roster_settings"
+    purpose = Column(String, primary_key=True)
+    group_id = Column(Integer, ForeignKey("groups.id", ondelete="CASCADE"), nullable=False)
 
 class ServicePlanItem(Base):
     """An order-of-service line. Belongs to a series template or to one occurrence, never both."""
