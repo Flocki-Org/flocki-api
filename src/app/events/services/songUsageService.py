@@ -61,8 +61,9 @@ class SongUsageService:
             ],
         )
 
-    def summaries(self, song_ids: list[int], before: datetime.date | None = None):
-        cutoff = before or datetime.date.today()
+    def summaries(self, song_ids: list[int], before: datetime.date | None = None, *, today: datetime.date | None = None):
+        today = today or datetime.date.today()
+        cutoff = before or today
         year, month_index = divmod(cutoff.year * 12 + cutoff.month - 1 - 3, 12)
         month = month_index + 1
         start = (
@@ -70,13 +71,15 @@ class SongUsageService:
             if year >= 1 else datetime.date.min
         )
         ids = list(dict.fromkeys(song_ids))
-        by_song = {song_id: (last_used, count) for song_id, last_used, count
-                   in self.dao.recent_song_usage(ids, start, cutoff)}
-        return [
-            SongUsageSummary(song_id=song_id, last_used=by_song.get(song_id, (None, 0))[0],
-                             times_used_last_3_months=by_song.get(song_id, (None, 0))[1])
-            for song_id in ids
-        ]
+        by_song = {
+            song_id: SongUsageSummary(
+                song_id=song_id, last_used=last_used, times_used_last_3_months=count,
+                next_scheduled=next_scheduled,
+            )
+            for song_id, last_used, count, next_scheduled in self.dao.recent_song_usage(ids, start, cutoff, today)
+        }
+        return [by_song[song_id] if song_id in by_song else
+                SongUsageSummary(song_id=song_id, times_used_last_3_months=0) for song_id in ids]
 
     def last_used(self, song_ids, today: datetime.date | None = None):
         return self.dao.last_used_by_song(song_ids, today or datetime.date.today())

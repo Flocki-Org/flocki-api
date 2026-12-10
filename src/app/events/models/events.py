@@ -299,6 +299,7 @@ class SongUsageSummary(BaseModel):
     song_id: int
     last_used: Optional[datetime.date] = None
     times_used_last_3_months: int
+    next_scheduled: Optional[datetime.date] = None
 
 
 class SongHistoryEntry(BaseModel):

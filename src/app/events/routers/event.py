@@ -294,7 +294,7 @@ def song_usage_summaries(song_ids: List[int] = Query(..., min_length=1, max_leng
                          before: datetime.date | None = None,
                          usage_service: SongUsageService = Depends(SongUsageService),
                          current_user: User = Depends(get_current_user)):
-    """Usage in finalized, non-cancelled plans strictly before the given service date."""
+    """Finalized history before the cutoff, plus the next non-cancelled saved plan after today."""
     return usage_service.summaries(song_ids, before=before)
 
 

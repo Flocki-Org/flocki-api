@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from fastapi import Depends
-from sqlalchemy import case, distinct, func, or_
+from sqlalchemy import and_, case, distinct, func, or_
 from sqlalchemy.orm import joinedload
 
 from src.app.church.models.database.models import Church
@@ -271,21 +271,24 @@ class EventDAO:
             return {}
         return {song.id: song for song in self.db.query(Song).filter(Song.id.in_(song_ids)).all()}
 
-    def recent_song_usage(self, song_ids, start, end):
-        # The same song can occur twice in a plan. Count services, not rows.
+    def recent_song_usage(self, song_ids, start, end, today):
+        # Preserve the finalized-history cutoff; upcoming dates match song details
+        # and include saved drafts as well as final, non-cancelled plans.
         effective = effective_date_column()
+        past_final = and_(effective < end, models.EventOccurrence.plan_status == "final")
+        upcoming = effective > today
         return (
             self.db.query(
                 models.ServicePlanItem.song_id,
-                func.max(effective),
-                func.count(distinct(case((effective >= start, models.EventOccurrence.id)))),
+                func.max(case((past_final, effective))),
+                func.count(distinct(case((and_(past_final, effective >= start), models.EventOccurrence.id)))),
+                func.min(case((upcoming, effective))),
             )
             .join(models.EventOccurrence, models.ServicePlanItem.occurrence_id == models.EventOccurrence.id)
             .filter(
                 models.ServicePlanItem.song_id.in_(song_ids),
-                models.EventOccurrence.plan_status == "final",
                 models.EventOccurrence.status != "cancelled",
-                effective < end,
+                or_(past_final, upcoming),
             )
             .group_by(models.ServicePlanItem.song_id)
             .all()
