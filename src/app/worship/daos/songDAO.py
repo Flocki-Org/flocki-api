@@ -9,7 +9,22 @@ from fastapi_pagination.ext.sqlalchemy import paginate
 
 from src.app.database import SessionLocal, get_db
 from src.app.worship.models.database import models
-from sqlalchemy import func, exc, or_
+from sqlalchemy import case, func, exc, or_
+
+
+def _song_code_order():
+    """Put a letter's numbered codes in numeric order without casting arbitrary text."""
+    code = func.upper(func.trim(models.Song.code))
+    numbered = code.regexp_match(r"^[A-Z][0-9]+$")
+    digits = func.ltrim(func.substr(code, 2), "0")
+    return (
+        case((models.Song.code.is_(None), 1), (code == "", 1), else_=0),
+        case((numbered, func.substr(code, 1, 1)), else_=code),
+        case((numbered, func.length(digits)), else_=0),
+        case((numbered, digits), else_=""),
+        code,
+        models.Song.id,
+    )
 
 
 class SongDAO:
@@ -27,10 +42,10 @@ class SongDAO:
                 models.Song.code.ilike(pattern),
                 models.Song.ccli_number.ilike(pattern),
             ))
-        return paginate(query.order_by(models.Song.code), params)
+        return paginate(query.order_by(*_song_code_order()), params)
 
     def get_all_songs_without_pagination(self) -> List[models.Song]:
-        return self.db.query(models.Song).order_by(models.Song.code)
+        return self.db.query(models.Song).order_by(*_song_code_order())
 
     def get_song_by_id(self, id) -> models.Song:
         return self.db.query(models.Song).filter(models.Song.id == id).first()
