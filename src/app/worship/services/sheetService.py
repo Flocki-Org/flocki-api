@@ -1,3 +1,6 @@
+import re
+from uuid import uuid4
+
 from fastapi import Depends
 
 from fastapi_pagination import Page, Params
@@ -21,6 +24,12 @@ class NoSheetException (Exception):
 
 
 
+def sheet_storage_name(code, sheet_type, key):
+    # New versions must not overwrite the old storage object before the DB update.
+    display = re.sub(r"[^a-zA-Z0-9_.#-]", "_", f"{code}_{sheet_type}_{key}")[:100]
+    return f"{display}_{uuid4().hex}.pdf"
+
+
 class SheetService:
     def __init__(self, sheet_factory: SheetFactory = Depends(SheetFactory), sheet_DAO: SheetDAO = Depends(SheetDAO),
                  song_DAO: SongDAO = Depends(SongDAO), media_service: MediaService = Depends(MediaService),
@@ -40,7 +49,7 @@ class SheetService:
         if file.content_type != "application/pdf":
             raise ValueError("Only PDF files are allowed")
         #create name as song_entity.code_type_sheet_key.pdf
-        filename = f"{song_entity.code}_{type}_{sheet_key}.pdf"
+        filename = sheet_storage_name(song_entity.code, type, sheet_key)
         uploaded_media_item = self.media_service.upload_media_item(file, filename, "application/pdf")
         sheet_entity = self.sheet_factory.create_sheet_entity_from_details(
             song_entity, type, sheet_key, uploaded_media_item.id)
@@ -75,7 +84,7 @@ class SheetService:
             raise ValueError("Only PDF files are allowed")
 
         #create name as song_entity.code_type_sheet_key.pdf
-        filename = f"{song_entity.code}_{type}_{sheet_key}.pdf"
+        filename = sheet_storage_name(song_entity.code, type, sheet_key)
         uploaded_media_item = self.media_service.upload_media_item(file, filename, "application/pdf")
         sheet_entity = self.sheet_DAO.get_song_sheet(song_id, type, sheet_key)
         if sheet_entity is None:

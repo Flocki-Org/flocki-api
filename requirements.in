@@ -17,3 +17,6 @@ pytest
 pytest-cov
 pytest-mock
 pytest-unordered
+
+pypdf
+reportlab
