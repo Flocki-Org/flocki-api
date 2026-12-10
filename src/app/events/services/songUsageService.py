@@ -1,3 +1,4 @@
+import calendar
 import csv
 import datetime
 import io
@@ -5,7 +6,7 @@ import io
 from fastapi import Depends
 
 from src.app.events.daos.eventDAO import EventDAO
-from src.app.events.models.events import SongHistoryEntry, SongUsageDetail, SongUsageView
+from src.app.events.models.events import SongHistoryEntry, SongUsageDetail, SongUsageSummary, SongUsageView
 
 
 class SongUsageService:
@@ -59,6 +60,20 @@ class SongUsageService:
                 for row in rows[:50]
             ],
         )
+
+    def summaries(self, song_ids: list[int], today: datetime.date | None = None):
+        today = today or datetime.date.today()
+        year, month_index = divmod(today.year * 12 + today.month - 1 - 3, 12)
+        month = month_index + 1
+        start = datetime.date(year, month, min(today.day, calendar.monthrange(year, month)[1]))
+        ids = list(dict.fromkeys(song_ids))
+        by_song = {song_id: (last_used, count) for song_id, last_used, count
+                   in self.dao.recent_song_usage(ids, start, today)}
+        return [
+            SongUsageSummary(song_id=song_id, last_used=by_song.get(song_id, (None, 0))[0],
+                             times_used_last_3_months=by_song.get(song_id, (None, 0))[1])
+            for song_id in ids
+        ]
 
     def last_used(self, song_ids, today: datetime.date | None = None):
         return self.dao.last_used_by_song(song_ids, today or datetime.date.today())

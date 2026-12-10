@@ -20,6 +20,7 @@ from src.app.events.models.events import (
     PlanView,
     SeriesView,
     SongUsageDetail,
+    SongUsageSummary,
     SongUsageView,
     TemplateInput,
     UpdateEventSeries,
@@ -286,6 +287,14 @@ def song_usage(start: datetime.date, end: datetime.date, limit: Optional[int] = 
                usage_service: SongUsageService = Depends(SongUsageService),
                current_user: User = Depends(get_current_user)):
     return usage_service.usage(start, end, limit)
+
+
+@router.get("/songs/usage-summaries", response_model=List[SongUsageSummary])
+def song_usage_summaries(song_ids: List[int] = Query(..., min_length=1, max_length=100),
+                         usage_service: SongUsageService = Depends(SongUsageService),
+                         current_user: User = Depends(get_current_user)):
+    """Usage from past, non-cancelled, final service plans (one per song per service)."""
+    return usage_service.summaries(song_ids)
 
 
 @router.get("/songs/ccli-report")
