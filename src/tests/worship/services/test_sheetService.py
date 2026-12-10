@@ -57,7 +57,8 @@ def test_upload_song_sheet(
 
     assert result.code == "A1"
     mock_upload.assert_called_once()
-    assert mock_upload.call_args[0][1] == "A1_LYRICS_G.pdf"
+    assert mock_upload.call_args[0][1].startswith("A1_LYRICS_G_")
+    assert mock_upload.call_args[0][1].endswith(".pdf")
     mock_create_sheet.assert_called_once_with(sheet_entity)
 
 

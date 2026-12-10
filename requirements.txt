@@ -140,3 +140,8 @@ urllib3==2.8.0
     #   requests
 uvicorn==0.54.0
     # via -r requirements.in
+
+# PDF booklet generation
+pillow==13.0.0
+pypdf==6.21.4
+reportlab==4.5.1
