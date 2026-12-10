@@ -570,3 +570,17 @@ def test_service_leaders_use_ordinary_group_memberships(events, db):
     assert unchanged.service_leader is None
     assert unchanged.status == "final"
     assert unchanged.items[0].title == "Opening"
+
+
+def test_service_theme_is_per_occurrence_and_older_plan_updates_preserve_it(events, db):
+    series = _sunday_service(events, db)
+    date = D(2026, 11, 1)
+    next_sunday = D(2026, 11, 8)
+    items = [PlanItemInput(item_type="sermon", title="No Condemnation", scripture_reference="Romans 8:1")]
+    assert events.get_plan(series.id, date).service_theme is None
+    saved = events.save_plan(series.id, date, PlanInput(items=items, service_theme=" Assurance "))
+    assert saved.service_theme == "Assurance"
+    assert saved.items[0].scripture_reference == "Romans 8:1"
+    assert events.get_plan(series.id, next_sunday).service_theme is None
+    assert events.save_plan(series.id, date, PlanInput(items=items, status="final")).service_theme == "Assurance"
+    assert events.save_plan(series.id, date, PlanInput(items=items, service_theme=None)).service_theme is None

@@ -459,6 +459,8 @@ class EventService:
         self._require_order_of_service(series)
         occurrence = self._materialise(series, original_date)
         self.dao.replace_occurrence_items(occurrence.id, [self._new_item(item) for item in payload.items])
+        if "service_theme" in payload.model_fields_set:
+            occurrence.service_theme = (payload.service_theme or "").strip() or None
         occurrence.plan_status = payload.status
         occurrence.plan_initialised = True
         self.dao.save()
@@ -613,6 +615,7 @@ class EventService:
             item_views.append(item_view)
         leader = self.dao.db.get(Person, occurrence.service_leader_id) if occurrence and occurrence.service_leader_id else None
         return PlanView(occurrence=view, initialised=initialised, service_leader=self._service_leader_person(leader),
+                        service_theme=occurrence.service_theme if occurrence else None,
                         status=status, total_minutes=total, items=item_views)
 
     def _item_view(self, item):

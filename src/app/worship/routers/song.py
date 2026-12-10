@@ -9,6 +9,7 @@ from src.app.worship.models.songs import ViewSong, CreateAuthor, ViewAuthor, Cre
 
 from src.app.worship.services.songService import SongService, NoSongException, SongWithThatCodeExists, \
     NoAuthorException, RequiredColumnsNotPresentException
+from src.app.worship.services.service_song_suggestions import ServiceSongFocus, SuggestedSong, rank_service_songs
 from src.app.worship.services.sheetService import SheetService, NoSongException as NSException, NoSheetException
 from src.app.users.models.user import User
 from src.app.users.routers.login import get_current_user
@@ -45,6 +46,16 @@ def get_songs(response: Response, page: int = 1, page_size: int = 10, search: Op
         response.headers["Cache-Control"] = "private, no-store"
     params = Params(page=max(page, 1), size=min(max(page_size, 1), 100))
     return song_service.get_all_songs(params, search=search, sort_by=sort_by, sort_direction=sort_direction)
+
+@router.post('/songs/service-suggestions', response_model=list[SuggestedSong])
+def suggest_songs_for_service(focus: ServiceSongFocus, response: Response,
+                              song_service: SongService = Depends(SongService),
+                              current_user: User = Depends(get_current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    if not any(value.strip() for value in (focus.theme, focus.sermon_title, focus.passage)):
+        return []
+    return rank_service_songs(song_service.song_DAO.get_service_song_candidates(), focus)
+
 
 @router.post('/song', response_model=ViewSong)
 def create_song(song: CreateSong, song_service: SongService = Depends(SongService)):

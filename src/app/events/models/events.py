@@ -257,6 +257,7 @@ class NamedTemplateView(NamedTemplateSummary):
 
 
 class PlanInput(BaseModel):
+    service_theme: Optional[str] = Field(None, max_length=120)
     status: Literal["draft", "final"] = "draft"
     items: List[PlanItemInput] = Field(default_factory=list)
 
@@ -309,6 +310,7 @@ class ServiceLeaderAssignment(BaseModel):
     person_id: Optional[int] = Field(..., gt=0)
 
 class PlanView(BaseModel):
+    service_theme: Optional[str] = None
     occurrence: OccurrenceView
     initialised: bool
     service_leader: Optional[ServiceLeaderPerson] = None
