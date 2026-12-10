@@ -103,6 +103,7 @@ class EventOccurrence(Base):
     plan_status = Column(String, nullable=False, default="draft")
     plan_initialised = Column(Boolean, nullable=False, default=False)
     service_theme = Column(String(120))
+    worship_team_group_id = Column(Integer, ForeignKey("groups.id", ondelete="SET NULL"))
     service_leader_id = Column(Integer, ForeignKey("people.id", ondelete="SET NULL"))
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)
     updated_at = Column(DateTime, default=_naive_utcnow, onupdate=_naive_utcnow, nullable=False)
@@ -156,6 +157,7 @@ class ServicePlanItem(Base):
     person = relationship("Person")
     assigned_group_id = Column(Integer, ForeignKey("groups.id", ondelete="SET NULL"))
     assigned_group = relationship("Group")
+    skip_worship_team_default = Column(Boolean, default=False)
     __table_args__ = (
         Index("ix_service_plan_items_series", "series_id"),
         Index("ix_service_plan_items_occurrence", "occurrence_id"),

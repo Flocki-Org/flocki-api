@@ -351,6 +351,8 @@ class EventService:
         if occurrence is not None and occurrence.plan_initialised:
             items = [self._clone_item(item) for item in self.dao.occurrence_items(occurrence.id)]
             self.dao.replace_template(created.id, items)
+            if occurrence.worship_team_group_id is not None:
+                self._materialise(created, payload.date, commit=False).worship_team_group_id = occurrence.worship_team_group_id
         else:
             self._copy_template(series.id, created.id)
         self.dao.save()
@@ -461,6 +463,12 @@ class EventService:
         occurrence = self._materialise(series, original_date, commit=False)
         self.dao.db.flush()
         occurrence = lock_occurrence(self.dao.db, occurrence)
+        if "worship_team_group_id" in payload.model_fields_set:
+            if occurrence.worship_team_group_id != payload.worship_team_group_id:
+                team = self.dao.db.get(Group, payload.worship_team_group_id) if payload.worship_team_group_id else None
+                if payload.worship_team_group_id and (team is None or team.status != "active"):
+                    raise InvalidEventException("Choose an active group for the worship team")
+                occurrence.worship_team_group_id = payload.worship_team_group_id
         new_items = [self._new_item(item) for item in payload.items]
         sync_plan_sermons(self.dao.db, occurrence, payload.items, new_items, actor)
         self.dao.replace_occurrence_items(occurrence.id, new_items)
@@ -609,9 +617,10 @@ class EventService:
         cursor = None
         if view.start_time is not None:
             cursor = datetime.datetime.combine(view.date, view.start_time)
+        team = self.dao.db.get(Group, occurrence.worship_team_group_id) if occurrence and occurrence.worship_team_group_id else None
         total = 0
         for item in items:
-            item_view = self._item_view(item)
+            item_view = self._item_view(item, worship_team=team)
             if cursor is not None:
                 item_view.planned_start = cursor.time()
             minutes = item.duration_minutes or 0
@@ -622,9 +631,14 @@ class EventService:
         leader = self.dao.db.get(Person, occurrence.service_leader_id) if occurrence and occurrence.service_leader_id else None
         return PlanView(occurrence=view, initialised=initialised, service_leader=self._service_leader_person(leader),
                         service_theme=occurrence.service_theme if occurrence else None,
+                        worship_team_group_id=team.id if team else None,
+                        worship_team_group_name=team.name if team else None,
                         status=status, total_minutes=total, items=item_views)
 
-    def _item_view(self, item):
+    def _item_view(self, item, worship_team=None):
+        group = item.assigned_group
+        if group is None and item.item_type == "song" and not item.skip_worship_team_default:
+            group = worship_team
         song = item.song
         sermon = item.sermon
         return PlanItemView(
@@ -641,6 +655,9 @@ class EventService:
             scripture_reference=sermon.passage if sermon else item.scripture_reference,
             assigned_group_id=item.assigned_group_id,
             assigned_group_name=item.assigned_group.name if item.assigned_group else None,
+            skip_worship_team_default=bool(item.skip_worship_team_default),
+            effective_group_id=group.id if group else None,
+            effective_group_name=group.name if group else None,
             person_id=sermon.preacher_id if sermon else item.person_id,
             person_name=sermon.preacher_name if sermon else item.person_name,
             duration_minutes=item.duration_minutes,
@@ -910,6 +927,7 @@ class EventService:
             person_id=item.person_id,
             person_name=item.person_name,
             assigned_group_id=item.assigned_group_id,
+            skip_worship_team_default=item.skip_worship_team_default,
             duration_minutes=item.duration_minutes,
             notes=item.notes,
         )

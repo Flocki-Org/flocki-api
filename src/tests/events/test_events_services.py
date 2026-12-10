@@ -649,3 +649,34 @@ def test_group_assignments_survive_saving_and_copying_service_items(db, events):
     cleared = events.save_plan(series.id, date, PlanInput(items=[item.model_copy(update={"assigned_group_id": None})]))
     assert cleared.items[0].assigned_group_id is None
     assert cleared.items[0].person_display_name == "Guest musician"
+
+
+def test_worship_team_is_a_per_service_song_default_not_an_override(db, events):
+    team = Group(name="Worship team A")
+    other = Group(name="Worship team B")
+    db.add_all([team, other])
+    db.commit()
+    series = _sunday_service(events, db)
+    date = D(2026, 11, 1)
+    rows = [
+        PlanItemInput(item_type="song", title="Opening hymn"),
+        PlanItemInput(item_type="song", title="Closing hymn", assigned_group_id=other.id),
+        PlanItemInput(item_type="song", title="Quiet response", skip_worship_team_default=True),
+        PlanItemInput(item_type="reading", scripture_reference="Romans 8"),
+    ]
+    api = lambda items, **fields: events.save_plan(series.id, date, PlanInput(items=items, **fields))
+    plan = api(rows, worship_team_group_id=team.id)
+    assert plan.worship_team_group_name == team.name
+    assert [i.effective_group_id for i in plan.items] == [team.id, other.id, None, None]
+    assert plan.items[0].assigned_group_id is None
+    assert api(rows).worship_team_group_id == team.id  # older clients omit the new field
+    plan = api(rows + [PlanItemInput(item_type="song", title="New hymn")], worship_team_group_id=other.id, status="final")
+    assert [i.effective_group_id for i in plan.items] == [other.id, other.id, None, None, other.id]
+    assert events.get_plan(series.id, D(2026, 11, 8)).worship_team_group_id is None
+    copied = events.duplicate_occurrence(series.id, date, DuplicateEvent(date=D(2026, 11, 9)))
+    copied_plan = events.get_plan(copied.series_id, D(2026, 11, 9))
+    assert copied_plan.worship_team_group_id == other.id
+    assert [i.effective_group_id for i in copied_plan.items] == [other.id, other.id, None, None, other.id]
+    assert [i.effective_group_id for i in api(rows, worship_team_group_id=None).items] == [None, other.id, None, None]
+    with pytest.raises(InvalidEventException, match="active group"):
+        api(rows, worship_team_group_id=9999)
