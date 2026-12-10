@@ -127,6 +127,9 @@ class SongService:
         song_entity = self.song_DAO.update_song(song_entity, update_values)
         return self.song_factory.create_song_from_song_entity(song_entity)
 
+    def suggest_classification_labels(self, kind: str, term: str) -> list[str]:
+        return self.song_DAO.suggest_classification_labels(kind, " ".join(term.split()))
+
     def update_classification(self, song_id: int, classification: SongClassification) -> ViewSong:
         song = self.song_DAO.get_song_by_id(song_id)
         if song is None:

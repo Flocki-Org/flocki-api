@@ -1,4 +1,5 @@
 # create pydantic models for songs
+import re
 from enum import Enum
 from typing import List, Optional
 
@@ -12,7 +13,26 @@ class SheetType(str, Enum):
     PIANO = "PIANO"
 
 def normalize_scripture_text(value: str) -> str:
-    return value.replace("–", "-").replace("—", "-")
+    return re.sub(r"\s*([-:])\s*", r"\1", value.replace("–", "-").replace("—", "-"))
+
+
+_SCRIPTURE = re.compile(r"(?P<book>(?:[1-3] )?[a-z]+(?: [a-z]+)*) (?P<chapter>[1-9]\d*)"
+                        r"(?::(?P<first>[1-9]\d*)(?:-(?P<last>[1-9]\d*))?)?", re.I)
+
+
+def scripture_span(value: str):
+    match = _SCRIPTURE.fullmatch(normalize_scripture_text(" ".join(value.split())))
+    if not match:
+        return None
+    book, chapter, first, last = match.groups()
+    if first is None:
+        return book.casefold(), chapter, 1, float("inf")
+    lo, hi = int(first), int(last or first)
+    return (book.casefold(), chapter, lo, hi) if hi >= lo else None
+
+
+def spans_overlap(left, right) -> bool:
+    return bool(left and right and left[:2] == right[:2] and left[2] <= right[3] and right[2] <= left[3])
 
 
 class SongClassification(BaseModel):

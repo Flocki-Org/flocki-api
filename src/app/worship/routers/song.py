@@ -1,6 +1,6 @@
 from typing import List, Literal, Optional
 
-from fastapi import status, Depends, HTTPException, UploadFile, APIRouter, Response
+from fastapi import status, Depends, HTTPException, UploadFile, APIRouter, Response, Query
 from fastapi.security import OAuth2PasswordBearer
 from fastapi_pagination import Params, Page
 
@@ -66,6 +66,13 @@ def update_song(id: int, song: CreateSong, song_service: SongService = Depends(S
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Author with that id does not exist")
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.get('/songs/classification-suggestions', response_model=List[str])
+def suggest_classification_labels(kind: Literal["themes", "tags"], q: str = Query("", max_length=100),
+                                  song_service: SongService = Depends(SongService),
+                                  current_user: User = Depends(get_current_user)):
+    return song_service.suggest_classification_labels(kind, q)
 
 
 @router.put('/song/{id}/classification', response_model=ViewSong)
