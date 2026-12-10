@@ -202,7 +202,8 @@ class EventDAO:
     def template_items(self, series_id):
         return (
             self.db.query(models.ServicePlanItem)
-            .options(joinedload(models.ServicePlanItem.song), joinedload(models.ServicePlanItem.person))
+            .options(joinedload(models.ServicePlanItem.song), joinedload(models.ServicePlanItem.person),
+                     joinedload(models.ServicePlanItem.assigned_group))
             .filter(models.ServicePlanItem.series_id == series_id, models.ServicePlanItem.occurrence_id.is_(None))
             .order_by(models.ServicePlanItem.position.asc(), models.ServicePlanItem.id.asc())
             .all()
@@ -211,7 +212,8 @@ class EventDAO:
     def occurrence_items(self, occurrence_id):
         return (
             self.db.query(models.ServicePlanItem)
-            .options(joinedload(models.ServicePlanItem.song), joinedload(models.ServicePlanItem.person))
+            .options(joinedload(models.ServicePlanItem.song), joinedload(models.ServicePlanItem.person),
+                     joinedload(models.ServicePlanItem.assigned_group))
             .filter(models.ServicePlanItem.occurrence_id == occurrence_id)
             .order_by(models.ServicePlanItem.position.asc(), models.ServicePlanItem.id.asc())
             .all()
