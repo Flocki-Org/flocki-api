@@ -1,6 +1,6 @@
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from src.app.people.models.people import BasicViewPerson
 from src.app.users.models.user import DisplayUser
 
@@ -40,3 +40,15 @@ class AuthResponse(BaseModel):
     token_type: str
     user: DisplayUser
     person: Optional[BasicViewPerson] = None
+
+
+class BrowserAuthResponse(AuthResponse):
+    refresh_token: str
+
+
+class BrowserRefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=32, max_length=128)
+
+
+class BrowserRefreshResponse(Token):
+    refresh_token: str

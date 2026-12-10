@@ -1,9 +1,12 @@
-from fastapi import APIRouter, Depends, status, HTTPException
+from fastapi import APIRouter, Depends, status, HTTPException, Response
 from google.oauth2 import id_token
 from google.auth.transport import requests
 from src.app.config import settings
 
-from src.app.users.models.login import AuthResponse
+from src.app.users.models.login import (
+    AuthResponse, BrowserAuthResponse, BrowserRefreshRequest, BrowserRefreshResponse,
+)
+from src.app.users.services.browserSessionService import BrowserSessionService
 from ..services.authService import AuthService, InvalidAuthCredentials, InvalidPasswordException, NoUserException
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 
@@ -20,6 +23,28 @@ def login(request: OAuth2PasswordRequestForm = Depends(), auth_service: AuthServ
     except NoUserException as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid username or password",
                             headers={'WWW-Authenticate': "Bearer"})
+
+@router.post("/auth/web-login", response_model=BrowserAuthResponse)
+def web_login(response: Response, request: OAuth2PasswordRequestForm = Depends(),
+              auth_service: AuthService = Depends(AuthService),
+              sessions: BrowserSessionService = Depends(BrowserSessionService)):
+    authenticated = login(request, auth_service)
+    response.headers["Cache-Control"] = "no-store"
+    return BrowserAuthResponse(**authenticated.model_dump(), refresh_token=sessions.issue(authenticated.user.id))
+
+
+@router.post("/auth/refresh", response_model=BrowserRefreshResponse)
+def refresh_browser_session(payload: BrowserRefreshRequest, response: Response,
+                            sessions: BrowserSessionService = Depends(BrowserSessionService)):
+    response.headers["Cache-Control"] = "no-store"
+    return sessions.refresh(payload.refresh_token)
+
+
+@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+def revoke_browser_session(payload: BrowserRefreshRequest, sessions: BrowserSessionService = Depends(BrowserSessionService)):
+    sessions.revoke(payload.refresh_token)
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers={"Cache-Control": "no-store"})
+
 
 @router.post("/login_with_google_token", response_model=AuthResponse)
 async def verify_google_token(token: str, auth_service: AuthService = Depends(AuthService)):
