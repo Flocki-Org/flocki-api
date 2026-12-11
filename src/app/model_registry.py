@@ -7,6 +7,7 @@ def import_all_models() -> None:
     from src.app.customfields.models.database import models as custom_field_models  # noqa: F401
     from src.app.dashboard.models.database import models as dashboard_models  # noqa: F401
     from src.app.departments.models.database import models as department_models  # noqa: F401
+    from src.app.events.models.database import handover as handover_models  # noqa: F401
     from src.app.events.models.database import models as event_models  # noqa: F401
     from src.app.groups.models.database import models as group_models  # noqa: F401
     from src.app.imports.models.database import models as import_models  # noqa: F401

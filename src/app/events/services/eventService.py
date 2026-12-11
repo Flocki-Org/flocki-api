@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from src.app.events import recurrence
 from src.app.events.daos.eventDAO import EventDAO
 from src.app.events.models.database import models
+from src.app.events.models.database.handover import ServiceHandover
 from src.app.events.models.events import (
     CancelRange,
     ConfigureServiceLeaders,
@@ -23,6 +24,7 @@ from src.app.events.models.events import (
     PlanInput,
     PlanItemInput,
     PlanItemView,
+    ServiceItemAssignee,
     PlanView,
     RecurrenceInput,
     RecurrenceView,
@@ -348,13 +350,20 @@ class EventService:
             copy.venue = occurrence.venue
             copy.online_url = occurrence.online_url
         created = self.dao.add_series(copy)
+        destination = None
         if occurrence is not None and occurrence.plan_initialised:
             items = [self._clone_item(item) for item in self.dao.occurrence_items(occurrence.id)]
             self.dao.replace_template(created.id, items)
             if occurrence.worship_team_group_id is not None:
-                self._materialise(created, payload.date, commit=False).worship_team_group_id = occurrence.worship_team_group_id
+                destination = self._materialise(created, payload.date, commit=False)
+                destination.worship_team_group_id = occurrence.worship_team_group_id
         else:
             self._copy_template(series.id, created.id)
+        if occurrence is not None and series.event_type.has_order_of_service:
+            # Keep a reference rather than carrying last Sunday's notes into this plan.
+            destination = destination or self._materialise(created, payload.date, commit=False)
+            self.dao.db.flush()
+            self.dao.db.add(ServiceHandover(occurrence_id=destination.id, source_occurrence_id=occurrence.id))
         self.dao.save()
         return self.get_occurrence(created.id, payload.date)
 
@@ -471,6 +480,14 @@ class EventService:
                 occurrence.worship_team_group_id = payload.worship_team_group_id
         new_items = [self._new_item(item) for item in payload.items]
         sync_plan_sermons(self.dao.db, occurrence, payload.items, new_items, actor)
+        for incoming, item in zip(payload.items, new_items):
+            response = incoming.assignment_response
+            assignee = self._item_assignee(item, occurrence.worship_team_group_id)
+            if response and assignee and response.assignee == assignee:
+                item.assignment_response = models.ServiceItemAssignmentResponse(response={
+                    **response.model_dump(),
+                    "note": (response.note or "").strip() or None,
+                })
         self.dao.replace_occurrence_items(occurrence.id, new_items)
         if "service_theme" in payload.model_fields_set:
             occurrence.service_theme = (payload.service_theme or "").strip() or None
@@ -635,12 +652,35 @@ class EventService:
                         worship_team_group_name=team.name if team else None,
                         status=status, total_minutes=total, items=item_views)
 
+    @staticmethod
+    def _item_assignee(item, worship_team_group_id=None):
+        person_id = item.person_id
+        person_name = (item.person_name or "").strip() if not person_id else None
+        group_id = item.assigned_group_id
+        if group_id is None and item.item_type == "song" and not item.skip_worship_team_default:
+            group_id = worship_team_group_id
+        if person_id or person_name or group_id:
+            return ServiceItemAssignee(person_id=person_id, person_name=person_name or None, group_id=group_id)
+        return None
+
     def _item_view(self, item, worship_team=None):
         group = item.assigned_group
         if group is None and item.item_type == "song" and not item.skip_worship_team_default:
             group = worship_team
         song = item.song
         sermon = item.sermon
+        assignee = self._item_assignee(item, worship_team.id if worship_team else None)
+        if sermon:
+            # A preacher can also be reassigned in Sermons, outside this plan.
+            assignee = ServiceItemAssignee(
+                person_id=sermon.preacher_id,
+                person_name=None if sermon.preacher_id else ((sermon.preacher_name or "").strip() or None),
+                group_id=group.id if group else None,
+            )
+        recorded = item.assignment_response if item.occurrence_id and assignee else None
+        response = recorded.response if recorded else None
+        if response and response.get("assignee") != assignee.model_dump():
+            response = None
         return PlanItemView(
             id=item.id,
             position=item.position,
@@ -662,6 +702,8 @@ class EventService:
             person_name=sermon.preacher_name if sermon else item.person_name,
             duration_minutes=item.duration_minutes,
             notes=sermon.service_notes if sermon else item.notes,
+            leader_cue=item.leader_cue,
+            assignment_response=response,
             song_name=song.name if song else None,
             song_ccli_number=song.ccli_number if song else None,
             song_default_key=song.song_key if song else None,
@@ -930,6 +972,7 @@ class EventService:
             skip_worship_team_default=item.skip_worship_team_default,
             duration_minutes=item.duration_minutes,
             notes=item.notes,
+            leader_cue=item.leader_cue,
         )
 
     def _new_item(self, item: PlanItemInput):
@@ -938,7 +981,7 @@ class EventService:
         if item.person_id is not None and self.dao.db.get(Person, item.person_id) is None:
             raise InvalidEventException(f"No person with ID {item.person_id}")
         self._require_group(item.assigned_group_id)
-        return models.ServicePlanItem(**item.model_dump(exclude={"sermon_id", "sermon_revision"}))
+        return models.ServicePlanItem(**item.model_dump(exclude={"sermon_id", "sermon_revision", "assignment_response"}))
 
     def _require_type(self, type_id, allow_inactive=False):
         event_type = self.dao.get_type(type_id)

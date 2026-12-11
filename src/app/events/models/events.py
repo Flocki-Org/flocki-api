@@ -216,11 +216,35 @@ class PlanItemInput(BaseModel):
     skip_worship_team_default: bool = False
     duration_minutes: Optional[int] = Field(None, ge=0, le=600)
     notes: Optional[str] = None
+    leader_cue: Optional[str] = Field(None, max_length=300)
 
     def is_unfilled_song(self) -> bool:
         return self.item_type == "song" and not self.song_id and not (self.title or "").strip()
 
-class PlanItemView(PlanItemInput):
+class ServiceItemAssignee(BaseModel):
+    person_id: Optional[int] = Field(None, gt=0)
+    person_name: Optional[str] = None
+    group_id: Optional[int] = Field(None, gt=0)
+
+
+class AssignmentResponse(BaseModel):
+    status: Literal["confirmed", "issue", "question"]
+    note: Optional[str] = Field(None, max_length=500)
+    assignee: ServiceItemAssignee
+
+
+class OccurrencePlanItemInput(PlanItemInput):
+    assignment_response: Optional[AssignmentResponse] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def accept_common_plan_item(cls, value):
+        if isinstance(value, PlanItemInput) and not isinstance(value, OccurrencePlanItemInput):
+            return value.model_dump(exclude_unset=True)
+        return value
+
+
+class PlanItemView(OccurrencePlanItemInput):
     effective_group_id: Optional[int] = None
     effective_group_name: Optional[str] = None
     assigned_group_name: Optional[str] = None
@@ -270,7 +294,7 @@ class PlanInput(BaseModel):
     service_theme: Optional[str] = Field(None, max_length=120)
     worship_team_group_id: Optional[int] = Field(None, gt=0)
     status: Literal["draft", "final"] = "draft"
-    items: List[PlanItemInput] = Field(default_factory=list)
+    items: List[OccurrencePlanItemInput] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def final_songs_need_selection(self):

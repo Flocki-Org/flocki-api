@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, JSON, String, Text, Time
+from sqlalchemy import DDL, Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, JSON, String, Text, Time, event
 from sqlalchemy.orm import relationship
 
 from src.app.database import Base
@@ -148,6 +148,10 @@ class ServicePlanItem(Base):
     person_name = Column(String)
     duration_minutes = Column(Integer)
     notes = Column(Text)
+    leader_cue = Column(String(300))
+    assignment_response = relationship(
+        "ServiceItemAssignmentResponse", uselist=False, cascade="all, delete-orphan", passive_deletes=True,
+    )
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)
     updated_at = Column(DateTime, default=_naive_utcnow, onupdate=_naive_utcnow, nullable=False)
     occurrence = relationship("EventOccurrence", back_populates="plan_items")
@@ -165,6 +169,21 @@ class ServicePlanItem(Base):
         Index("ix_service_plan_items_assigned_group", "assigned_group_id"),
         Index("ux_service_plan_items_sermon", "sermon_id", unique=True),
     )
+
+
+class ServiceItemAssignmentResponse(Base):
+    """Manually recorded planning response. Not viewer, account, or activity history."""
+
+    __tablename__ = "service_item_assignment_responses"
+    item_id = Column(Integer, ForeignKey("service_plan_items.id", ondelete="CASCADE"), primary_key=True)
+    response = Column(JSON, nullable=False)
+
+
+# Do not expose notes or responses through clients with only Supabase Data API roles.
+event.listen(
+    ServiceItemAssignmentResponse.__table__, "after_create",
+    DDL("ALTER TABLE service_item_assignment_responses ENABLE ROW LEVEL SECURITY").execute_if(dialect="postgresql"),
+)
 
 
 class NamedServiceTemplate(Base):
