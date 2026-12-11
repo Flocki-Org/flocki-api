@@ -7,9 +7,9 @@ from starlette.responses import FileResponse
 
 
 class S3Utils:
-    def __init__(self, bucket_name, region=None, access_key=None, secret_access_key=None):
+    def __init__(self, bucket_name, region=None, access_key=None, secret_access_key=None, *, config=None):
         self.bucket_name = bucket_name
-        self.s3 = boto3.resource('s3', aws_access_key_id=access_key, aws_secret_access_key=secret_access_key, region_name=region)
+        self.s3 = boto3.resource('s3', aws_access_key_id=access_key, aws_secret_access_key=secret_access_key, region_name=region, config=config)
 
 
     def upload_file(self, file, object_name=None):

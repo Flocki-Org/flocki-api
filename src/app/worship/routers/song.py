@@ -10,6 +10,8 @@ from src.app.worship.models.songs import ViewSong, CreateAuthor, ViewAuthor, Cre
 from src.app.worship.services.songService import SongService, NoSongException, SongWithThatCodeExists, \
     NoAuthorException, RequiredColumnsNotPresentException
 from src.app.worship.services.service_song_suggestions import ServiceSongFocus, SuggestedSong, rank_service_songs
+from src.app.worship.services.lyric_search import MAX_QUERY, MAX_TERMS
+from src.app.worship.services.lyric_index import normalize
 from src.app.worship.services.sheetService import SheetService, NoSongException as NSException, NoSheetException
 from src.app.users.models.user import User
 from src.app.users.routers.login import get_current_user
@@ -30,27 +32,31 @@ def get_song(id: int, song_service: SongService = Depends(SongService)):
 
 @router.get('/songs', response_model=Page[ViewSong])
 def get_songs(response: Response, page: int = 1, page_size: int = 10, search: Optional[str] = None,
-              sort_by: Literal["code", "name", "song_key", "ccli_number", "last_used", "next_scheduled",
-                               "services_last_3_months"] = "code",
+              sort_by: Optional[Literal["code", "name", "song_key", "ccli_number", "last_used", "next_scheduled",
+                                        "services_last_3_months", "relevance"]] = None,
+              search_scope: Literal["library", "lyrics"] = "library",
               sort_direction: Literal["asc", "desc"] = "asc",
               classification_kind: Optional[ClassificationKind] = None,
               classification_label: Optional[str] = Query(None, min_length=1, max_length=100),
               song_service: SongService = Depends(SongService),
               token: Optional[str] = Depends(_optional_song_token),
               auth_service: AuthService = Depends(AuthService)):
-    """Sort the filtered song library before selecting a page (default: natural code order)."""
-    if sort_by in {"last_used", "next_scheduled", "services_last_3_months"}:
+    """Sort before pagination; lyric queries default to strongest matches first."""
+    sort_by = sort_by or ("relevance" if search_scope == "lyrics" else "code")
+    if search_scope == "lyrics" or sort_by in {"last_used", "next_scheduled", "services_last_3_months"}:
         # Even ordered IDs would reveal planning history, which is authenticated.
         if not token:
             raise HTTPException(status_code=401, detail="Not authenticated",
                                 headers={"WWW-Authenticate": "Bearer"})
         get_current_user(token, auth_service)
         response.headers["Cache-Control"] = "private, no-store"
+    if search_scope == "lyrics" and (len(search or "") > MAX_QUERY or len(normalize(search or "").split()) > MAX_TERMS):
+        raise HTTPException(status_code=422, detail=f"Search lyrics with up to {MAX_TERMS} words and {MAX_QUERY} characters.")
     if bool(classification_kind) != bool(classification_label and classification_label.strip()):
         raise HTTPException(status_code=422, detail="Provide both a classification kind and label.")
     params = Params(page=max(page, 1), size=min(max(page_size, 1), 100))
     return song_service.get_all_songs(
-        params, search=search, sort_by=sort_by, sort_direction=sort_direction,
+        params, search=search, sort_by=sort_by, sort_direction=sort_direction, search_scope=search_scope,
         classification_kind=classification_kind,
         classification_label=classification_label.strip() if classification_label else None,
     )

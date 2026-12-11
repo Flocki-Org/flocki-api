@@ -25,6 +25,7 @@ from src.app.users.routers import login, user
 from src.app.users.services.passwordUtil import PasswordUtil
 from src.app.users.services.userService import UserService
 from src.app.worship.routers import booklet, song
+from src.app.worship.services import lyric_index
 from src.app.sermons import router as sermons
 
 # Ensure every SQLAlchemy model is registered on Base before init_db().
@@ -80,7 +81,12 @@ async def lifespan(app: FastAPI):
     init_db()
     seed_admin_user()
     logger.info("Startup complete")
-    yield
+    stop_lyrics, lyric_task = lyric_index.start()
+    try:
+        yield
+    finally:
+        stop_lyrics.set()
+        lyric_task.cancel()
 
 
 app = FastAPI(

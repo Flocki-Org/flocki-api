@@ -42,11 +42,12 @@ class SongService:
         self, params: Params = Params(page=1, size=100), search: Optional[str] = None,
         sort_by: str = "code", sort_direction: str = "asc",
         *, classification_kind: Optional[str] = None, classification_label: Optional[str] = None,
+        search_scope: str = "library",
     ) -> Page[ViewSong]:
         song_entities = []
         song_entities_page = self.song_DAO.get_all_songs(
             params, search=search, sort_by=sort_by, sort_direction=sort_direction,
-            classification_kind=classification_kind, classification_label=classification_label,
+            classification_kind=classification_kind, classification_label=classification_label, search_scope=search_scope,
         )
         if song_entities_page:
             for song_entity in song_entities_page.items:

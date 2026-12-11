@@ -12,7 +12,8 @@ from fastapi_pagination.ext.sqlalchemy import paginate
 
 from src.app.database import SessionLocal, get_db
 from src.app.worship.models.database import models
-from sqlalchemy import String, case, cast, func, exc, or_
+from sqlalchemy import String, case, cast, false, func, exc, or_
+from src.app.worship.services.lyric_search import ranked_lyrics
 from src.app.worship.models.songs import normalize_scripture_text, scripture_span, spans_overlap
 
 
@@ -87,7 +88,7 @@ class SongDAO:
     def get_all_songs(
         self, params: Params = Params(page=1, size=100), search: Optional[str] = None,
         sort_by: str = "code", sort_direction: str = "asc", *, today: Optional[date] = None,
-        classification_kind: Optional[str] = None, classification_label: Optional[str] = None,
+        classification_kind: Optional[str] = None, classification_label: Optional[str] = None, search_scope: str = "library",
     ) -> Page[models.Song]:
         query = self.db.query(models.Song)
         if classification_kind and classification_label:
@@ -95,7 +96,13 @@ class SongDAO:
             matching = self.db.query(models.Song.id).filter(func.lower(label) == func.lower(classification_label))
             query = query.filter(models.Song.id.in_(matching))
         term = (search or "").strip()
-        if term:
+        lyrics = None
+        if term and search_scope == "lyrics":
+            if self.db.get_bind().dialect.name == "postgresql":
+                lyrics = ranked_lyrics(term)
+            query = (query.join(lyrics, lyrics.c.song_id == models.Song.id)
+                     if lyrics is not None else query.filter(false()))
+        elif term:
             scripture = cast(models.Song.scripture_references, String)
             scripture_term = normalize_scripture_text(term)
             filters = [
@@ -121,7 +128,9 @@ class SongDAO:
                 filters.append(_contains(scripture, scripture_term))
             query = query.filter(or_(*filters))
         descending = sort_direction == "desc"
-        if sort_by == "code":
+        if sort_by == "relevance":
+            order = (lyrics.c.lyric_rank.desc(), *_song_code_order()) if lyrics is not None else _song_code_order()
+        elif sort_by == "code":
             order = _song_code_order(descending)
         elif sort_by == "ccli_number":
             order = (*_ccli_order(descending), *_song_code_order())
