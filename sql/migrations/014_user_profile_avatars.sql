@@ -1,0 +1,2 @@
+ALTER TABLE user_profile_avatars ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE user_profile_avatars FROM PUBLIC;

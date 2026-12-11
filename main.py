@@ -25,7 +25,7 @@ from src.app.people.routers import address, catalogue, household, person
 from src.app.users.daos.userDAO import UserDAO
 from src.app.users.factories.userFactory import UserFactory
 from src.app.users.models.database.models import User
-from src.app.users.routers import account, login, user
+from src.app.users.routers import account, login, profile, user
 from src.app.users.services.passwordUtil import PasswordUtil
 from src.app.users.services.userService import UserService
 from src.app.worship.routers import booklet, song
@@ -111,6 +111,7 @@ app.include_router(account.router)
 app.include_router(access_router.router)
 app.include_router(access_directory.router)
 app.include_router(login.router)
+app.include_router(profile.router)
 app.include_router(household.router)
 app.include_router(media.router)
 app.include_router(image.router)

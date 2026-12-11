@@ -26,6 +26,7 @@ INDEPENDENT = {
     "src.app.sermons.router",
     "src.app.access.router",
     "src.app.users.routers.account",
+    "src.app.users.routers.profile",
     "src.app.users.routers.user",
 }
 ROUTE_OVERRIDES = {
