@@ -8,6 +8,7 @@ from src.app.events.models.database.models import EventOccurrence, ServicePlanIt
 from src.app.events.models.events import OccurrencePlanItemInput
 from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.sermons.models import Sermon
+from src.app.users.models.database.models import User
 
 
 def forbid():
@@ -15,7 +16,8 @@ def forbid():
 
 
 def grant_scopes(db, actor, permission):
-    return scopes_for(db, getattr(actor, "person_id", None), permission)
+    user_id = actor.id if isinstance(actor, User) else getattr(actor, "user_id", None)
+    return scopes_for(db, getattr(actor, "person_id", None), permission, user_id=user_id)
 
 
 def has_global(db, actor, permission):

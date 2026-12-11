@@ -23,7 +23,7 @@ _optional_song_token = OAuth2PasswordBearer(tokenUrl='login', auto_error=False)
 
 def _may_see_sheet_records(request: Request, song_service: SongService) -> bool:
     actor = getattr(request.state, "access_actor", None)
-    return actor is not None and "global" in scopes_for(song_service.song_DAO.db, actor.person_id, "song_sheets.view")
+    return actor is not None and "global" in scopes_for(song_service.song_DAO.db, actor.person_id, "song_sheets.view", user_id=actor.user_id)
 
 
 @router.get('/song/{id}', response_model=ViewSong)

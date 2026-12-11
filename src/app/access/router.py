@@ -5,8 +5,8 @@ from sqlalchemy.orm import Session
 from src.app.access.catalog import CATALOGUE
 from src.app.access.models import Role
 from src.app.access.service import (
-    PersonAccessView, RoleIdsInput, RoleInput, RoleView, delete_role, get_person_access,
-    get_role_view, require_global, save_role, set_person_roles,
+    PersonAccessView, RoleIdsInput, RoleInput, RoleView, StandaloneAccessView, delete_role, get_person_access,
+    get_role_view, get_standalone_access, require_global, save_role, set_person_roles, set_standalone_roles,
 )
 from src.app.database import get_db
 from src.app.users.routers.login import get_current_user
@@ -16,13 +16,13 @@ router = APIRouter(prefix="/access", tags=["Access management"])
 
 @router.get("/permissions")
 def permissions(db: Session = Depends(get_db), actor=Depends(get_current_user)):
-    require_global(db, actor.person_id, "roles.view")
+    require_global(db, actor.person_id, "roles.view", user_id=actor.user_id)
     return list(CATALOGUE.values())
 
 
 @router.get("/roles", response_model=list[RoleView])
 def roles(db: Session = Depends(get_db), actor=Depends(get_current_user)):
-    require_global(db, actor.person_id, "roles.view")
+    require_global(db, actor.person_id, "roles.view", user_id=actor.user_id)
     return [get_role_view(role) for role in db.scalars(select(Role).order_by(Role.system.desc(), Role.name_key))]
 
 
@@ -43,10 +43,23 @@ def remove_role(role_id: int, db: Session = Depends(get_db), actor=Depends(get_c
 
 @router.get("/people/{person_id}/roles", response_model=PersonAccessView)
 def person_roles(person_id: int, db: Session = Depends(get_db), actor=Depends(get_current_user)):
-    require_global(db, actor.person_id, "roles.view")
+    require_global(db, actor.person_id, "roles.view", user_id=actor.user_id)
     return get_person_access(db, person_id)
 
 
 @router.put("/people/{person_id}/roles", response_model=PersonAccessView)
 def assign_roles(person_id: int, payload: RoleIdsInput, db: Session = Depends(get_db), actor=Depends(get_current_user)):
     return set_person_roles(db, actor, person_id, payload.role_ids)
+
+
+@router.get("/accounts/{user_id}/roles", response_model=StandaloneAccessView)
+def account_roles(user_id: int, db: Session = Depends(get_db), actor=Depends(get_current_user)):
+    require_global(db, actor.person_id, "users.view", user_id=actor.user_id)
+    require_global(db, actor.person_id, "roles.view", user_id=actor.user_id)
+    return get_standalone_access(db, user_id)
+
+
+@router.put("/accounts/{user_id}/roles", response_model=StandaloneAccessView)
+def assign_account_roles(user_id: int, payload: RoleIdsInput, db: Session = Depends(get_db), actor=Depends(get_current_user)):
+    require_global(db, actor.person_id, "users.view", user_id=actor.user_id)
+    return set_standalone_roles(db, actor, user_id, payload.role_ids)

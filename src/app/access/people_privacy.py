@@ -14,7 +14,7 @@ SENSITIVE_FIELDS = {
 
 def check_private_write(db, actor, profile):
     if SENSITIVE_FIELDS.intersection(profile.model_fields_set):
-        require_global(db, actor.person_id, "people.sensitive_edit")
+        require_global(db, actor.person_id, "people.sensitive_edit", user_id=actor.user_id)
 
 
 def _redact(value):

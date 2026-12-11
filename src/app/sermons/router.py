@@ -74,7 +74,7 @@ def require_sermon(db, actor, permission, item):
 
 def view(db, item, actor, row=None, *, grants=None):
     if grants is None:
-        grants = {(g.permission, g.scope) for g in load_grants(db, actor.person_id)}
+        grants = {(g.permission, g.scope) for g in load_grants(db, actor.person_id, user_id=actor.id)}
     can_edit = ("sermons.edit", "global") in grants
     own_edit = ("sermons.edit", "own") in grants and actor.person_id is not None and item.preacher_id == actor.person_id
     return {
@@ -172,7 +172,7 @@ def list_sermons(q: str = Query("", max_length=160), series_id: int | None = Non
     effective_date = func.coalesce(EventOccurrence.moved_to_date, EventOccurrence.original_date)
     entries = db.execute(base.order_by(effective_date.desc().nullslast(), Sermon.id.desc())
                          .offset((page - 1) * 30).limit(30)).all()
-    grants = {(g.permission, g.scope) for g in load_grants(db, actor.person_id)}
+    grants = {(g.permission, g.scope) for g in load_grants(db, actor.person_id, user_id=actor.id)}
     return {"items": [view(db, item, actor, row, grants=grants) for item, row in entries], "total": total, "page": page}
 
 
