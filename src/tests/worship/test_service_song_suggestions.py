@@ -62,3 +62,25 @@ def test_lyric_terms_prioritize_phrases_ignore_passage_numbers_and_are_bounded()
 def test_theme_matches_a_song_title_without_a_pdf_or_tags():
     result = rank_service_songs([song(1, "Rock of Ages")], ServiceSongFocus(theme="Rock of Ages"))
     assert len(result) == 1 and result[0].title_match
+
+
+def test_single_word_service_theme_prioritizes_tagged_title_match_in_preview():
+    mercy_song = song(35, 'His Mercy Is More', themes=['Mercy'])
+    other_matches = [song(n, f'A song {n}', themes=['Mercy']) for n in range(1, 10)]
+    songs = [*other_matches, mercy_song]
+    scores = {entry.id: 105 for entry in songs}
+    focus = ServiceSongFocus(theme='Mercy')
+    ranked = rank_service_songs(songs, focus, lyric_scores=scores)
+    assert ranked[0].id == 35
+    assert ranked[0].title_match
+    assert ranked[0].matched_themes == ['Mercy']
+    assert all(entry.id != 35 for entry in rank_service_songs(
+        songs, ServiceSongFocus(theme='Mercy', exclude_song_ids=[35]), lyric_scores=scores,
+    ))
+
+
+def test_service_theme_title_match_respects_word_boundaries_and_secondary_name():
+    alias = song(1, 'A hymn')
+    alias.secondary_name = 'A Song of Mercy'
+    result = rank_service_songs([song(2, 'Mercyful'), alias], ServiceSongFocus(theme='Mercy'))
+    assert [entry.id for entry in result] == [1]

@@ -78,9 +78,12 @@ def rank_service_songs(songs, focus: ServiceSongFocus, limit: int = 6, *, lyric_
         matched_tags = [label for label in tags if theme_match(label)]
         matched_scripture = [ref for ref in references if any(reference_matches(passage, ref) for passage in passages)]
         title_sources = [song.name, song.secondary_name or "", *themes, *tags]
-        title_match = bool(theme and any(normal(source) == theme or (
-            len(theme.split()) >= 2 and f" {theme} " in f" {normal(source)} "
-        ) for source in (song.name, song.secondary_name or "")))
+        song_titles = [normal(song.name), normal(song.secondary_name or "")]
+        exact_theme_title = bool(theme and theme in song_titles)
+        theme_in_title = bool(theme and any(f" {theme} " in f" {title} " for title in song_titles))
+        # A whole-word title hit is especially strong when the song is also tagged with that theme.
+        strong_theme_match = theme_in_title and bool(matched_themes or matched_tags)
+        title_match = theme_in_title
         if title_words and not title_match:
             for source in title_sources:
                 phrase = normal(source)
@@ -91,7 +94,11 @@ def rank_service_songs(songs, focus: ServiceSongFocus, limit: int = 6, *, lyric_
                     title_match = True
                     break
         lyric_score = lyric_scores.get(song.id, 0)
-        score = (bool(matched_scripture), bool(matched_themes), bool(matched_tags), title_match, lyric_score)
+        score = (
+            exact_theme_title, bool(matched_scripture and (matched_themes or strong_theme_match)),
+            strong_theme_match, bool(matched_scripture), bool(matched_themes), bool(matched_tags),
+            title_match, lyric_score,
+        )
         if any(score):
             rank = tuple(-int(x) for x in score)
             ranked.append((rank, song.name.casefold(), song.id, SuggestedSong(
