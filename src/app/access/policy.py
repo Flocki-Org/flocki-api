@@ -16,6 +16,7 @@ PUBLIC = {
     ("POST", "/login"), ("POST", "/login_with_google_token"),
     ("POST", "/auth/web-login"), ("POST", "/auth/refresh"),
     ("POST", "/auth/logout"), ("POST", "/auth/accept-invite"),
+    ("GET", "/browser-auth/status"), ("POST", "/browser-auth/login"), ("POST", "/browser-auth/refresh"), ("POST", "/browser-auth/logout"),
 }
 INDEPENDENT = {
     "src.app.events.routers.event",

@@ -15,10 +15,16 @@ from src.app.users.models.login import BrowserRefreshResponse
 from src.app.users.services.TokenUtil import TokenUtil
 
 SESSION_LIFETIME = timedelta(hours=8)
+TRUSTED_DEVICE_LIFETIME = timedelta(days=14)
 
 
 def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def cookie_digest(token: str) -> str:
+    # Legacy /auth/refresh and /auth/logout cannot use or modify these tokens.
+    return digest("flocki:browser-cookie:" + token)
 
 
 def now_utc() -> datetime:
@@ -41,7 +47,8 @@ class BrowserSessionService:
             return True
         return self.db.scalar(select(Person.id).where(Person.id == user.person_id, Person.archived_at.is_(None))) is not None
 
-    def start(self, user_id: int | None, *, refreshable: bool = True) -> tuple[str, str]:
+    def start(self, user_id: int | None, *, refreshable: bool = True,
+              cookie: bool = False, trusted_device: bool = False) -> tuple[str, str]:
         user = self.db.get(User, user_id) if user_id is not None else None
         if not user or not self.account_is_eligible(user):
             raise invalid_session()
@@ -49,9 +56,10 @@ class BrowserSessionService:
         self.db.execute(delete(BrowserSession).where(BrowserSession.user_id == user.id, BrowserSession.expires_at <= now))
         token = secrets.token_urlsafe(32)
         sid = str(uuid4())
+        lifetime = TRUSTED_DEVICE_LIFETIME if cookie and trusted_device else SESSION_LIFETIME
         self.db.add(BrowserSession(
-            token_hash=digest(token), session_id=sid, user_id=user.id, password_hash_digest=digest(user.password),
-            expires_at=now + (SESSION_LIFETIME if refreshable else timedelta(minutes=10)),
+            token_hash=cookie_digest(token) if cookie else digest(token), session_id=sid, user_id=user.id, password_hash_digest=digest(user.password),
+            expires_at=now + (lifetime if refreshable else timedelta(minutes=10)),
         ))
         self.db.commit()
         return sid, token
@@ -82,6 +90,20 @@ class BrowserSessionService:
             access_token=self.tokens.generate_token({"sub": uid, "sid": sid}),
             token_type="bearer", refresh_token=replacement,
         )
+
+    def refresh_cookie(self, token: str) -> str:
+        """Exchange an HttpOnly first-party session without browser-tab rotation races."""
+        session = self.db.get(BrowserSession, cookie_digest(token))
+        if session is None or not session.session_id:
+            raise invalid_session()
+        user = self.current_account(session.user_id, session.session_id)
+        if user is None or not user.email:
+            raise invalid_session()
+        return self.tokens.generate_token({"sub": user.id, "sid": session.session_id})
+
+    def revoke_cookie(self, token: str) -> None:
+        self.db.execute(delete(BrowserSession).where(BrowserSession.token_hash == cookie_digest(token)))
+        self.db.commit()
 
     def current_account(self, user_id: int, sid: str) -> User | None:
         account, session = self.db.execute(

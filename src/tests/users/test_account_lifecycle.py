@@ -1,5 +1,6 @@
 import asyncio
 from datetime import timedelta
+from http.cookies import SimpleCookie
 import json as json_codec
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -16,9 +17,9 @@ from src.app.access.service import bootstrap_superadmin
 from src.app.database import Base, get_db
 from src.app.model_registry import import_all_models
 from src.app.people.models.database.models import Person
-from src.app.users.models.database.models import AccountLink, User
+from src.app.users.models.database.models import AccountLink, BrowserSession, User
 from src.app.users.routers import account, login, user
-from src.app.users.services.browserSessionService import digest, now_utc
+from src.app.users.services.browserSessionService import cookie_digest, digest, now_utc
 from src.app.users.services.passwordUtil import PasswordUtil
 
 
@@ -58,7 +59,8 @@ class TestPortal:
                               "headers": [(key.lower().encode(), value.encode()) for key, value in request_headers.items()],
                               "method": method, "server": ("localhost", 80), "client": ("localhost", 0)}, receive, send))
         raw = b"".join(segment.get("body", b"") for segment in result)
-        return SimpleNamespace(status_code=result[0]["status"], text=raw.decode(), json=lambda: json_codec.loads(raw))
+        return SimpleNamespace(status_code=result[0]["status"], text=raw.decode(), json=lambda: json_codec.loads(raw),
+                               headers={k.decode(): v.decode() for k, v in result[0]["headers"]})
 
     def get(self, *args, **kwargs):
         return self.request("GET", *args, **kwargs)
@@ -254,3 +256,38 @@ def test_standalone_invite_cannot_be_used_after_privilege_granted_by_someone_els
     reset = client.post(f"/access/invites/{invite.json()['invite_id']}/resend", headers=admin)
     assert reset.status_code == 200
     assert accept(client, reset.json()["token"]).status_code == 204
+
+
+@pytest.mark.parametrize(("trusted", "seconds"), [(False, 8 * 3600), (True, 14 * 86400)])
+def test_first_party_cookie_session(portal, trusted, seconds):
+    client, engine, _, _ = portal
+    origin = {"Origin": login.PRODUCTION_WEB_ORIGIN, "X-Flocki-Browser": "1", "Sec-Fetch-Site": "same-origin"}
+    credentials = {"username": "admin@example.com", "password": PASS, "trusted_device": str(trusted).lower()}
+    assert client.post("/browser-auth/login", data=credentials).status_code == 403
+    response = client.post("/browser-auth/login", headers=origin, data=credentials)
+    assert response.status_code == 200, response.text
+    assert "refresh_token" not in response.json()
+    decoded = SimpleCookie(response.headers["set-cookie"])[login.SESSION_COOKIE]
+    assert decoded["httponly"] and decoded["secure"]
+    assert decoded["path"] == "/" and not decoded["domain"]
+    assert decoded["samesite"] == "strict" and int(decoded["max-age"]) == seconds
+    auth = {"Authorization": "Bearer " + response.json()["access_token"]}
+    headers = {**origin, "Cookie": f"{login.SESSION_COOKIE}={decoded.value}"}
+    assert client.post("/browser-auth/refresh", headers={**headers, "Origin": "https://example.org"}).status_code == 403
+    assert client.post("/browser-auth/refresh", headers={**headers, "Sec-Fetch-Site": "same-site"}).status_code == 403
+    assert client.post("/auth/refresh", json={"refresh_token": decoded.value}).status_code == 401
+    with Session(engine) as db:
+        expires = db.get(BrowserSession, cookie_digest(decoded.value)).expires_at
+        assert abs((expires - now_utc()).total_seconds() - seconds) < 5
+    for _ in range(2):
+        refresh = client.post("/browser-auth/refresh", headers=headers)
+        assert refresh.status_code == 200
+        assert "refresh_token" not in refresh.json()
+        assert "set-cookie" not in refresh.headers
+    with Session(engine) as db:
+        assert db.get(BrowserSession, cookie_digest(decoded.value)).expires_at == expires
+    assert client.get("/auth/me", headers=auth).status_code == 200
+    logout = client.post("/browser-auth/logout", headers=headers)
+    assert logout.status_code == 204 and "Max-Age=0" in logout.headers["set-cookie"]
+    assert client.get("/auth/me", headers=auth).status_code == 401
+    assert client.post("/browser-auth/refresh", headers=headers).status_code == 401

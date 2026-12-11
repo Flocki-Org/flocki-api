@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from google.auth.transport import requests
 from google.oauth2 import id_token
@@ -9,9 +9,9 @@ from src.app.users.models.database.models import ProfileAvatar
 
 from src.app.config import settings
 from src.app.people.models.people import BasicViewPerson
-from src.app.users.models.login import AuthResponse, BrowserAuthResponse, BrowserRefreshRequest, BrowserRefreshResponse, TokenData
+from src.app.users.models.login import AuthResponse, BrowserAuthResponse, BrowserRefreshRequest, BrowserRefreshResponse, Token, TokenData
 from src.app.users.models.user import DisplayUser
-from src.app.users.services.browserSessionService import BrowserSessionService
+from src.app.users.services.browserSessionService import BrowserSessionService, SESSION_LIFETIME, TRUSTED_DEVICE_LIFETIME, invalid_session
 from ..services.authService import AuthService, InvalidAuthCredentials, InvalidPasswordException, NoUserException
 
 
@@ -53,6 +53,69 @@ def refresh_browser_session(payload: BrowserRefreshRequest, response: Response,
 def revoke_browser_session(payload: BrowserRefreshRequest, sessions: BrowserSessionService = Depends(BrowserSessionService)):
     sessions.revoke(payload.refresh_token)
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+
+SESSION_COOKIE = "__Host-flocki-session"
+COOKIE_FLAGS = dict(path="/", secure=True, httponly=True, samesite="strict")
+PRODUCTION_WEB_ORIGIN = "https://flocki-admin.onrender.com"
+
+
+def require_browser_origin(request: Request):
+    """Allow the first-party app, not cross-site form submissions or subdomain requests."""
+    allowed = {PRODUCTION_WEB_ORIGIN, *settings.flocki_cors_origins} - {"*", "null"}
+    site = request.headers.get("sec-fetch-site")
+    origin = request.headers.get("origin")
+    origin_ok = origin in allowed if origin is not None else site == "same-origin"
+    if (not origin_ok or request.headers.get("x-flocki-browser") != "1" or
+            site not in (None, "same-origin")):
+        raise HTTPException(403, "Browser origin is not allowed", headers={"Cache-Control": "no-store"})
+
+
+def cookie_token(request: Request) -> str | None:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    return token if 32 <= len(token) <= 128 else None
+
+
+@router.get("/browser-auth/status")
+def cookie_session_status(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return {"browser_session": "cookie"}
+
+
+@router.post("/browser-auth/login", response_model=AuthResponse, dependencies=[Depends(require_browser_origin)])
+def cookie_login(request: Request, response: Response, form: OAuth2PasswordRequestForm = Depends(),
+                 trusted_device: bool = Form(False), auth_service: AuthService = Depends(AuthService)):
+    try:
+        login_result = auth_service.login_cookie(form.username, form.password, trusted_device)
+    except (InvalidPasswordException, NoUserException) as error:
+        raise invalid_credentials() from error
+    prior = cookie_token(request)
+    if prior:
+        auth_service.sessions.revoke_cookie(prior)
+    lifetime = TRUSTED_DEVICE_LIFETIME if trusted_device else SESSION_LIFETIME
+    response.headers["Cache-Control"] = "no-store"
+    response.set_cookie(SESSION_COOKIE, login_result.refresh_token,
+                        max_age=int(lifetime.total_seconds()), **COOKIE_FLAGS)
+    return AuthResponse.model_validate(login_result.model_dump(exclude={"refresh_token"}))
+
+
+@router.post("/browser-auth/refresh", response_model=Token, dependencies=[Depends(require_browser_origin)])
+def cookie_refresh(request: Request, response: Response, sessions: BrowserSessionService = Depends(BrowserSessionService)):
+    token = cookie_token(request)
+    if not token:
+        raise invalid_session()
+    response.headers["Cache-Control"] = "no-store"
+    return Token(access_token=sessions.refresh_cookie(token), token_type="bearer")
+
+
+@router.post("/browser-auth/logout", status_code=204, dependencies=[Depends(require_browser_origin)])
+def cookie_logout(request: Request, sessions: BrowserSessionService = Depends(BrowserSessionService)):
+    token = cookie_token(request)
+    if token:
+        sessions.revoke_cookie(token)
+    response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+    response.delete_cookie(SESSION_COOKIE, **COOKIE_FLAGS)
+    return response
 
 
 class GoogleCredential(BaseModel):
