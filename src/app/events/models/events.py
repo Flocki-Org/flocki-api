@@ -345,6 +345,11 @@ class ServiceLeaderAssignment(BaseModel):
     person_id: Optional[int] = Field(..., gt=0)
 
 class PlanView(BaseModel):
+    can_edit: bool = False
+    can_edit_songs: bool = False
+    can_finalise: bool = False
+    can_delete: bool = False
+    editable_song_group_ids: List[int] = Field(default_factory=list)
     service_theme: Optional[str] = None
     worship_team_group_id: Optional[int] = None
     worship_team_group_name: Optional[str] = None

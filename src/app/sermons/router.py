@@ -6,17 +6,21 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
+from src.app.access.service import load_grants
 from src.app.church.models.database.models import Church
 from src.app.database import get_db
 from src.app.events.models.database.models import EventOccurrence, ServicePlanItem
 from src.app.events.services.eventService import (
     EventService, InvalidEventException, NoOccurrenceException, NoOrderOfServiceException, NoSeriesException,
 )
-from src.app.sermons.access import is_admin, get_sermon_actor
+from src.app.sermons.access import get_sermon_actor
+from src.app.events.permissions import (
+    forbid, grant_scopes, has_global, require_permission, require_plan,
+)
 from src.app.sermons.models import Sermon, SermonSeries
 from src.app.sermons.schemas import PrivateNotes, SermonInput, SeriesInput, ServiceLink, ShareStatus
 from src.app.sermons.service import (
-    can_link, can_move_preacher, clean, display_name, linked_row, lock_occurrence, sermon_for_update,
+    clean, display_name, linked_row, lock_occurrence, sermon_for_update,
     verify_preacher, verify_series,
 )
 
@@ -56,15 +60,35 @@ def service_values(row):
     }
 
 
-def view(item, actor, row=None):
+def can_access(db, actor, permission, item):
+    scopes = grant_scopes(db, actor, permission)
+    return "global" in scopes or bool(
+        "own" in scopes and actor.person_id is not None and item.preacher_id == actor.person_id
+    )
+
+
+def require_sermon(db, actor, permission, item):
+    if not can_access(db, actor, permission, item):
+        forbid()
+
+
+def view(db, item, actor, row=None, *, grants=None):
+    if grants is None:
+        grants = {(g.permission, g.scope) for g in load_grants(db, actor.person_id)}
+    can_edit = ("sermons.edit", "global") in grants
+    own_edit = ("sermons.edit", "own") in grants and actor.person_id is not None and item.preacher_id == actor.person_id
     return {
         "id": item.id, "title": item.title, "passage": item.passage, "preacher_id": item.preacher_id,
         "preacher_name": display_name(item.preacher, item.preacher_name), "series_id": item.series_id,
         "series_name": item.series.name if item.series else None, "youtube_url": item.youtube_url,
         "has_image": bool(item.image_present), "summary": item.summary, "service_notes": item.service_notes,
         "share_ready": bool(item.share_ready), "revision": item.revision,
-        "can_view_private": is_admin(actor), "can_edit_private": is_admin(actor),
-        "can_manage_link": can_link(actor, item), "service": service_values(row),
+        "can_view_private": ("sermons.private_view", "global") in grants,
+        "can_edit_private": ("sermons.private_edit", "global") in grants,
+        "can_edit": can_edit or own_edit,
+        "can_manage_link": can_edit and ("services.edit", "global") in grants,
+        "can_manage_media": can_edit,
+        "service": service_values(row),
     }
 
 
@@ -78,11 +102,19 @@ def finish(db):
 
 @router.get("/series")
 def list_series(db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
-    return [series_values(s) for s in db.scalars(select(SermonSeries).order_by(SermonSeries.name_key))]
+    query = select(SermonSeries).order_by(SermonSeries.name_key)
+    if not has_global(db, actor, "sermon_series.view"):
+        if "own" not in grant_scopes(db, actor, "sermons.view") or actor.person_id is None:
+            forbid()
+        query = query.where(SermonSeries.id.in_(
+            select(Sermon.series_id).where(Sermon.preacher_id == actor.person_id)
+        ))
+    return [series_values(s) for s in db.scalars(query)]
 
 
 @router.post("/series", status_code=201)
 def new_series(payload: SeriesInput, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
+    require_permission(db, actor, "sermon_series.create")
     name = clean(payload.name)
     if not name:
         raise HTTPException(422, "Enter a series name")
@@ -95,6 +127,7 @@ def new_series(payload: SeriesInput, db: Session = Depends(get_db), actor=Depend
 
 @router.put("/series/{id}")
 def edit_series(id: int, payload: SeriesInput, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
+    require_permission(db, actor, "sermon_series.edit")
     item = db.get(SermonSeries, id)
     if item is None:
         raise HTTPException(404, "Series not found")
@@ -116,6 +149,11 @@ def list_sermons(q: str = Query("", max_length=160), series_id: int | None = Non
             .outerjoin(EventOccurrence, EventOccurrence.id == ServicePlanItem.occurrence_id)
             .options(joinedload(Sermon.preacher), joinedload(Sermon.series),
                      joinedload(ServicePlanItem.occurrence).joinedload(EventOccurrence.series)))
+    scopes = grant_scopes(db, actor, "sermons.view")
+    if "global" not in scopes:
+        if "own" not in scopes or actor.person_id is None:
+            forbid()
+        base = base.where(Sermon.preacher_id == actor.person_id)
     search = clean(q)
     if search:
         from src.app.people.models.database.models import Person
@@ -134,26 +172,33 @@ def list_sermons(q: str = Query("", max_length=160), series_id: int | None = Non
     effective_date = func.coalesce(EventOccurrence.moved_to_date, EventOccurrence.original_date)
     entries = db.execute(base.order_by(effective_date.desc().nullslast(), Sermon.id.desc())
                          .offset((page - 1) * 30).limit(30)).all()
-    return {"items": [view(item, actor, row) for item, row in entries], "total": total, "page": page}
+    grants = {(g.permission, g.scope) for g in load_grants(db, actor.person_id)}
+    return {"items": [view(db, item, actor, row, grants=grants) for item, row in entries], "total": total, "page": page}
 
 
 @router.get("/sharing-settings")
 def sharing_defaults(db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
+    require_permission(db, actor, "sermons.view")
     church_name = db.scalar(select(Church.name).order_by(Church.id).limit(1))
     return {"church_name": church_name}
 
 
 @router.get("/{id}")
 def get(id: int, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
-    return view(get_sermon(db, id), actor, linked_row(db, id))
+    item = get_sermon(db, id)
+    require_sermon(db, actor, "sermons.view", item)
+    return view(db, item, actor, linked_row(db, id))
 
 
 def update_fields(db, item, payload, actor, creating=False):
     data = payload.model_dump(exclude_unset=True, exclude={"revision"})
     if "title" in data and not clean(data["title"]):
         raise HTTPException(422, "Enter a sermon title")
-    if not creating and "preacher_id" in data and data["preacher_id"] != item.preacher_id and not can_move_preacher(actor, item):
-        raise HTTPException(403, "You cannot change the preacher on this sermon")
+    if not creating and not has_global(db, actor, "sermons.edit"):
+        if any(data[key] != getattr(item, key) for key in {"preacher_id", "preacher_name", "series_id"} & data.keys()):
+            raise HTTPException(403, "Only a sermon editor can change its preacher or series")
+        # Do not apply edits to ownership fields even if the browser echoed them.
+        data = {key: value for key, value in data.items() if key not in {"preacher_id", "preacher_name", "series_id"}}
     if "preacher_id" in data:
         verify_preacher(db, data["preacher_id"])
     if "series_id" in data:
@@ -166,27 +211,32 @@ def update_fields(db, item, payload, actor, creating=False):
 
 @router.post("", status_code=201)
 def create(payload: SermonInput, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
+    require_permission(db, actor, "sermons.create")
     item = Sermon(created_by_user_id=actor.id)
     update_fields(db, item, payload, actor, True)
     db.add(item)
     finish(db)
-    return view(item, actor)
+    return view(db, item, actor)
 
 
 @router.put("/{id}")
 def edit(id: int, payload: SermonInput, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
     item = sermon_for_update(db, id)
+    require_sermon(db, actor, "sermons.view", item)
+    require_sermon(db, actor, "sermons.edit", item)
     if item.revision != payload.revision:
         raise HTTPException(409, "This sermon changed. Reload before saving.")
     update_fields(db, item, payload, actor)
     item.revision += 1
     finish(db)
-    return view(item, actor, linked_row(db, id))
+    return view(db, item, actor, linked_row(db, id))
 
 
 @router.put("/{id}/service")
 def link(id: int, payload: ServiceLink, service: EventService = Depends(EventService),
          db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
+    require_permission(db, actor, "sermons.view")
+    require_permission(db, actor, "sermons.edit")
     # EventService and this route share FastAPI's request-scoped session.
     try:
         series = service._require_series(payload.series_id)
@@ -202,13 +252,16 @@ def link(id: int, payload: ServiceLink, service: EventService = Depends(EventSer
     occurrence = lock_occurrence(db, occurrence)
     if series.archived_at or service._single_view(series, payload.original_date, occurrence).status == "cancelled":
         raise HTTPException(409, "Choose a scheduled service")
+    plan = service._plan_view(series, payload.original_date, occurrence)
+    require_plan(db, actor, plan)
+    require_plan(db, actor, plan, "services.edit")
+    if plan.status == "final":
+        require_plan(db, actor, plan, "services.finalise")
     item = sermon_for_update(db, id)
-    if not can_link(actor, item):
-        raise HTTPException(403, "You cannot change this sermon’s service link")
     current = linked_row(db, id)
     if current:
         if current.occurrence_id == occurrence.id:
-            return view(item, actor, current)
+            return view(db, item, actor, current)
         raise HTTPException(409, "Unlink this sermon from its current service first")
     if not occurrence.plan_initialised:
         template = [service._clone_item(r) for r in service.dao.template_items(series.id)]
@@ -228,30 +281,35 @@ def link(id: int, payload: ServiceLink, service: EventService = Depends(EventSer
         db.add(row)
     row.sermon_id = item.id
     finish(db)
-    return view(item, actor, row)
+    return view(db, item, actor, row)
 
 
 @router.delete("/{id}/service")
 def unlink(id: int, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
+    require_permission(db, actor, "sermons.view")
+    require_permission(db, actor, "sermons.edit")
+    # Only globally authorized service editors can remove a link from here.
+    require_permission(db, actor, "services.edit")
+    require_permission(db, actor, "services.view")
     initial = linked_row(db, id)
     if initial and initial.occurrence:
-        lock_occurrence(db, initial.occurrence)
+        locked = lock_occurrence(db, initial.occurrence)
+        if locked.plan_status == "final":
+            require_permission(db, actor, "services.finalise")
     item = sermon_for_update(db, id)
-    if not can_link(actor, item):
-        raise HTTPException(403, "You cannot change this sermon’s service link")
     row = linked_row(db, id)
     if row:
         # Keep the slot and schedule without silently recreating a second sermon.
         row.sermon_id = row.title = row.scripture_reference = row.person_id = row.person_name = row.notes = None
     finish(db)
-    return view(item, actor)
+    return view(db, item, actor)
 
 
 @router.get("/{id}/private-notes", response_model=PrivateNotes)
 def get_private(id: int, response: Response, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
     item = get_sermon(db, id)
-    if not is_admin(actor):
-        raise HTTPException(403, "You cannot view these preaching notes")
+    require_sermon(db, actor, "sermons.view", item)
+    require_permission(db, actor, "sermons.private_view")
     response.headers.update(NO_STORE)
     return PrivateNotes(outline=item.outline, manuscript=item.manuscript)
 
@@ -259,8 +317,8 @@ def get_private(id: int, response: Response, db: Session = Depends(get_db), acto
 @router.put("/{id}/private-notes", response_model=PrivateNotes)
 def save_private(id: int, payload: PrivateNotes, response: Response, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
     item = sermon_for_update(db, id)
-    if not is_admin(actor):
-        raise HTTPException(403, "You cannot edit these preaching notes")
+    require_sermon(db, actor, "sermons.view", item)
+    require_permission(db, actor, "sermons.private_edit")
     item.outline, item.manuscript = clean(payload.outline), clean(payload.manuscript)
     finish(db)
     response.headers.update(NO_STORE)
@@ -270,19 +328,19 @@ def save_private(id: int, payload: PrivateNotes, response: Response, db: Session
 @router.put("/{id}/share-status")
 def share_status(id: int, payload: ShareStatus, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
     item = sermon_for_update(db, id)
-    if not can_link(actor, item):
-        raise HTTPException(403, "You cannot change this sermon’s sharing status")
+    require_permission(db, actor, "sermons.edit")
     if payload.ready and not clean(item.title):
         raise HTTPException(422, "Add a title before marking this sermon ready")
     item.share_ready = int(payload.ready)
     finish(db)
     # Marking ready never makes this record or its image publicly accessible.
-    return view(item, actor, linked_row(db, id))
+    return view(db, item, actor, linked_row(db, id))
 
 
 @router.get("/{id}/image")
 def get_image(id: int, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
     item = get_sermon(db, id)
+    require_sermon(db, actor, "sermons.view", item)
     if not item.image_present or not item.image:
         raise HTTPException(404, "No sermon image")
     return Response(item.image, media_type="image/jpeg", headers={**NO_STORE, "X-Content-Type-Options": "nosniff"})
@@ -291,8 +349,7 @@ def get_image(id: int, db: Session = Depends(get_db), actor=Depends(get_sermon_a
 @router.put("/{id}/image")
 def upload_image(id: int, file: UploadFile, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
     item = sermon_for_update(db, id)
-    if not can_link(actor, item):
-        raise HTTPException(403, "You cannot change this sermon’s image")
+    require_permission(db, actor, "sermons.edit")
     raw = file.file.read(MAX_IMAGE_BYTES + 1)
     if len(raw) > MAX_IMAGE_BYTES:
         raise HTTPException(413, "Choose an image under 6 MB")
@@ -308,14 +365,13 @@ def upload_image(id: int, file: UploadFile, db: Session = Depends(get_db), actor
         raise HTTPException(422, "Choose a valid JPEG, PNG, or WebP image") from exc
     item.image, item.image_present = output.getvalue(), 1
     finish(db)
-    return view(item, actor, linked_row(db, id))
+    return view(db, item, actor, linked_row(db, id))
 
 
 @router.delete("/{id}/image")
 def remove_image(id: int, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
     item = sermon_for_update(db, id)
-    if not can_link(actor, item):
-        raise HTTPException(403, "You cannot change this sermon’s image")
+    require_permission(db, actor, "sermons.edit")
     item.image, item.image_present = None, 0
     finish(db)
-    return view(item, actor, linked_row(db, id))
+    return view(db, item, actor, linked_row(db, id))

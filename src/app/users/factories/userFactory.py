@@ -18,7 +18,7 @@ class UserFactory:
             last_name=user_entity.last_name,
             email=user_entity.email,
             mobile_number=user_entity.mobile_number or "",
-            password=user_entity.password,
+            password='',
             person_id=user_entity.person_id
         )
         return user_response
@@ -51,7 +51,8 @@ class UserFactory:
             last_name=person.last_name,
             email=person.email,
             mobile_number=person.mobile_number,
-            password=self.password_utils.hash_pwd(person.first_name + person.last_name),
+            password=None,
+            enabled=False,
             person_id=person.id
         )
         return new_user

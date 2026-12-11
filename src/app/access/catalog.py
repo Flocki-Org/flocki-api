@@ -1,0 +1,94 @@
+"""The permission catalogue is application code, not user-supplied endpoint names."""
+
+ENTITY_LABELS = {
+    "people": "People",
+    "households": "Households",
+    "addresses": "Addresses",
+    "groups": "Groups",
+    "departments": "Departments",
+    "events": "Events and event types",
+    "services": "Service plans",
+    "service_templates": "Service templates",
+    "songs": "Songs",
+    "song_sheets": "Song sheets",
+    "service_booklets": "Service booklets",
+    "sermons": "Sermons",
+    "sermon_series": "Sermon series",
+    "media": "Media",
+    "church": "Church settings",
+    "custom_fields": "Custom fields",
+    "users": "User accounts",
+    "roles": "Roles and permissions",
+}
+ACTIONS = {"view": "View", "create": "Create", "edit": "Edit", "delete": "Delete"}
+EXTRAS = {
+    "people.sensitive_view": "View pastoral and sensitive personal information",
+    "people.sensitive_edit": "Edit pastoral and sensitive personal information",
+    "people.lookup": "Look up a person by name for planning",
+    "groups.lookup": "Look up a group by name for planning",
+    "services.finalise": "Mark a service plan final",
+    "services.music_edit": "Edit music on a service plan",
+    "sermons.private_view": "View private sermon notes and manuscripts",
+    "sermons.private_edit": "Edit private sermon notes and manuscripts",
+    "users.invite": "Create or cancel invites and password reset links",
+    "users.revoke_sessions": "Revoke signed-in sessions",
+    "services.assign_leader": "Assign a service leader",
+    "song_usage.view": "View past and upcoming song use",
+    "song_usage.export": "Export the song-use report",
+    "roles.assign": "Assign roles to people",
+    "imports.create": "Run imports",
+    "imports.view": "View import history",
+    "dashboard.view": "View administrative dashboard",
+    "audit.view": "View administrative audit history",
+}
+SCOPES = {
+    "services.view": ("global", "assigned", "team"),
+    "services.edit": ("global", "assigned"),
+    "services.finalise": ("global", "assigned"),
+    "services.music_edit": ("global", "team"),
+    "service_booklets.view": ("global", "assigned", "team"),
+    "sermons.view": ("global", "own"),
+    "sermons.edit": ("global", "own"),
+}
+# Read-only/generated and singleton resources have no standalone create or delete endpoint.
+ENTITY_ACTIONS = {"service_booklets": ("view",), "church": ("view", "edit")}
+CATALOGUE = {}
+for entity, name in ENTITY_LABELS.items():
+    for action in ENTITY_ACTIONS.get(entity, ACTIONS):
+        key = f"{entity}.{action}"
+        CATALOGUE[key] = {"key": key, "entity": entity, "action": action, "label": f"{ACTIONS[action]} {name}", "scopes": SCOPES.get(key, ("global",))}
+for key, label in EXTRAS.items():
+    entity, action = key.split(".")
+    CATALOGUE[key] = {"key": key, "entity": entity, "action": action, "label": label, "scopes": SCOPES.get(key, ("global",))}
+
+
+def grant(*keys, scope="global"):
+    return tuple((key, scope) for key in keys)
+
+
+STARTER_ROLES = {
+    "superadmin": ("Superadmin", "Full access, including administration and private material.", ()),
+    "church-office": ("Church Office", "Manage the directory, groups and calendar.", grant(
+        "people.view", "people.create", "people.edit",
+        "households.view", "households.create", "households.edit",
+        "addresses.view", "addresses.create", "addresses.edit",
+        "groups.view", "groups.create", "groups.edit",
+        "departments.view", "departments.create", "departments.edit", "events.view", "events.create", "events.edit",
+        "custom_fields.view", "church.view", "dashboard.view",
+    )),
+    "service-leader": ("Service Leader", "View, edit and finalise any service plan.", grant(
+        "services.view", "services.edit", "services.finalise", "events.view", "service_templates.view",
+        "songs.view", "song_sheets.view", "service_booklets.view", "people.lookup", "groups.lookup", "song_usage.view",
+    )),
+    "worship-coordinator": ("Worship Coordinator", "Manage songs and charts and plan music for assigned teams.", grant(
+        "songs.view", "songs.create", "songs.edit", "songs.delete",
+        "song_sheets.view", "song_sheets.create", "song_sheets.edit", "song_sheets.delete",
+        "events.view", "people.lookup", "groups.lookup", "song_usage.view", "song_usage.export",
+    ) + grant("services.view", "services.music_edit", "service_booklets.view", scope="team")),
+    "preacher": ("Preacher", "View assigned plans and update service-facing details of your sermons.",
+                 grant("services.view", scope="assigned") + grant("sermons.view", "sermons.edit", scope="own")),
+    "team-member": ("Team Member", "Read service plans and booklets where you or your team are assigned.",
+                    grant("services.view", "service_booklets.view", scope="assigned")
+                    + grant("services.view", "service_booklets.view", scope="team")),
+}
+

@@ -466,12 +466,19 @@ class EventService:
         occurrence = self._existing_or_scheduled(series, original_date)
         return self._plan_view(series, original_date, occurrence)
 
-    def save_plan(self, series_id, original_date, payload: PlanInput, actor=None):
+    def save_plan(self, series_id, original_date, payload: PlanInput, actor=None, *, authorize=False):
         series = self._require_series(series_id)
         self._require_order_of_service(series)
         occurrence = self._materialise(series, original_date, commit=False)
         self.dao.db.flush()
         occurrence = lock_occurrence(self.dao.db, occurrence)
+        full_editor = False
+        if authorize:
+            from src.app.events.permissions import allows_plan, authorize_plan_write
+
+            current = self._plan_view(series, original_date, occurrence)
+            payload = authorize_plan_write(self.dao.db, actor, current, payload)
+            full_editor = allows_plan(self.dao.db, actor, current, "services.edit")
         if "worship_team_group_id" in payload.model_fields_set:
             if occurrence.worship_team_group_id != payload.worship_team_group_id:
                 team = self.dao.db.get(Group, payload.worship_team_group_id) if payload.worship_team_group_id else None
@@ -479,7 +486,7 @@ class EventService:
                     raise InvalidEventException("Choose an active group for the worship team")
                 occurrence.worship_team_group_id = payload.worship_team_group_id
         new_items = [self._new_item(item) for item in payload.items]
-        sync_plan_sermons(self.dao.db, occurrence, payload.items, new_items, actor)
+        sync_plan_sermons(self.dao.db, occurrence, payload.items, new_items, actor, full_editor=full_editor)
         for incoming, item in zip(payload.items, new_items):
             response = incoming.assignment_response
             assignee = self._item_assignee(item, occurrence.worship_team_group_id)
@@ -496,12 +503,16 @@ class EventService:
         self.dao.save()
         return self._plan_view(series, original_date, occurrence)
 
-    def reset_plan(self, series_id, original_date):
+    def reset_plan(self, series_id, original_date, *, actor=None, authorize=False):
         series = self._require_series(series_id)
         self._require_order_of_service(series)
         occurrence = self.dao.get_occurrence(series.id, original_date)
         if occurrence is not None:
             occurrence = lock_occurrence(self.dao.db, occurrence)
+            if authorize and occurrence.plan_status == "final":
+                from src.app.events.permissions import require_plan
+
+                require_plan(self.dao.db, actor, self._plan_view(series, original_date, occurrence), "services.finalise")
             self.dao.replace_occurrence_items(occurrence.id, [])
             occurrence.plan_initialised = False
             occurrence.plan_status = "draft"

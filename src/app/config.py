@@ -1,3 +1,4 @@
+import secrets
 from typing import Optional, Set
 
 from pydantic import AliasChoices, Field
@@ -38,8 +39,10 @@ class Settings(BaseSettings):
     flocki_api_db_sslmode: Optional[str] = None
 
     flocki_app_port: int = 8000
-    flocki_secret_key: str = "gmWtYRS6i4D9Uh8okfsYy4u_qacpz09vlIOQzWTpQgk"
-    flocki_token_expiry_minutes: int = 20
+    # Ephemeral for local execution only; Render requires a configured signing secret.
+    flocki_secret_key: str = Field(default_factory=lambda: secrets.token_urlsafe(48))
+    flocki_token_expiry_minutes: int = 10
+    flocki_dev_admin_password: Optional[str] = None
     flocki_media_store: str = "local"  # local or s3 (aws)
     flocki_media_base_path: str = "./media"
 

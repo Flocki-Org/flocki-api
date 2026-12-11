@@ -1,163 +1,86 @@
-from unittest import mock
+from datetime import datetime
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
+from src.app.database import Base
+from src.app.model_registry import import_all_models
 from src.app.people.daos.peopleDAO import PeopleDAO
 from src.app.people.factories.peopleFactory import PeopleFactory
-from src.app.people.models.people import BasicViewPerson
+from src.app.people.models.database.models import Person
 from src.app.users.daos.userDAO import UserDAO
 from src.app.users.factories.userFactory import UserFactory
-from src.app.users.models.database import models
-from src.app.users.models.user import DisplayUser
+from src.app.users.models.database.models import User
 from src.app.users.services.TokenUtil import TokenUtil
-from src.app.users.services.authService import (
-    AuthService,
-    InvalidAuthCredentials,
-    InvalidPasswordException,
-    NoUserException,
-)
+from src.app.users.services.authService import AuthService, InvalidAuthCredentials, InvalidPasswordException, NoUserException
 from src.app.users.services.passwordUtil import PasswordUtil
 
 
-def _build_service():
-    return AuthService(
-        user_DAO=UserDAO(),
-        token_util=TokenUtil(),
-        password_utils=PasswordUtil(),
-        user_factory=UserFactory(),
-        person_DAO=PeopleDAO(),
-        people_factory=PeopleFactory(),
-    )
+@pytest.fixture
+def account():
+    import_all_models()
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        passwords = PasswordUtil()
+        person = Person(first_name="Joe", last_name="Soap")
+        db.add(person)
+        db.flush()
+        user = User(first_name="Joe", last_name="Soap", email="joe@example.com", password=passwords.hash_pwd("private-test-password"),
+                    person_id=person.id)
+        db.add(user)
+        db.commit()
+        yield AuthService(UserDAO(db), TokenUtil(), passwords, PeopleDAO(db), UserFactory(passwords), PeopleFactory()), user, person
+    engine.dispose()
 
 
-@mock.patch.object(PeopleFactory, "create_basic_person_view_from_person_entity")
-@mock.patch.object(UserFactory, "create_display_user_from_user_entity")
-@mock.patch.object(PeopleDAO, "get_person_by_id")
-@mock.patch.object(TokenUtil, "generate_token")
-@mock.patch.object(PasswordUtil, "verify_pwd")
-@mock.patch.object(UserDAO, "get_user_by_name")
-def test_login_basic_auth_success(
-    mock_get_user_by_name,
-    mock_verify_pwd,
-    mock_generate_token,
-    mock_get_person_by_id,
-    mock_create_display_user,
-    mock_create_basic_person,
-):
-    auth_service = _build_service()
-    user = models.User(id=1, email="joe@test.com", password="hashed", person_id=10)
-    mock_get_user_by_name.return_value = user
-    mock_verify_pwd.return_value = True
-    mock_generate_token.return_value = "jwt-token"
-    mock_get_person_by_id.return_value = mock.Mock(id=10)
-    display_user = DisplayUser(id=1, first_name="Joe", last_name="Soap", email="joe@test.com")
-    mock_create_display_user.return_value = display_user
-    basic_person = BasicViewPerson(id=10, first_name="Joe", last_name="Soap")
-    mock_create_basic_person.return_value = basic_person
-
-    response = auth_service.login_basic_auth("joe@test.com", "password")
-
-    assert response.access_token == "jwt-token"
-    assert response.token_type == "bearer"
-    assert response.user == display_user
-    assert response.person == basic_person
-    mock_generate_token.assert_called_once_with(data={"sub": "joe@test.com"})
+def test_login_uses_account_subject_and_rechecks_renamed_account(account):
+    service, user, person = account
+    login = service.login_web("JOE@example.com", "private-test-password")
+    assert login.person.id == person.id
+    assert login.user.id == user.id
+    claims = service.token_util.decode_token(login.access_token)
+    assert claims["sub"] == str(user.id)
+    user.email = "renamed@example.com"
+    service.user_DAO.db.commit()
+    actor = service.get_current_user(login.access_token)
+    assert (actor.username, actor.user_id, actor.person_id, actor.session_id) == (user.email, user.id, person.id, claims["sid"])
 
 
-@mock.patch.object(UserDAO, "get_user_by_name")
-def test_login_basic_auth_unknown_user(mock_get_user_by_name):
-    auth_service = _build_service()
-    mock_get_user_by_name.return_value = None
+def test_both_login_paths_have_a_revocable_server_side_session(account):
+    service, user, _ = account
+    direct = service.login_basic_auth(user.email, "private-test-password")
+    provider = service.login(user.email)
+    for result in (direct, provider):
+        assert service.get_current_user(result.access_token).user_id == user.id
+    service.sessions.revoke_all(user.id)
+    service.user_DAO.db.commit()
+    for result in (direct, provider):
+        with pytest.raises(InvalidAuthCredentials):
+            service.get_current_user(result.access_token)
 
+
+def test_unknown_bad_password_and_disabled_emit_same_credential_error(account):
+    service, user, _ = account
+    for address in ("missing@example.com", user.email):
+        with pytest.raises(InvalidPasswordException, match="Invalid username or password"):
+            service.login_web(address, "bad-password")
+    login = service.login_web(user.email, "private-test-password")
+    user.enabled = False
+    service.user_DAO.db.commit()
+    with pytest.raises(InvalidPasswordException, match="Invalid username or password"):
+        service.login_web(user.email, "private-test-password")
     with pytest.raises(NoUserException):
-        auth_service.login_basic_auth("missing@test.com", "password")
-
-
-@mock.patch.object(PasswordUtil, "verify_pwd")
-@mock.patch.object(UserDAO, "get_user_by_name")
-def test_login_basic_auth_invalid_password(mock_get_user_by_name, mock_verify_pwd):
-    auth_service = _build_service()
-    mock_get_user_by_name.return_value = models.User(id=1, email="joe@test.com", password="hashed")
-    mock_verify_pwd.return_value = False
-
-    with pytest.raises(InvalidPasswordException):
-        auth_service.login_basic_auth("joe@test.com", "wrong")
-
-
-@mock.patch.object(PasswordUtil, "verify_pwd")
-@mock.patch.object(UserDAO, "get_user_by_name")
-def test_login_basic_auth_can_skip_password_validation(mock_get_user_by_name, mock_verify_pwd):
-    auth_service = _build_service()
-    user = models.User(id=1, email="joe@test.com", password="hashed", person_id=None)
-    mock_get_user_by_name.return_value = user
-
-    with mock.patch.object(TokenUtil, "generate_token", return_value="token"), \
-            mock.patch.object(PeopleDAO, "get_person_by_id", return_value=None), \
-            mock.patch.object(UserFactory, "create_display_user_from_user_entity",
-                              return_value=DisplayUser(id=1, first_name="Joe", last_name="Soap", email="joe@test.com")):
-        response = auth_service.login_basic_auth("joe@test.com", "ignored", validate_password=False)
-
-    assert response.access_token == "token"
-    mock_verify_pwd.assert_not_called()
-
-
-@mock.patch.object(UserFactory, "create_display_user_from_user_entity")
-@mock.patch.object(PeopleDAO, "get_person_by_id")
-@mock.patch.object(TokenUtil, "generate_token")
-@mock.patch.object(UserDAO, "get_user_by_name")
-def test_login_without_linked_person(
-    mock_get_user_by_name,
-    mock_generate_token,
-    mock_get_person_by_id,
-    mock_create_display_user,
-):
-    auth_service = _build_service()
-    user = models.User(id=1, email="joe@test.com", password="hashed", person_id=None)
-    mock_get_user_by_name.return_value = user
-    mock_generate_token.return_value = "google-jwt"
-    mock_get_person_by_id.return_value = None
-    mock_create_display_user.return_value = DisplayUser(
-        id=1, first_name="Joe", last_name="Soap", email="joe@test.com"
-    )
-
-    response = auth_service.login("joe@test.com")
-
-    assert response.access_token == "google-jwt"
-    assert response.person is None
-
-
-@mock.patch.object(UserDAO, "get_user_by_name")
-def test_login_unknown_user(mock_get_user_by_name):
-    auth_service = _build_service()
-    mock_get_user_by_name.return_value = None
-
-    with pytest.raises(NoUserException):
-        auth_service.login("missing@test.com")
-
-
-@mock.patch.object(TokenUtil, "decode_token")
-def test_get_current_user_success(mock_decode_token):
-    auth_service = _build_service()
-    mock_decode_token.return_value = {"sub": "joe@test.com"}
-
-    token_data = auth_service.get_current_user("valid-token")
-
-    assert token_data.username == "joe@test.com"
-
-
-@mock.patch.object(TokenUtil, "decode_token")
-def test_get_current_user_missing_subject(mock_decode_token):
-    auth_service = _build_service()
-    mock_decode_token.return_value = {}
-
+        service.login(user.email)
     with pytest.raises(InvalidAuthCredentials):
-        auth_service.get_current_user("token")
+        service.get_current_user(login.access_token)
 
 
-@mock.patch.object(TokenUtil, "decode_token")
-def test_get_current_user_invalid_token(mock_decode_token):
-    auth_service = _build_service()
-    mock_decode_token.side_effect = Exception("bad token")
-
+def test_archiving_linked_person_invalidates_existing_access(account):
+    service, user, person = account
+    login = service.login_web(user.email, "private-test-password")
+    person.archived_at = datetime.now()
+    service.user_DAO.db.commit()
     with pytest.raises(InvalidAuthCredentials):
-        auth_service.get_current_user("token")
+        service.get_current_user(login.access_token)

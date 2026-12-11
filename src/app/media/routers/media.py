@@ -21,6 +21,7 @@ def get_media_item_by_id(id: int, media_service: MediaService = Depends(MediaSer
         media_item = media_service.get_media_item_by_id(id)
         if media_item is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No media_item with that ID")
+        media_item.headers["Cache-Control"] = "private, no-store"
         return media_item
     except NoMediaItemException as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.get_message())

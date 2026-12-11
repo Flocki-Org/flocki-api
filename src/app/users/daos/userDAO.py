@@ -32,7 +32,8 @@ class UserDAO:
         self.db.commit()
 
     def get_user_by_name(self, username):
-        return self.db.query(models.User).filter(func.lower(models.User.email) == func.lower(username)).first()
+        accounts = self.db.query(models.User).filter(func.lower(models.User.email) == func.lower(username)).limit(2).all()
+        return accounts[0] if len(accounts) == 1 else None
 
     def update_user_person(self, id, person_id):
         userToUpdate = self.db.query(models.User).filter(models.User.id == id)

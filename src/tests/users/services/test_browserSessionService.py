@@ -30,16 +30,18 @@ def test_browser_tokens_rotate_do_not_extend_session_and_can_be_revoked(browser)
     original = service.issue(user_id)
     stored = service.db.get(BrowserSession, digest(original))
     expiry = stored.expires_at
+    sid = stored.session_id
     assert stored.token_hash != original
     updated = service.refresh(original)
     assert updated.refresh_token != original
-    assert service.tokens.decode_token(updated.access_token)["sub"] == "user@example.com"
+    assert service.tokens.decode_token(updated.access_token)["sub"] == str(user_id)
+    assert service.tokens.decode_token(updated.access_token)["sid"] == sid
     assert service.db.get(BrowserSession, digest(updated.refresh_token)).expires_at == expiry
     for rejected in (original, updated.access_token):
         with pytest.raises(HTTPException) as error:
             service.refresh(rejected)
         assert error.value.status_code == 401
-    service.revoke(updated.refresh_token)
+    service.revoke(original)  # Logout can still win a race with a single refresh.
     with pytest.raises(HTTPException):
         service.refresh(updated.refresh_token)
 
