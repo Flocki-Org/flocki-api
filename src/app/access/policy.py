@@ -24,6 +24,7 @@ INDEPENDENT = {
     "src.app.events.routers.planning_reference",
     "src.app.events.routers.planning_songs",
     "src.app.sermons.router",
+    "src.app.notifications.router",
     "src.app.access.router",
     "src.app.users.routers.account",
     "src.app.users.routers.profile",
@@ -113,6 +114,9 @@ def enforce_access(request: Request, db: Session = Depends(get_db), auth: AuthSe
         raise HTTPException(401, "Sign in required", headers={"WWW-Authenticate": "Bearer"})
     actor = get_current_user(token=token, auth_service=auth)
     request.state.access_actor = actor
+    db.info["notification_actor"] = actor.user_id
+    if request.method == "POST":
+        db.info["notification_endpoint"] = getattr(route.endpoint, "__name__", None)
     if module.startswith("src.app.people.routers."):
         request.state.directory_private_view = "global" in scopes_for(db, actor.person_id, "people.sensitive_view", user_id=actor.user_id)
     if permission in {"authenticated", "independent"}:
