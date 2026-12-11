@@ -213,3 +213,28 @@ def test_suggest_labels_reuses_case_insensitive_distinct_values(test_db):
     assert song_dao.suggest_classification_labels("tags", "christ") == []
     assert song_dao.suggest_classification_labels("tags", "ast") == ["Easter"]
     assert song_dao.get_all_songs(Params(page=1, size=10), search="John 10:2").total == 0
+
+
+def test_classification_cloud_counts_distinct_songs_and_filters_exact_labels(test_db):
+    song_dao.db.add_all([
+        models.Song(id=1, code="A1", name="First", themes=["Grace", "GRACE"],
+                    tags=["Easter"], scripture_references=["Romans 8:1-2"]),
+        models.Song(id=2, code="A2", name="Second", themes=["grace", "Grace Alone"],
+                    tags=[], scripture_references=["Romans 8:1"]),
+        models.Song(id=3, code="A3", name="Grace", themes=["Grace Alone"], tags=["Grace"]),
+        models.Song(id=4, code="A4", name="Fourth", themes=["Grace"]),
+    ])
+    song_dao.db.commit()
+
+    assert dict(song_dao.classification_label_counts("themes")) == {"GRACE": 3, "Grace Alone": 2}
+    assert dict(song_dao.classification_label_counts("tags")) == {"Easter": 1, "Grace": 1}
+    result = song_dao.get_all_songs(Params(page=2, size=1),
+                                    classification_kind="themes", classification_label="grace")
+    assert result.total == 3
+    assert [song.id for song in result.items] == [2]
+    result = song_dao.get_all_songs(Params(page=1, size=10), search="first",
+                                    classification_kind="themes", classification_label="Grace")
+    assert [song.id for song in result.items] == [1]
+    result = song_dao.get_all_songs(Params(page=1, size=10),
+                                    classification_kind="scripture_references", classification_label="Romans 8:1")
+    assert [song.id for song in result.items] == [2]

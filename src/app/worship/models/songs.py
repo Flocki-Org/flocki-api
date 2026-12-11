@@ -1,7 +1,7 @@
 # create pydantic models for songs
 import re
 from enum import Enum
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 from src.app.media.models.media import ViewMediaItem
@@ -33,6 +33,14 @@ def scripture_span(value: str):
 
 def spans_overlap(left, right) -> bool:
     return bool(left and right and left[:2] == right[:2] and left[2] <= right[3] and right[2] <= left[3])
+
+
+ClassificationKind = Literal["themes", "tags", "scripture_references"]
+
+
+class SongLabelCount(BaseModel):
+    label: str
+    count: int
 
 
 class SongClassification(BaseModel):
