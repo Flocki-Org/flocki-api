@@ -114,3 +114,25 @@ Revision 008 lifts saved service sermon rows into the private library without ch
 
 - The existing Flocki administrator is the only account that can read or edit private outlines and manuscripts or manage account permissions. No additional environment variables are required. Private content stays out of the service plan, printout and advert. Use a strong, unique password for the administrator account before entering sensitive notes.
 - Invites use an exported PNG and caption. Marking a sermon ready never publishes a public page or sends a social post. The recording share option uses the supplied YouTube link. Facebook Page connection and the public listening archive are not part of this release.
+
+### Private song lyric search
+
+Authenticated callers can use `GET /songs?search_scope=lyrics&search=...&sort_by=relevance`.
+The library's **Lyrics** mode keeps the existing filters and column sorts. Unquoted
+queries match word forms, a small curated set of related words, and likely typos;
+quoted queries match a literal sequence of normalized words. Only song metadata
+is returned, never lyric text. The existing song-details search is unchanged.
+
+Migration 011 enables PostgreSQL's `pg_trgm` extension (the deploy role must be
+allowed to install it) and creates GIN full-text/trigram indexes. The raw
+lyric index lives in the private `flocki_lyrics` schema with row-level security
+and no Data API policies. Do not add this schema to Supabase’s exposed schemas. The application
+backfills and reindexes from its existing storage in batches of at most eight
+sheets, one parser at a time and a 30-second pause between batches. There is no
+additional service or OCR. New/replaced sheets become searchable after indexing;
+an old version stops matching as soon as it is replaced. Indexed files must be
+of type LYRICS and have a text layer. Each extraction is bounded to 2 MiB,
+16 pages, a 96 MiB parser address-space limit, and eight seconds of parsing.
+Unparseable or scanned files remain searchable by song details only. Storage
+read failures are retried after an hour without blocking other songs. Local
+non-Docker developers need `pdftotext` and `prlimit` to run the indexer.
