@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from src.app.events.routers.event import _handle
+from src.app.events.permissions import require_plan
 from src.app.events.services.eventService import EventService
 from src.app.users.models.user import User
 from src.app.users.routers.login import get_current_user
@@ -44,6 +45,8 @@ def service_booklet(series_id: int, original_date: datetime.date, kind: SheetTyp
                     current_user: User = Depends(get_current_user), events: EventService = Depends(EventService),
                     booklets: BookletService = Depends(BookletService)):
     plan = _handle(events.get_plan, series_id, original_date)
+    require_plan(events.dao.db, current_user, plan)
+    require_plan(events.dao.db, current_user, plan, "service_booklets.view")
     if plan.occurrence.status == "cancelled":
         raise HTTPException(409, "This service was cancelled.")
     entries = [BookletSong(item.song_id, item.title, item.song_key)

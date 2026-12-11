@@ -1,3 +1,5 @@
+from src.app.access.people_privacy import DirectoryRoute, check_private_write
+from src.app.access.service import lock_access_changes, protect_last_superadmin_person
 import datetime
 
 from fastapi import status, Depends, HTTPException, UploadFile
@@ -18,9 +20,8 @@ from fastapi import APIRouter
 from typing import List, Union
 from ...users.models.user import User
 from ...users.routers.login import get_current_user
-from src.app.sermons.access import get_sermon_actor, is_admin
 
-router = APIRouter(tags=['People'])
+router = APIRouter(tags=['People'], route_class=DirectoryRoute)
 
 
 @router.get('/people', response_model=Page[FullViewPerson])
@@ -63,6 +64,7 @@ def get_person(id: int, people_service: PeopleService = Depends(PeopleService),
 @router.put('/people/', response_model=FullViewPerson)
 def update_person(id: int, person: UpdatePerson, people_service: PeopleService = Depends(PeopleService),
                   current_user: User = Depends(get_current_user)):
+    check_private_write(people_service.peopleDAO.db, current_user, person)
     try:
         person_response = people_service.update_person(id, person)
         if person_response is None:
@@ -99,8 +101,10 @@ def update_person_by_path(person_id: int, person: UpdatePerson, people_service: 
 @router.post('/people/{person_id}/archive', response_model=FullViewPerson)
 def archive_person(person_id: int, reason: Union[str, None] = None, people_service: PeopleService = Depends(PeopleService),
                    current_user: User = Depends(get_current_user)):
+    lock_access_changes(people_service.peopleDAO.db)
+    protect_last_superadmin_person(people_service.peopleDAO.db, person_id)
     try:
-        return people_service.archive_person(person_id, reason, getattr(current_user, "id", None))
+        return people_service.archive_person(person_id, reason, getattr(current_user, "user_id", None))
     except NoPersonException:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Person with that id does not exist")
 
@@ -214,9 +218,10 @@ def add_people_from_spreadsheet(file: UploadFile, people_service: PeopleService 
 @router.post('/people', status_code=status.HTTP_201_CREATED, response_model=FullViewPerson)
 def add_person(create_login: Union[bool, None], person: CreatePerson,
                people_service: PeopleService = Depends(PeopleService),
-               current_user=Depends(get_sermon_actor)):
-    if create_login and not is_admin(current_user):
-        raise HTTPException(status_code=403, detail="Administrator access required to create a login")
+               current_user=Depends(get_current_user)):
+    if create_login:
+        raise HTTPException(status_code=409, detail="Invite this person from Users & Access after creating their record")
+    check_private_write(people_service.peopleDAO.db, current_user, person)
     try:
         return people_service.create_person(person, create_login)
     except (NoHouseholdExceptionForPersonCreation, UnableToRemoveLeaderFromHouseholdException, NoAddressException,

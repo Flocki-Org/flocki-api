@@ -1,50 +1,46 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
+from uuid import uuid4
 
 import jwt
 import pytest
 
 from src.app.config import settings
-from src.app.users.services.TokenUtil import TokenUtil, ALGORITHM
+from src.app.users.services.TokenUtil import ALGORITHM, TokenUtil
 
 
-def test_generate_token_contains_subject_and_expiry():
-    token_util = TokenUtil()
-    token = token_util.generate_token({"sub": "user@example.com"})
-
-    decoded = jwt.decode(token, settings.flocki_secret_key, algorithms=[ALGORITHM])
-    assert decoded["sub"] == "user@example.com"
-    assert "exp" in decoded
-
-
-def test_decode_token_round_trips_payload():
-    token_util = TokenUtil()
-    token = token_util.generate_token({"sub": "admin@flocki.org", "role": "admin"})
-
-    decoded = token_util.decode_token(token)
-
-    assert decoded["sub"] == "admin@flocki.org"
-    assert decoded["role"] == "admin"
+def test_issues_only_session_identity_and_short_expiry():
+    sid = str(uuid4())
+    tokens = TokenUtil()
+    token = tokens.generate_token({"sub": 17, "sid": sid, "roles": ["Superadmin"], "email": "someone@example.com"})
+    data = tokens.decode_token(token)
+    assert data["sub"] == "17"
+    assert data["sid"] == sid
+    assert data["iss"] == "flocki" and data["aud"] == "flocki-api"
+    assert set(data) == {"sub", "sid", "kind", "iss", "aud", "iat", "exp"}
+    assert 0 < data["exp"] - data["iat"] <= min(10, settings.flocki_token_expiry_minutes) * 60
 
 
-def test_decode_token_rejects_tampered_token():
-    token_util = TokenUtil()
-    token = token_util.generate_token({"sub": "user@example.com"})
-    tampered = token[:-4] + ("AAAA" if not token.endswith("AAAA") else "BBBB")
-
+@pytest.mark.parametrize("claim, replacement", [
+    ("iss", "another-issuer"), ("aud", "another-app"), ("kind", "refresh"),
+    ("sub", "person@example.com"), ("sid", "invalid"), ("exp", 0),
+])
+def test_rejects_incompatible_claims_even_when_signed(claim, replacement):
+    tokens = TokenUtil()
+    claims = tokens.decode_token(tokens.generate_token({"sub": 17, "sid": str(uuid4())}))
+    claims[claim] = replacement
+    signed = jwt.encode(claims, settings.flocki_secret_key, algorithm=ALGORITHM, headers={"typ": "at+jwt"})
     with pytest.raises(jwt.InvalidTokenError):
-        token_util.decode_token(tampered)
+        tokens.decode_token(signed)
 
 
-def test_generate_token_uses_configured_expiry():
-    token_util = TokenUtil()
-    before = datetime.now(UTC)
-    token = token_util.generate_token({"sub": "user@example.com"})
-    after = datetime.now(UTC)
-
-    decoded = jwt.decode(token, settings.flocki_secret_key, algorithms=[ALGORITHM])
-    exp = datetime.fromtimestamp(decoded["exp"], tz=UTC)
-
-    # JWT exp is second-precision, so allow a one-second window around the configured TTL.
-    min_exp = before + timedelta(minutes=settings.flocki_token_expiry_minutes) - timedelta(seconds=1)
-    max_exp = after + timedelta(minutes=settings.flocki_token_expiry_minutes) + timedelta(seconds=1)
-    assert min_exp <= exp <= max_exp
+def test_rejects_wrong_header_or_signature():
+    tokens = TokenUtil()
+    original = tokens.generate_token({"sub": 5, "sid": str(uuid4())})
+    payload = tokens.decode_token(original)
+    for invalid in [
+        jwt.encode(payload, settings.flocki_secret_key, algorithm=ALGORITHM),
+        jwt.encode(payload, "another-key".zfill(48), algorithm=ALGORITHM, headers={"typ": "at+jwt"}),
+        jwt.encode({"sub": "legacy@email.test", "exp": datetime.now(UTC)}, settings.flocki_secret_key, algorithm=ALGORITHM),
+    ]:
+        with pytest.raises(jwt.InvalidTokenError):
+            tokens.decode_token(invalid)

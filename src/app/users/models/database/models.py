@@ -1,4 +1,4 @@
-from sqlalchemy import Column, DateTime, Integer, String, UniqueConstraint, ForeignKey
+from sqlalchemy import Boolean, Column, DDL, DateTime, Integer, String, UniqueConstraint, ForeignKey, event, true
 from sqlalchemy.orm import relationship
 
 from src.app.database import Base
@@ -11,6 +11,7 @@ class User(Base):
     email = Column(String)
     mobile_number = Column(String)
     password = Column(String)
+    enabled = Column(Boolean, nullable=False, default=True, server_default=true())
     person_id = Column(Integer, ForeignKey('people.id'))
     __table_args__ = (UniqueConstraint('email', name='users_uc'), UniqueConstraint('person_id', name='person_id_uc'))
 
@@ -19,6 +20,25 @@ class BrowserSession(Base):
     __tablename__ = "browser_sessions"
 
     token_hash = Column(String(64), primary_key=True)
+    session_id = Column(String(36), nullable=False, unique=True)
+    previous_token_hash = Column(String(64), nullable=True, unique=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     password_hash_digest = Column(String(64), nullable=False)
     expires_at = Column(DateTime, nullable=False)
+
+
+class AccountLink(Base):
+    __tablename__ = "account_links"
+
+    id = Column(Integer, primary_key=True)
+    token_hash = Column(String(64), nullable=False, unique=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(12), nullable=False)
+    issued_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    expires_at = Column(DateTime, nullable=False)
+    consumed_at = Column(DateTime)
+    cancelled_at = Column(DateTime)
+
+
+for table in (User.__table__, BrowserSession.__table__, AccountLink.__table__):
+    event.listen(table, "after_create", DDL(f"ALTER TABLE {table.name} ENABLE ROW LEVEL SECURITY").execute_if(dialect="postgresql"))

@@ -8,6 +8,14 @@ from src.app.users.routers.login import get_current_user
 
 router = APIRouter(tags=['Church'])
 
+@router.get('/church/identity')
+def get_church_identity(church_service: ChurchService = Depends(ChurchService)):
+    church = church_service.get_church()
+    if church is None:
+        raise HTTPException(status_code=404, detail="The church has not yet been defined")
+    return {"name": church.name}
+
+
 @router.get('/church', response_model=ViewChurch)
 def get_church(church_service: ChurchService = Depends(ChurchService)):
     church = church_service.get_church()
@@ -42,6 +50,11 @@ def delete_church(church_service: ChurchService = Depends(ChurchService), curren
 
 @router.get('/church/logo')
 def get_church_logo(church_service: ChurchService = Depends(ChurchService)):
+    from src.app.access.policy import media_parent_permissions
+
+    church = church_service.get_church()
+    if not church or not church.logo_image or media_parent_permissions(church_service.media_DAO.db, church.logo_image.id):
+        raise HTTPException(status_code=404, detail="Church logo has not been defined")
     logo_image = church_service.get_church_logo()
     if logo_image is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Church logo has not been defined")

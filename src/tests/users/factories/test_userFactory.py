@@ -23,7 +23,7 @@ def test_create_user_from_user_entity():
 
     assert user.id == 1
     assert user.email == "joe@test.com"
-    assert user.password == "hashed"
+    assert user.password == ""
     assert user.person_id == 5
 
 
@@ -82,5 +82,6 @@ def test_create_user_entity_from_person(mock_hash_pwd):
 
     assert entity.person_id == 9
     assert entity.email == "ann@test.com"
-    assert entity.password == "derived-hash"
-    mock_hash_pwd.assert_called_once_with("AnnLee")
+    assert entity.password is None
+    assert entity.enabled is False
+    mock_hash_pwd.assert_not_called()

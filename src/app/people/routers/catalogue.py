@@ -1,3 +1,4 @@
+from src.app.access.people_privacy import DirectoryRoute
 import datetime
 from typing import List, Optional
 
@@ -40,7 +41,7 @@ from src.app.people.services.peopleService import (
 from src.app.users.models.user import User
 from src.app.users.routers.login import get_current_user
 
-router = APIRouter(tags=["People"])
+router = APIRouter(tags=["People"], route_class=DirectoryRoute)
 
 
 def _actor_id(current_user: User):

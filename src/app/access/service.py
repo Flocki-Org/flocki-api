@@ -1,0 +1,316 @@
+from uuid import uuid4
+
+from fastapi import HTTPException
+from pydantic import BaseModel, Field, field_validator, model_validator
+from sqlalchemy import and_, or_, select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from src.app.access.catalog import CATALOGUE, STARTER_ROLES
+from src.app.access.models import PersonRole, Role, RoleGrant
+from src.app.audit.daos.auditDAO import AuditDAO
+from src.app.people.models.database.models import Person
+from src.app.users.models.database.models import User
+
+SUPERADMIN = "superadmin"
+BOOTSTRAP_EMAIL = "admin@flocki.org"
+
+
+class Grant(BaseModel):
+    permission: str
+    scope: str = "global"
+
+
+class RoleView(BaseModel):
+    id: int
+    key: str
+    name: str
+    description: str
+    system: bool
+    grants: list[Grant]
+
+
+class RoleInput(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=500)
+    grants: list[Grant] = Field(default_factory=list, max_length=200)
+
+    @field_validator("name", "description", mode="before")
+    @classmethod
+    def strip(cls, val):
+        return val.strip() if isinstance(val, str) else val
+
+    @model_validator(mode="after")
+    def validate_catalogue(self):
+        keys = set()
+        for item in self.grants:
+            entry = CATALOGUE.get(item.permission)
+            if not entry or item.scope not in entry["scopes"]:
+                raise ValueError("Unknown permission or unsupported scope")
+            key = (item.permission, item.scope)
+            if key in keys:
+                raise ValueError("Duplicate permission and scope")
+            keys.add(key)
+        return self
+
+
+class RoleIdsInput(BaseModel):
+    role_ids: list[int] = Field(max_length=100)
+
+    @field_validator("role_ids")
+    @classmethod
+    def valid_ids(cls, ids):
+        if any(role_id <= 0 for role_id in ids) or len(set(ids)) != len(ids):
+            raise ValueError("Role IDs must be unique positive integers")
+        return ids
+
+
+class PersonAccessView(BaseModel):
+    person_id: int
+    role_ids: list[int]
+    roles: list[RoleView]
+    effective_permissions: list[Grant]
+
+
+def get_role_view(role: Role) -> RoleView:
+    return RoleView(id=role.id, key=role.key, name=role.name, description=role.description, system=role.system,
+                    grants=[Grant(permission=g.permission, scope=g.scope)
+                            for g in sorted(role.grants, key=lambda g: (g.permission, g.scope))])
+
+
+def _person_roles(db, person_id):
+    if person_id is None:
+        return []
+    return list(db.scalars(select(Role).join(PersonRole, PersonRole.role_id == Role.id)
+                           .where(PersonRole.person_id == person_id).order_by(Role.name_key)))
+
+
+def load_roles(db: Session, person_id: int | None) -> list[RoleView]:
+    return [get_role_view(role) for role in _person_roles(db, person_id)]
+
+
+def _aggregate(roles):
+    if any(role.key == SUPERADMIN for role in roles):
+        return [Grant(permission=key) for key in sorted(CATALOGUE)]
+    pairs = {(g.permission, g.scope) for role in roles for g in role.grants}
+    # Only recognized catalogue entries participate, even if the catalogue evolves.
+    return [Grant(permission=key, scope=scope) for key, scope in sorted(pairs)
+            if scope in CATALOGUE.get(key, {}).get("scopes", ())]
+
+
+def load_grants(db: Session, person_id: int | None) -> list[Grant]:
+    return _aggregate(_person_roles(db, person_id))
+
+
+def is_superadmin(db: Session, person_id: int | None) -> bool:
+    return any(role.key == SUPERADMIN for role in _person_roles(db, person_id))
+
+
+def scopes_for(db: Session, person_id: int | None, permission: str) -> set[str]:
+    allowed = CATALOGUE.get(permission, {}).get("scopes", ())
+    if person_id is None or not allowed:
+        return set()
+    rows = db.execute(select(Role.key, RoleGrant.scope).join(PersonRole, PersonRole.role_id == Role.id)
+                      .outerjoin(RoleGrant, and_(RoleGrant.role_id == Role.id, RoleGrant.permission == permission))
+                      .where(PersonRole.person_id == person_id,
+                             or_(Role.key == SUPERADMIN, RoleGrant.scope.in_(allowed)))).all()
+    if any(key == SUPERADMIN for key, _ in rows):
+        return {"global"}
+    return {scope for _, scope in rows}
+
+
+def require_global(db: Session, person_id: int | None, permission: str):
+    if "global" not in scopes_for(db, person_id, permission):
+        raise HTTPException(403, "You do not have permission to do this")
+
+
+def lock_access_changes(db: Session) -> None:
+    # A transaction-level lock shared by grant changes, account deactivation and
+    # identity linkage. Unlike a process lock, it also serializes separate workers.
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(43018547261180276)"))
+
+
+def _active_superadmins(db):
+    return list(db.scalars(select(User.id).join(Person, Person.id == User.person_id)
+                           .join(PersonRole, PersonRole.person_id == User.person_id)
+                           .join(Role, Role.id == PersonRole.role_id)
+                           .where(Role.key == SUPERADMIN, User.enabled.is_(True), User.password.is_not(None), User.password != "", Person.archived_at.is_(None))))
+
+
+def protect_last_superadmin(db: Session, user: User):
+    # Call with the transaction lock held, before changing the user.
+    ids = _active_superadmins(db)
+    if user.id in ids and len(ids) <= 1:
+        raise HTTPException(409, "Keep at least one active Superadmin")
+
+
+def protect_last_superadmin_person(db: Session, person_id: int):
+    user = db.scalar(select(User).where(User.person_id == person_id))
+    if user is not None:
+        protect_last_superadmin(db, user)
+
+
+def bootstrap_superadmin(db: Session, user_id: int | None = None):
+    """Register fixed roles and bootstrap the one legacy admin exactly once."""
+    lock_access_changes(db)
+    admin = None
+    for key, (name, description, grants) in STARTER_ROLES.items():
+        # Select one role at a time and reconcile managed grants as defaults evolve.
+        role = db.scalar(select(Role).where(Role.key == key))
+        if role is None:
+            role = Role(key=key, name=name, name_key=name.casefold(), description=description, system=True)
+            db.add(role)
+        if key == SUPERADMIN:
+            admin = role
+        current = {(g.permission, g.scope): g for g in role.grants}
+        wanted = set(grants)
+        for pair in current.keys() - wanted:
+            role.grants.remove(current[pair])
+        role.grants.extend(RoleGrant(permission=p, scope=s) for p, s in sorted(wanted - current.keys()))
+    db.flush()
+    # Once a Superadmin person role exists, startup never re-grants to an email.
+    if admin.bootstrap_complete:
+        if not _active_superadmins(db):
+            raise RuntimeError("RBAC cannot start without an active Superadmin")
+        db.commit()
+        return
+    if user_id is None:
+        user = db.scalar(select(User).where(User.email == BOOTSTRAP_EMAIL))
+    else:
+        user = db.get(User, user_id)
+    if not user or not user.enabled or not user.password:
+        raise RuntimeError("Verify the existing active Flocki administrator before enabling RBAC")
+    if user.person_id is None:
+        person = Person(first_name=user.first_name or "Flocki", last_name=user.last_name or "Administrator")
+        db.add(person)
+        db.flush()
+        user.person_id = person.id
+    elif db.get(Person, user.person_id).archived_at is not None:
+        raise RuntimeError("The Flocki administrator must be linked to an active person")
+    db.add(PersonRole(person_id=user.person_id, role_id=admin.id))
+    admin.bootstrap_complete = True
+    AuditDAO(db).record("person_access", user.person_id, "bootstrap_superadmin",
+                        {"role_ids": [admin.id]}, actor_user_id=user.id)
+    db.commit()
+
+
+def _has_ceiling(db, actor_person_id, grants):
+    owned = {}
+    for g in load_grants(db, actor_person_id):
+        owned.setdefault(g.permission, set()).add(g.scope)
+    for g in grants:
+        have = owned.get(g.permission, set())
+        if g.scope not in have and "global" not in have:
+            raise HTTPException(403, "You may only manage grants already in your own access")
+
+
+def require_can_manage_person(db, actor_person_id: int | None, target_person_id: int | None):
+    """Prevent delegated account administrators taking over a higher-privilege profile."""
+    if target_person_id is None:
+        return
+    if is_superadmin(db, target_person_id) and not is_superadmin(db, actor_person_id):
+        raise HTTPException(403, "Only a Superadmin can manage a Superadmin account")
+    _has_ceiling(db, actor_person_id, load_grants(db, target_person_id))
+
+
+def get_person_access(db, person_id) -> PersonAccessView:
+    if db.get(Person, person_id) is None:
+        raise HTTPException(404, "Person not found")
+    roles = _person_roles(db, person_id)
+    return PersonAccessView(person_id=person_id, role_ids=[r.id for r in roles],
+                            roles=[get_role_view(r) for r in roles], effective_permissions=_aggregate(roles))
+
+
+def _commit(db):
+    try:
+        db.commit()
+    except IntegrityError as e:
+        db.rollback()
+        raise HTTPException(409, "Access changed or that role name already exists") from e
+
+
+def _require_custom_role(db, role_id):
+    role = db.get(Role, role_id)
+    if role is None:
+        raise HTTPException(404, "Role not found")
+    if role.system:
+        raise HTTPException(409, "Built-in roles are protected; copy one to customise it")
+    return role
+
+
+def save_role(db, actor, payload: RoleInput, role_id=None) -> RoleView:
+    lock_access_changes(db)
+    require_global(db, actor.person_id, "roles.edit" if role_id else "roles.create")
+    _has_ceiling(db, actor.person_id, payload.grants)
+    if role_id:
+        role = _require_custom_role(db, role_id)
+        _has_ceiling(db, actor.person_id, role.grants)
+        audit_action = "update"
+        previous = {(g.permission, g.scope) for g in role.grants}
+    else:
+        role = Role(key=f"custom-{uuid4().hex}", system=False)
+        db.add(role)
+        audit_action = "create"
+        previous = set()
+    role.name, role.name_key, role.description = payload.name, payload.name.casefold(), payload.description
+    if db.scalar(select(Role.id).where(Role.name_key == role.name_key, Role.id != (role.id or -1))
+                 .execution_options(autoflush=False)) is not None:
+        raise HTTPException(409, "That role name already exists")
+    wanted = {(g.permission, g.scope) for g in payload.grants}
+    for g in list(role.grants):
+        if (g.permission, g.scope) not in wanted:
+            role.grants.remove(g)
+    role.grants.extend(RoleGrant(permission=p, scope=s) for p, s in sorted(wanted - previous))
+    db.flush()
+    AuditDAO(db).record("access_role", role.id, audit_action,
+                        {"grants_before": sorted(previous), "grants_after": sorted(wanted)}, actor_user_id=actor.user_id)
+    view = get_role_view(role)
+    _commit(db)
+    return view
+
+
+def delete_role(db, actor, role_id):
+    lock_access_changes(db)
+    require_global(db, actor.person_id, "roles.delete")
+    role = _require_custom_role(db, role_id)
+    _has_ceiling(db, actor.person_id, role.grants)
+    if db.scalar(select(PersonRole.person_id).where(PersonRole.role_id == role_id).limit(1)) is not None:
+        raise HTTPException(409, "Remove this role from people before deleting it")
+    AuditDAO(db).record("access_role", role_id, "delete", actor_user_id=actor.user_id)
+    db.delete(role)
+    _commit(db)
+
+
+def set_person_roles(db, actor, person_id, ids) -> PersonAccessView:
+    lock_access_changes(db)
+    require_global(db, actor.person_id, "roles.assign")
+    require_can_manage_person(db, actor.person_id, person_id)
+    person = db.get(Person, person_id)
+    if person is None:
+        raise HTTPException(404, "Person not found")
+    before = {r.id: r for r in _person_roles(db, person_id)}
+    after = {r.id: r for r in db.scalars(select(Role).where(Role.id.in_(ids)))}
+    if set(after) != set(ids):
+        raise HTTPException(422, "Unknown role")
+    superadmin_actor = is_superadmin(db, actor.person_id)
+    removed, added = before.keys() - after.keys(), after.keys() - before.keys()
+    for role in [*(before[i] for i in removed), *(after[i] for i in added)]:
+        if role.key == SUPERADMIN and not superadmin_actor:
+            raise HTTPException(403, "Only a Superadmin may change Superadmin grants")
+        _has_ceiling(db, actor.person_id, role.grants)
+    if any(before[i].key == SUPERADMIN for i in removed):
+        protect_last_superadmin_person(db, person_id)
+    if any(after[i].key == SUPERADMIN for i in added):
+        user = db.scalar(select(User).where(User.person_id == person_id, User.enabled.is_(True), User.password.is_not(None), User.password != ""))
+        if not user or person.archived_at is not None:
+            raise HTTPException(409, "Superadmin requires an active person and linked account")
+    for role_id in removed:
+        db.delete(db.get(PersonRole, (person_id, role_id)))
+    for role_id in added:
+        db.add(PersonRole(person_id=person_id, role_id=role_id))
+    if removed or added:
+        AuditDAO(db).record("person_access", person_id, "assign_roles",
+                            {"role_ids_before": sorted(before), "role_ids_after": sorted(after)}, actor_user_id=actor.user_id)
+    _commit(db)
+    return get_person_access(db, person_id)

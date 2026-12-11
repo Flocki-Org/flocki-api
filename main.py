@@ -1,11 +1,15 @@
+import hashlib
 import logging
 import os
 from contextlib import asynccontextmanager
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from src.app.access import directory as access_directory, router as access_router
+from src.app.access.policy import enforce_access
+from src.app.access.service import bootstrap_superadmin
 from src.app.church.routers import church
 from src.app.config import settings
 from src.app.database import SessionLocal, init_db, running_on_render
@@ -14,14 +18,14 @@ from src.app.media.routers import media
 from src.app.customfields.routers import customField
 from src.app.dashboard.routers import dashboard
 from src.app.departments.routers import department
-from src.app.events.routers import event, handover, named_template
+from src.app.events.routers import event, handover, named_template, planning_reference, planning_songs
 from src.app.groups.routers import group
 from src.app.imports.routers import importer
 from src.app.people.routers import address, catalogue, household, person
 from src.app.users.daos.userDAO import UserDAO
 from src.app.users.factories.userFactory import UserFactory
 from src.app.users.models.database.models import User
-from src.app.users.routers import login, user
+from src.app.users.routers import account, login, user
 from src.app.users.services.passwordUtil import PasswordUtil
 from src.app.users.services.userService import UserService
 from src.app.worship.routers import booklet, song
@@ -46,40 +50,36 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("flocki-api")
 
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+def verify_signing_configuration() -> None:
+    if not running_on_render():
+        return
+    key = settings.flocki_secret_key.encode()
+    # The previously checked-in fallback is not an acceptable production key.
+    retired_key = "74e25ec3414a8ca31c806c7ea3c2025acb7ae40bf7644ad3eb4f3599ffd89a2f"
+    if "flocki_secret_key" not in settings.model_fields_set or len(key) < 32 or hashlib.sha256(key).hexdigest() == retired_key:
+        raise RuntimeError("Configure a new, strong FLOCKI_SECRET_KEY in Render before deploying access management.")
 
 
-def seed_admin_user() -> None:
-    # Early-dev convenience seed; replace with migrations when ready.
-    user_DAO = UserDAO(db=next(get_db()))
-    password_utils = PasswordUtil()
-    user_factory = UserFactory(password_utils=password_utils)
-    user_service = UserService(
-        user_factory=user_factory,
-        user_DAO=user_DAO,
-        password_utils=password_utils,
-    )
-    if not user_service.get_user_by_name("admin@flocki.org"):
-        user_service.create_user(
-            User(
-                first_name="admin",
-                last_name="admin",
-                email="admin@flocki.org",
-                mobile_number="+27000000000",
-                password=("f10ck1.0rg"),
-            )
-        )
+def seed_dev_admin(db) -> None:
+    password = settings.flocki_dev_admin_password
+    if running_on_render() or not password:
+        return
+    dao = UserDAO(db=db)
+    password_util = PasswordUtil()
+    if not dao.get_user_by_name("admin@flocki.org"):
+        service = UserService(user_factory=UserFactory(password_utils=password_util), user_DAO=dao,
+                              password_utils=password_util)
+        service.create_user(User(first_name="Flocki", last_name="Administrator", email="admin@flocki.org", mobile_number="", password=password))
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    verify_signing_configuration()
     init_db()
-    seed_admin_user()
+    with SessionLocal() as db:
+        seed_dev_admin(db)
+        bootstrap_superadmin(db)
+        db.commit()
     logger.info("Startup complete")
     stop_lyrics, lyric_task = lyric_index.start()
     try:
@@ -102,10 +102,14 @@ app = FastAPI(
         "POST /imports/elvanto loads an Elvanto-shaped export idempotently."
     ),
     lifespan=lifespan,
+    dependencies=[Depends(enforce_access)],
 )
 app.include_router(catalogue.router)
 app.include_router(person.router)
 app.include_router(user.router)
+app.include_router(account.router)
+app.include_router(access_router.router)
+app.include_router(access_directory.router)
 app.include_router(login.router)
 app.include_router(household.router)
 app.include_router(media.router)
@@ -114,6 +118,8 @@ app.include_router(address.router)
 app.include_router(church.router)
 app.include_router(event.router)
 app.include_router(named_template.router)
+app.include_router(planning_reference.router)
+app.include_router(planning_songs.router)
 app.include_router(handover.router)
 app.include_router(sermons.router)
 app.include_router(song.router)

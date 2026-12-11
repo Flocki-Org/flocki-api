@@ -1,36 +1,42 @@
-from fastapi import APIRouter, Depends, status, HTTPException, Response
-from google.oauth2 import id_token
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from google.auth.transport import requests
-from src.app.config import settings
+from google.oauth2 import id_token
+from pydantic import BaseModel, SecretStr
 
-from src.app.users.models.login import (
-    AuthResponse, BrowserAuthResponse, BrowserRefreshRequest, BrowserRefreshResponse,
-)
+from src.app.config import settings
+from src.app.people.models.people import BasicViewPerson
+from src.app.users.models.login import AuthResponse, BrowserAuthResponse, BrowserRefreshRequest, BrowserRefreshResponse, TokenData
+from src.app.users.models.user import DisplayUser
 from src.app.users.services.browserSessionService import BrowserSessionService
 from ..services.authService import AuthService, InvalidAuthCredentials, InvalidPasswordException, NoUserException
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 
-router = APIRouter(tags=['Login'])
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl ="login")
 
-@router.post('/login', response_model=AuthResponse)
-def login(request: OAuth2PasswordRequestForm = Depends(), auth_service: AuthService = Depends(AuthService)):
+router = APIRouter(tags=["Login"])
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
+
+
+def invalid_credentials() -> HTTPException:
+    return HTTPException(401, "Invalid authentication credentials", headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"})
+
+
+@router.post("/login", response_model=AuthResponse)
+def login(response: Response, request: OAuth2PasswordRequestForm = Depends(), auth_service: AuthService = Depends(AuthService)):
     try:
-        return auth_service.login_basic_auth(request.username, request.password, True)
-    except InvalidPasswordException as e:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid username or password",
-                      headers={'WWW-Authenticate': "Bearer"})
-    except NoUserException as e:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid username or password",
-                            headers={'WWW-Authenticate': "Bearer"})
+        response.headers["Cache-Control"] = "no-store"
+        return auth_service.login_basic_auth(request.username, request.password)
+    except (InvalidPasswordException, NoUserException) as error:
+        raise invalid_credentials() from error
+
 
 @router.post("/auth/web-login", response_model=BrowserAuthResponse)
 def web_login(response: Response, request: OAuth2PasswordRequestForm = Depends(),
-              auth_service: AuthService = Depends(AuthService),
-              sessions: BrowserSessionService = Depends(BrowserSessionService)):
-    authenticated = login(request, auth_service)
-    response.headers["Cache-Control"] = "no-store"
-    return BrowserAuthResponse(**authenticated.model_dump(), refresh_token=sessions.issue(authenticated.user.id))
+              auth_service: AuthService = Depends(AuthService)):
+    try:
+        response.headers["Cache-Control"] = "no-store"
+        return auth_service.login_web(request.username, request.password)
+    except (InvalidPasswordException, NoUserException) as error:
+        raise invalid_credentials() from error
 
 
 @router.post("/auth/refresh", response_model=BrowserRefreshResponse)
@@ -40,51 +46,63 @@ def refresh_browser_session(payload: BrowserRefreshRequest, response: Response,
     return sessions.refresh(payload.refresh_token)
 
 
-@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+@router.post("/auth/logout", status_code=204)
 def revoke_browser_session(payload: BrowserRefreshRequest, sessions: BrowserSessionService = Depends(BrowserSessionService)):
     sessions.revoke(payload.refresh_token)
-    return Response(status_code=status.HTTP_204_NO_CONTENT, headers={"Cache-Control": "no-store"})
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+
+class GoogleCredential(BaseModel):
+    token: SecretStr
 
 
 @router.post("/login_with_google_token", response_model=AuthResponse)
-async def verify_google_token(token: str, auth_service: AuthService = Depends(AuthService)):
+def verify_google_token(payload: GoogleCredential, response: Response, auth_service: AuthService = Depends(AuthService)):
+    client_id = settings.flocki_google_client_id
+    if not client_id:
+        raise invalid_credentials()
     try:
-        print("Attempting to verify Google token: ${token}")
-        # get client id from config client_id
-        client_id = settings.flocki_google_client_id
-        token_uri = "https://oauth2.googleapis.com/token"
-        request = requests.Request()
-
-        access_token_info = id_token.verify_oauth2_token(
-            token, request)
-
-        print(access_token_info['aud'])
-        # Check if the token is valid for your app and was issued to the correct client ID
-        if access_token_info['aud'] != client_id:
-            raise ValueError('Token was not issued for this client ID')
-
-        if access_token_info['iss'] not in ['accounts.google.com', 'https://accounts.google.com']:
-            raise HTTPException(status_code=401, detail='Invalid issuer')
-
-        print("Verified Google token: ${token}")
-        # If the token is valid, return the user's email address
-        return auth_service.login(access_token_info['email'])
-    except ValueError as e:
-        # If the token is invalid, return a 401 Unauthorized error
-        print(e)
-        raise HTTPException(status_code=401, detail=str(e))
-    except Exception as e:
-        print(e)
-        raise HTTPException(status_code=500, detail=str(e))
+        info = id_token.verify_oauth2_token(payload.token.get_secret_value(), requests.Request(), client_id)
+        if info.get("email_verified") is not True or not isinstance(info.get("email"), str):
+            raise invalid_credentials()
+        response.headers["Cache-Control"] = "no-store"
+        return auth_service.login(info["email"])
+    except (ValueError, NoUserException, InvalidPasswordException) as error:
+        raise invalid_credentials() from error
 
 
-def get_current_user(token: AuthResponse = Depends(oauth2_scheme), auth_service: AuthService = Depends(AuthService)):
+def get_current_user(token: str = Depends(oauth2_scheme), auth_service: AuthService = Depends(AuthService),
+                     request: Request = None) -> TokenData:
+    verified = getattr(request.state, "access_actor", None) if request is not None else None
+    if isinstance(verified, TokenData):
+        return verified
     try:
-        if isinstance(token, str):
-            return auth_service.get_current_user(token)
+        return auth_service.get_current_user(token)
+    except InvalidAuthCredentials as error:
+        raise invalid_credentials() from error
 
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid auth credentials",
-                      headers={'WWW-Authenticate': "Bearer"})
-    except InvalidAuthCredentials as e:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid auth credentials",
-                      headers={'WWW-Authenticate': "Bearer"})
+
+class CurrentAccount(BaseModel):
+    user: DisplayUser
+    person: BasicViewPerson | None
+    grants: list[dict]
+    roles: list[dict]
+    superadmin: bool
+
+
+@router.get("/auth/me", response_model=CurrentAccount)
+def auth_me(response: Response, actor: TokenData = Depends(get_current_user), auth_service: AuthService = Depends(AuthService)):
+    from src.app.access.service import is_superadmin, load_grants, load_roles
+
+    response.headers["Cache-Control"] = "no-store"
+    user = auth_service.user_DAO.get_user_by_id(actor.user_id)
+    if not user or not user.enabled:
+        raise invalid_credentials()
+    db = auth_service.user_DAO.db
+    return CurrentAccount(
+        user=auth_service.user_factory.create_display_user_from_user_entity(user),
+        person=auth_service.linked_person(user),
+        grants=[grant.model_dump() for grant in load_grants(db, user.person_id)],
+        roles=[role.model_dump() for role in load_roles(db, user.person_id)],
+        superadmin=is_superadmin(db, user.person_id),
+    )

@@ -636,11 +636,16 @@ def test_group_assignments_survive_saving_and_copying_service_items(db, events):
     assert saved.items[0].assigned_group_id == second.id
     assert saved.items[0].person_display_name == "Guest musician"
 
-    row = create_template(NamedTemplateInput(name="Communion", items=[item]), db)
+    from src.app.access.service import bootstrap_superadmin
+    admin = User(email="template-admin@example.test", password="not-used", enabled=True)
+    db.add(admin)
+    db.flush()
+    bootstrap_superadmin(db, admin.id)
+    row = create_template(NamedTemplateInput(name="Communion", items=[item]), db, admin)
     assert row.items[0].assigned_group_id == second.id
     second.name = "Evening worship team"
     db.commit()
-    assert read_template(row.id, db).items[0].assigned_group_name == "Evening worship team"
+    assert read_template(row.id, db, admin).items[0].assigned_group_name == "Evening worship team"
     assert events.get_plan(series.id, date).items[0].assigned_group_name == "Evening worship team"
     with pytest.raises(InvalidEventException, match="No group"):
         events.save_plan(series.id, date, PlanInput(items=[item.model_copy(update={"assigned_group_id": 9999})]))

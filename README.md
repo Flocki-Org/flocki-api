@@ -138,3 +138,43 @@ of type LYRICS and have a text layer. Each extraction is bounded to 2 MiB,
 Unparseable or scanned files remain searchable by song details only. Storage
 read failures are retried after an hour without blocking other songs. Local
 non-Docker developers need `pdftotext` and `prlimit` to run the indexer.
+
+## Access-management release
+
+Flocki grants permissions to roles and roles to the existing Person linked to
+each account. Roster groups are not roles. The API resolves current grants from
+PostgreSQL for each request and validates the signed session-backed access token.
+No access list or personal profile fields are embedded in the JWT.
+
+Before production merge, verify that the active legacy admin account is the
+intended owner, that its password is unique and no longer the legacy demo
+password, and that Render has a privately generated `FLOCKI_SECRET_KEY` of at
+least 32 bytes. Do not copy secrets into PRs or chat. Startup refuses the retired
+checked-in signing fallback and never creates a demo admin on Render.
+The first startup links the verified existing admin if needed, then grants its
+Person Superadmin. It never reassigns roles by email on future startups.
+
+Roll out API first and verify the migration and an admin sign-in, then the Web
+change. Existing browser sessions require signing in again. Verify custom/ordinary
+accounts cannot access the role editor, personal directory, unrelated services,
+private sermon notes or unauthorized downloads. Keep the auth cutover coordinated;
+rolling back to a build without permission enforcement would remove these protections.
+No invitation is emailed automatically.
+
+For an isolated local database only, set `FLOCKI_DEV_ADMIN_PASSWORD` to a new
+demo password to create the local fixture. Existing admin credentials are never
+overwritten by startup.
+
+### Cross-module lookups in the service planner
+
+Permission to edit a service does not grant permission to browse another
+module. The occurrence-scoped planning routes expose only the people and group
+picker fields, song candidates and planning indicators. Template use is a
+separate permission from template-library access. Chart readiness returns types
+and keys, never the file record; actual booklet downloads check the service and
+the separate booklet permission. The People, Groups, Worship and Template
+libraries retain their own authorization.
+
+The Service Leader starter role explicitly grants read-only Song Library access.
+This is independent of the planner pickers and does not grant sheet files,
+library editing, usage reporting or directory access.

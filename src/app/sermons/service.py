@@ -19,7 +19,7 @@ def display_name(preacher, fallback=None):
 
 
 def sermon_for_update(db, sermon_id):
-    sermon = db.scalar(select(Sermon).where(Sermon.id == sermon_id).with_for_update())
+    sermon = db.scalar(select(Sermon).where(Sermon.id == sermon_id).execution_options(populate_existing=True).with_for_update())
     if sermon is None:
         raise HTTPException(status_code=404, detail="Sermon not found")
     return sermon
@@ -54,7 +54,7 @@ def can_link(actor, sermon):
             or is_unassigned_author(actor, sermon))
 
 
-def sync_plan_sermons(db, occurrence, inputs, rows, actor):
+def sync_plan_sermons(db, occurrence, inputs, rows, actor, *, full_editor=False):
     existing_rows = list(db.scalars(select(ServicePlanItem).where(
         ServicePlanItem.occurrence_id == occurrence.id, ServicePlanItem.item_type == "sermon",
         ServicePlanItem.sermon_id.is_not(None)).order_by(ServicePlanItem.position)))
@@ -80,7 +80,7 @@ def sync_plan_sermons(db, occurrence, inputs, rows, actor):
             if changed:
                 if item.sermon_revision is not None and item.sermon_revision != sermon.revision:
                     raise HTTPException(status_code=409, detail="This sermon was edited elsewhere. Reload before changing its details.")
-                if "preacher_id" in changed and not can_move_preacher(actor, sermon):
+                if "preacher_id" in changed and not full_editor and not can_move_preacher(actor, sermon):
                     raise HTTPException(status_code=403, detail="Only an administrator or the current preacher can change the linked preacher")
                 for key, value in changed.items():
                     setattr(sermon, key, value)
@@ -95,4 +95,4 @@ def sync_plan_sermons(db, occurrence, inputs, rows, actor):
 
 
 def lock_occurrence(db, occurrence):
-    return db.scalar(select(EventOccurrence).where(EventOccurrence.id == occurrence.id).with_for_update())
+    return db.scalar(select(EventOccurrence).where(EventOccurrence.id == occurrence.id).execution_options(populate_existing=True).with_for_update())

@@ -15,13 +15,13 @@ from src.app.events.models.events import (
 )
 from src.app.groups.models.database.models import Group
 from src.app.people.models.database.models import Person
-from src.app.users.routers.login import get_current_user
+from src.app.sermons.access import get_sermon_actor
+from src.app.events.permissions import require_permission
 from src.app.worship.models.database.models import Song
 
 router = APIRouter(
     prefix="/service-plan-templates",
     tags=["Service plan templates"],
-    dependencies=[Depends(get_current_user)],
 )
 
 
@@ -93,28 +93,33 @@ def _save(db: Session, row, payload: NamedTemplateInput):
 
 
 @router.get("", response_model=list[NamedTemplateSummary])
-def list_templates(db: Session = Depends(get_db)):
+def list_templates(db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
+    require_permission(db, actor, "service_templates.view")
     rows = db.scalars(select(NamedServiceTemplate).order_by(NamedServiceTemplate.name_key))
     return [_summary(row) for row in rows]
 
 
 @router.post("", response_model=NamedTemplateView, status_code=status.HTTP_201_CREATED)
-def create_template(payload: NamedTemplateInput, db: Session = Depends(get_db)):
+def create_template(payload: NamedTemplateInput, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
+    require_permission(db, actor, "service_templates.create")
     return _save(db, NamedServiceTemplate(), payload)
 
 
 @router.get("/{template_id}", response_model=NamedTemplateView)
-def read_template(template_id: int, db: Session = Depends(get_db)):
+def read_template(template_id: int, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
+    require_permission(db, actor, "service_templates.view")
     return _view(db, _require(db, template_id))
 
 
 @router.put("/{template_id}", response_model=NamedTemplateView)
-def update_template(template_id: int, payload: NamedTemplateInput, db: Session = Depends(get_db)):
+def update_template(template_id: int, payload: NamedTemplateInput, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
+    require_permission(db, actor, "service_templates.edit")
     return _save(db, _require(db, template_id), payload)
 
 
 @router.delete("/{template_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_template(template_id: int, db: Session = Depends(get_db)):
+def delete_template(template_id: int, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
+    require_permission(db, actor, "service_templates.delete")
     db.delete(_require(db, template_id))
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

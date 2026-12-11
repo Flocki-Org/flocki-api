@@ -33,6 +33,9 @@ class Token(BaseModel):
 
 class TokenData(BaseModel):
     username: Optional[str] = None
+    user_id: Optional[int] = None
+    person_id: Optional[int] = None
+    session_id: Optional[str] = None
 
 
 class AuthResponse(BaseModel):
