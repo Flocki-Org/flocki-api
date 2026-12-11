@@ -680,3 +680,76 @@ def test_worship_team_is_a_per_service_song_default_not_an_override(db, events):
     assert [i.effective_group_id for i in api(rows, worship_team_group_id=None).items] == [None, other.id, None, None]
     with pytest.raises(InvalidEventException, match="active group"):
         api(rows, worship_team_group_id=9999)
+
+
+def test_assignment_response_and_leader_cue_survive_reorder_and_save(db, events):
+    series = _sunday_service(events, db)
+    day = D(2026, 11, 1)
+    reading = {
+        "item_type": "reading", "person_name": "Guest reader", "scripture_reference": "Psalm 23",
+        "leader_cue": "Pause after the reading.",
+        "assignment_response": {
+            "status": "confirmed", "note": "  I'll read from the lectern.  ",
+            "assignee": {"person_name": "Guest reader"},
+        },
+    }
+    prayer = {"item_type": "prayer", "title": "Pastoral prayer"}
+    saved = events.save_plan(series.id, day, PlanInput(items=[reading, prayer]))
+    assert saved.items[0].assignment_response.note == "I'll read from the lectern."
+    assert saved.items[0].leader_cue == "Pause after the reading."
+    events.save_plan(series.id, day, PlanInput(items=[prayer, reading]))
+    reloaded = events.get_plan(series.id, day)
+    assert reloaded.items[0].assignment_response is None
+    assert reloaded.items[1].assignment_response.status == "confirmed"
+    assert reloaded.items[1].leader_cue == "Pause after the reading."
+
+    replacement = {**reading, "person_name": "New reader"}
+    assert events.save_plan(series.id, day, PlanInput(items=[replacement])).items[0].assignment_response is None
+
+
+def test_song_response_follows_effective_worship_team_and_drops_on_override(db, events):
+    series = _sunday_service(events, db)
+    day = D(2026, 11, 1)
+    first = Group(name="Worship team A", status="active")
+    second = Group(name="Worship team B", status="active")
+    db.add_all([first, second])
+    db.commit()
+    song = {
+        "item_type": "song", "title": "Doxology",
+        "assignment_response": {"status": "question", "note": "Which key?", "assignee": {"group_id": first.id}},
+    }
+    team_key = "worship_team_group_id"
+    saved = events.save_plan(series.id, day, PlanInput(**{team_key: first.id}, items=[song]))
+    assert saved.items[0].assignment_response.status == "question"
+    changed = events.save_plan(series.id, day, PlanInput(**{team_key: second.id}, items=[song]))
+    assert changed.items[0].assignment_response is None
+    restored = events.save_plan(series.id, day, PlanInput(**{team_key: first.id}, items=[song]))
+    assert restored.items[0].assignment_response.status == "question"
+    skipped = events.save_plan(series.id, day, PlanInput(
+        **{team_key: first.id}, items=[{**song, "skip_worship_team_default": True}],
+    ))
+    assert skipped.items[0].assignment_response is None
+
+
+def test_assignment_response_never_copies_to_templates_or_duplicated_plan(db, events):
+    series = _sunday_service(events, db)
+    day = D(2026, 11, 1)
+    item = {
+        "item_type": "reading", "person_name": "Guest reader", "leader_cue": "Pause.",
+        "assignment_response": {
+            "status": "issue", "note": "Can't read this Sunday.",
+            "assignee": {"person_name": "Guest reader"},
+        },
+    }
+    template_rows = events.replace_template(series.id, TemplateInput(items=[item]))
+    assert template_rows[0].assignment_response is None
+    assert template_rows[0].leader_cue == "Pause."
+    saved = events.save_plan(series.id, day, PlanInput(items=[item]))
+    assert saved.items[0].assignment_response.status == "issue"
+    duplicated = events.duplicate_occurrence(series.id, day, DuplicateEvent(date=D(2026, 11, 2)))
+    duplicate_plan = events.get_plan(duplicated.series_id, duplicated.original_date)
+    assert duplicate_plan.items[0].assignment_response is None
+    assert duplicate_plan.items[0].leader_cue == "Pause."
+    later = events.get_plan(series.id, D(2026, 11, 8))
+    assert later.items[0].assignment_response is None
+    assert later.items[0].leader_cue == "Pause."

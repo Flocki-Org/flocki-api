@@ -2,7 +2,7 @@ from calendar import monthrange
 from datetime import date, datetime
 
 from fastapi import Depends
-from sqlalchemy import and_, case, distinct, func, or_
+from sqlalchemy import and_, case, distinct, func, or_, select
 from sqlalchemy.orm import joinedload
 
 from src.app.church.models.database.models import Church
@@ -213,7 +213,8 @@ class EventDAO:
         return (
             self.db.query(models.ServicePlanItem)
             .options(joinedload(models.ServicePlanItem.song), joinedload(models.ServicePlanItem.person),
-                     joinedload(models.ServicePlanItem.assigned_group))
+                     joinedload(models.ServicePlanItem.assigned_group),
+                     joinedload(models.ServicePlanItem.assignment_response))
             .filter(models.ServicePlanItem.occurrence_id == occurrence_id)
             .order_by(models.ServicePlanItem.position.asc(), models.ServicePlanItem.id.asc())
             .all()
@@ -230,6 +231,13 @@ class EventDAO:
             self.db.add(item)
 
     def replace_occurrence_items(self, occurrence_id, items):
+        # PostgreSQL does this through ON DELETE CASCADE. SQLite enables FK
+        # enforcement per connection, so also clean up rows in local databases.
+        if self.db.get_bind().dialect.name == "sqlite":
+            previous_ids = select(models.ServicePlanItem.id).where(models.ServicePlanItem.occurrence_id == occurrence_id)
+            self.db.query(models.ServiceItemAssignmentResponse).filter(
+                models.ServiceItemAssignmentResponse.item_id.in_(previous_ids)
+            ).delete(synchronize_session=False)
         self.db.query(models.ServicePlanItem).filter(
             models.ServicePlanItem.occurrence_id == occurrence_id
         ).delete(synchronize_session=False)

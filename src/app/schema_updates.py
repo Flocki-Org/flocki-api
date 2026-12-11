@@ -34,6 +34,7 @@ REVISIONS = (
     "009_service_plan_item_groups",
     "010_service_worship_team_default",
     "011_song_lyric_index",
+    "012_service_item_preparation",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
