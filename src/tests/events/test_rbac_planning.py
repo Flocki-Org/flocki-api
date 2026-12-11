@@ -178,7 +178,8 @@ def test_planner_reference_is_limited_to_editors_and_does_not_grant_directory(db
     assert all(set(option) == {"id", "name"} for option in items)
     assert planning_templates(series.id, day, Response(), leader, events)[0].id == template.id
     assert planning_template(series.id, day, template.id, Response(), leader, events).items[0].title == "Scripture reading"
-    for permission in ("people.view", "people.lookup", "groups.view", "groups.lookup", "songs.view",
+    assert "global" in scopes_for(db, leader.person_id, "songs.view")
+    for permission in ("people.view", "people.lookup", "groups.view", "groups.lookup", "songs.create", "songs.edit", "songs.delete",
                        "song_sheets.view", "song_usage.view", "events.view", "service_templates.view"):
         assert not scopes_for(db, leader.person_id, permission)
     events.save_plan(series.id, day, PlanInput(items=[{"item_type": "reading", "person_id": reader.person_id}]))

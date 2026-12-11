@@ -77,8 +77,8 @@ STARTER_ROLES = {
         "departments.view", "departments.create", "departments.edit", "events.view", "events.create", "events.edit",
         "custom_fields.view", "church.view", "dashboard.view",
     )),
-    "service-leader": ("Service Leader", "View, edit and finalise any service plan. Use limited search inside the planner.", grant(
-        "services.view", "services.edit", "services.finalise", "service_templates.use", "service_booklets.view",
+    "service-leader": ("Service Leader", "View, edit and finalise any service plan. Browse the Song Library without editing it.", grant(
+        "services.view", "services.edit", "services.finalise", "service_templates.use", "service_booklets.view", "songs.view",
     )),
     "worship-coordinator": ("Worship Coordinator", "Manage songs and charts and plan music for assigned teams.", grant(
         "songs.view", "songs.create", "songs.edit", "songs.delete",

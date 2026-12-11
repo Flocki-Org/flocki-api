@@ -174,3 +174,7 @@ separate permission from template-library access. Chart readiness returns types
 and keys, never the file record; actual booklet downloads check the service and
 the separate booklet permission. The People, Groups, Worship and Template
 libraries retain their own authorization.
+
+The Service Leader starter role explicitly grants read-only Song Library access.
+This is independent of the planner pickers and does not grant sheet files,
+library editing, usage reporting or directory access.

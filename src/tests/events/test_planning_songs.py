@@ -89,10 +89,21 @@ def path(series, day):
     return f"/events/occurrences/{series.id}/{day.isoformat()}/planning"
 
 
-def test_service_leader_can_search_and_suggest_without_song_library_permission(db, events, actor_factory, library):
+def test_planner_can_search_and_suggest_without_song_library_permission(db, events, actor_factory, library):
     series = _sunday_service(events, db)
     day = date(2026, 11, 1)
-    leader = actor_factory("service-leader")
+    # A custom planner role still gets the planning picker with no library grant.
+    from src.app.access.models import PersonRole, Role, RoleGrant
+
+    leader = actor_factory("no-role")
+    role = Role(key="planner-only", name="Planner only", name_key="planner only", grants=[
+        RoleGrant(permission="services.view", scope="global"),
+        RoleGrant(permission="services.edit", scope="global"),
+    ])
+    db.add(role)
+    db.flush()
+    db.add(PersonRole(person_id=leader.person_id, role_id=role.id))
+    db.commit()
     client = app_for(db, events, leader)
     endpoint = path(series, day)
 
