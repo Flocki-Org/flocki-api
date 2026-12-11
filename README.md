@@ -124,7 +124,9 @@ quoted queries match a literal sequence of normalized words. Only song metadata
 is returned, never lyric text. The existing song-details search is unchanged.
 
 Migration 011 enables PostgreSQL's `pg_trgm` extension (the deploy role must be
-allowed to install it) and creates GIN full-text/trigram indexes. The application
+allowed to install it) and creates GIN full-text/trigram indexes. The raw
+lyric index lives in the private `flocki_lyrics` schema with row-level security
+and no Data API policies. Do not add this schema to Supabase’s exposed schemas. The application
 backfills and reindexes from its existing storage in batches of at most eight
 sheets, one parser at a time and a 30-second pause between batches. There is no
 additional service or OCR. New/replaced sheets become searchable after indexing;

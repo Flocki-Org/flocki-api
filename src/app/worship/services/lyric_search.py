@@ -5,7 +5,7 @@ from src.app.worship.models.database.models import Sheet
 from src.app.worship.services.lyric_index import normalize
 
 INDEX = table("song_lyric_index", column("sheet_id"), column("media_item_id"),
-              column("indexed_text", String), column("document"), column("outcome"))
+              column("indexed_text", String), column("document"), column("outcome"), schema="flocki_lyrics")
 ENGLISH = literal_column("'english'::regconfig")
 # Deliberately narrow: don't equate broad theological concepts such as grace and mercy.
 FAMILIES = (

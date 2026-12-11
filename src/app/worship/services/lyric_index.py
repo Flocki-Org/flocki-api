@@ -28,12 +28,12 @@ S3_SETTINGS = Config(connect_timeout=3, read_timeout=5, retries={"total_max_atte
 PENDING = text("""
     SELECT s.id, s.media_item_id, m.store, m.address, m.filename
     FROM sheets s JOIN media_items m ON m.id = s.media_item_id
-    LEFT JOIN song_lyric_index i ON i.sheet_id = s.id AND i.media_item_id = s.media_item_id
+    LEFT JOIN flocki_lyrics.song_lyric_index i ON i.sheet_id = s.id AND i.media_item_id = s.media_item_id
     WHERE s.type = 'LYRICS' AND (i.sheet_id IS NULL OR i.retry_after <= now())
     ORDER BY s.id LIMIT :batch
 """)
 SAVE = text("""
-    INSERT INTO song_lyric_index (sheet_id, media_item_id, indexed_text, outcome, retry_after)
+    INSERT INTO flocki_lyrics.song_lyric_index (sheet_id, media_item_id, indexed_text, outcome, retry_after)
     SELECT id, media_item_id, :lyrics, :outcome,
            CASE WHEN :outcome = 'retry' THEN now() + interval '1 hour' END
     FROM sheets WHERE id = :sheet_id AND media_item_id = :media_id AND type = 'LYRICS'
