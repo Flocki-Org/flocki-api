@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from src.app.access.service import load_grants
 from src.app.database import get_db
 from src.app.departments.models.database.models import Department
-from src.app.events.models.database.models import NamedServiceTemplate
+from src.app.events.models.database.models import EventOccurrence, NamedServiceTemplate
 from src.app.events.permissions import visible_occurrences
 from src.app.events.services.eventService import EventService
 from src.app.groups.models.database.models import Group, GroupCategory
@@ -131,23 +131,49 @@ def global_search(response: Response, q: str = Query(min_length=2, max_length=10
         rows = events.list_occurrences(today - dt.timedelta(days=90), today + dt.timedelta(days=180),
                                        include_cancelled=False, order_of_service_only=not allowed("events"))
         needle = term.casefold()
-        matches = [row for row in rows if any(needle in (value or "").casefold() for value in
-                   (row.title, row.event_type.name, row.date.isoformat()))]
-        # The same visibility check used by the calendar preserves assigned/team scopes.
-        visible = visible_occurrences(db, actor, matches)
+        occurrence_ids = {row.id for row in rows
+                          if row.id is not None and row.event_type.has_order_of_service}
+        theme_matches = {}
+        if scopes["services.view"] and occurrence_ids:
+            theme_matches = {row_id: theme for row_id, theme in db.execute(
+                select(EventOccurrence.id, EventOccurrence.service_theme).where(
+                    EventOccurrence.id.in_(occurrence_ids),
+                    EventOccurrence.service_theme.ilike(like, escape="\\"),
+                )
+            )}
+
+        def matches_event_details(row):
+            return any(needle in (value or "").casefold()
+                       for value in (row.title, row.event_type.name, row.date.isoformat()))
+
+        matches = [row for row in rows if row.id in theme_matches or matches_event_details(row)]
+        # A calendar-only reader may match public event fields but not service-plan themes.
         services = {row.key for row in visible_occurrences(db, actor, matches, services_only=True)} if scopes["services.view"] else set()
-        visible.sort(key=lambda row: (row.title.casefold() != needle, row.date < today, abs((row.date - today).days)))
+        visible = [row for row in visible_occurrences(db, actor, matches)
+                   if row.key in services or matches_event_details(row)]
+
+        def match_rank(row):
+            theme = theme_matches.get(row.id) if row.key in services else None
+            return (row.title.casefold() != needle and (theme or "").casefold() != needle,
+                    theme is None, row.date < today, abs((row.date - today).days))
+
+        visible.sort(key=match_rank)
         seen: dict[str, set[int]] = {"event": set(), "service": set()}
+        counts = defaultdict(int)
         for row in visible:
             kind = "service" if row.key in services else "event"
-            if len(seen[kind]) >= MAX_PER_KIND or row.series_id in seen[kind]:
+            theme = theme_matches.get(row.id) if kind == "service" else None
+            # Theme matches identify a specific dated plan, not just a recurring series.
+            if counts[kind] >= MAX_PER_KIND or (not theme and row.series_id in seen[kind]):
                 continue
             seen[kind].add(row.series_id)
+            counts[kind] += 1
             time = "All day" if row.all_day else row.start_time.strftime("%H:%M") if row.start_time else None
             badge = ({"draft": "Draft", "final": "Final", "not_started": "Not started"}.get(row.plan_state)
                      if kind == "service" else None)
             results.append(SearchHit(kind=kind, id=row.series_id, original_date=row.original_date,
                                      title=row.title, badge=badge,
-                                     subtitle=context_line(row.date.strftime("%a, %d %b %Y"), time,
+                                     subtitle=context_line(f"Theme: {theme}" if theme else None,
+                                                           row.date.strftime("%a, %d %b %Y"), time,
                                                            row.location.venue, row.event_type.name if kind == "event" else None)))
     return results
