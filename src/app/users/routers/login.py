@@ -106,8 +106,8 @@ def auth_me(response: Response, actor: TokenData = Depends(get_current_user), au
     return CurrentAccount(
         user=auth_service.user_factory.create_display_user_from_user_entity(user),
         person=auth_service.linked_person(user),
-        grants=[grant.model_dump() for grant in load_grants(db, user.person_id)],
-        roles=[role.model_dump() for role in load_roles(db, user.person_id)],
+        grants=[grant.model_dump() for grant in load_grants(db, user.person_id, user_id=user.id)],
+        roles=[role.model_dump() for role in load_roles(db, user.person_id, user_id=user.id)],
         superadmin=is_superadmin(db, user.person_id),
         avatar_version=db.scalar(select(ProfileAvatar.version).where(ProfileAvatar.user_id == user.id)),
     )

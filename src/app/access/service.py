@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.app.access.catalog import CATALOGUE, STARTER_ROLES
-from src.app.access.models import PersonRole, Role, RoleGrant
+from src.app.access.models import AccountRole, PersonRole, Role, RoleGrant
 from src.app.audit.daos.auditDAO import AuditDAO
 from src.app.people.models.database.models import Person
 from src.app.users.models.database.models import User
@@ -85,8 +85,18 @@ def _person_roles(db, person_id):
                            .where(PersonRole.person_id == person_id).order_by(Role.name_key)))
 
 
-def load_roles(db: Session, person_id: int | None) -> list[RoleView]:
-    return [get_role_view(role) for role in _person_roles(db, person_id)]
+def _account_roles(db, user_id):
+    if user_id is None:
+        return []
+    return list(db.scalars(select(Role).join(AccountRole, AccountRole.role_id == Role.id)
+                           .join(User, User.id == AccountRole.user_id)
+                           .where(User.id == user_id, User.person_id.is_(None), Role.key != SUPERADMIN)
+                           .order_by(Role.name_key)))
+
+
+def load_roles(db: Session, person_id: int | None, *, user_id: int | None = None) -> list[RoleView]:
+    roles = _person_roles(db, person_id) if person_id is not None else _account_roles(db, user_id)
+    return [get_role_view(role) for role in roles]
 
 
 def _aggregate(roles):
@@ -98,18 +108,30 @@ def _aggregate(roles):
             if scope in CATALOGUE.get(key, {}).get("scopes", ())]
 
 
-def load_grants(db: Session, person_id: int | None) -> list[Grant]:
-    return _aggregate(_person_roles(db, person_id))
+def load_grants(db: Session, person_id: int | None, *, user_id: int | None = None) -> list[Grant]:
+    if person_id is not None:
+        return _aggregate(_person_roles(db, person_id))
+    return [grant for grant in _aggregate(_account_roles(db, user_id)) if grant.scope == "global"]
 
 
 def is_superadmin(db: Session, person_id: int | None) -> bool:
     return any(role.key == SUPERADMIN for role in _person_roles(db, person_id))
 
 
-def scopes_for(db: Session, person_id: int | None, permission: str) -> set[str]:
+def scopes_for(db: Session, person_id: int | None, permission: str, *, user_id: int | None = None) -> set[str]:
     allowed = CATALOGUE.get(permission, {}).get("scopes", ())
-    if person_id is None or not allowed:
+    if not allowed:
         return set()
+    if person_id is None:
+        if user_id is None or "global" not in allowed:
+            return set()
+        entry = db.scalar(select(AccountRole.role_id)
+            .join(User, User.id == AccountRole.user_id)
+            .join(Role, Role.id == AccountRole.role_id)
+            .join(RoleGrant, RoleGrant.role_id == Role.id)
+            .where(User.id == user_id, User.person_id.is_(None), Role.key != SUPERADMIN,
+                   RoleGrant.permission == permission, RoleGrant.scope == "global").limit(1))
+        return {"global"} if entry is not None else set()
     rows = db.execute(select(Role.key, RoleGrant.scope).join(PersonRole, PersonRole.role_id == Role.id)
                       .outerjoin(RoleGrant, and_(RoleGrant.role_id == Role.id, RoleGrant.permission == permission))
                       .where(PersonRole.person_id == person_id,
@@ -119,8 +141,8 @@ def scopes_for(db: Session, person_id: int | None, permission: str) -> set[str]:
     return {scope for _, scope in rows}
 
 
-def require_global(db: Session, person_id: int | None, permission: str):
-    if "global" not in scopes_for(db, person_id, permission):
+def require_global(db: Session, person_id: int | None, permission: str, *, user_id: int | None = None):
+    if "global" not in scopes_for(db, person_id, permission, user_id=user_id):
         raise HTTPException(403, "You do not have permission to do this")
 
 
@@ -195,9 +217,9 @@ def bootstrap_superadmin(db: Session, user_id: int | None = None):
     db.commit()
 
 
-def _has_ceiling(db, actor_person_id, grants):
+def _has_ceiling(db, actor_person_id, grants, *, actor_user_id=None):
     owned = {}
-    for g in load_grants(db, actor_person_id):
+    for g in load_grants(db, actor_person_id, user_id=actor_user_id):
         owned.setdefault(g.permission, set()).add(g.scope)
     for g in grants:
         have = owned.get(g.permission, set())
@@ -205,13 +227,13 @@ def _has_ceiling(db, actor_person_id, grants):
             raise HTTPException(403, "You may only manage grants already in your own access")
 
 
-def require_can_manage_person(db, actor_person_id: int | None, target_person_id: int | None):
+def require_can_manage_person(db, actor_person_id: int | None, target_person_id: int | None, *, actor_user_id=None):
     """Prevent delegated account administrators taking over a higher-privilege profile."""
     if target_person_id is None:
         return
     if is_superadmin(db, target_person_id) and not is_superadmin(db, actor_person_id):
         raise HTTPException(403, "Only a Superadmin can manage a Superadmin account")
-    _has_ceiling(db, actor_person_id, load_grants(db, target_person_id))
+    _has_ceiling(db, actor_person_id, load_grants(db, target_person_id), actor_user_id=actor_user_id)
 
 
 def get_person_access(db, person_id) -> PersonAccessView:
@@ -241,11 +263,11 @@ def _require_custom_role(db, role_id):
 
 def save_role(db, actor, payload: RoleInput, role_id=None) -> RoleView:
     lock_access_changes(db)
-    require_global(db, actor.person_id, "roles.edit" if role_id else "roles.create")
-    _has_ceiling(db, actor.person_id, payload.grants)
+    require_global(db, actor.person_id, "roles.edit" if role_id else "roles.create", user_id=actor.user_id)
+    _has_ceiling(db, actor.person_id, payload.grants, actor_user_id=actor.user_id)
     if role_id:
         role = _require_custom_role(db, role_id)
-        _has_ceiling(db, actor.person_id, role.grants)
+        _has_ceiling(db, actor.person_id, role.grants, actor_user_id=actor.user_id)
         audit_action = "update"
         previous = {(g.permission, g.scope) for g in role.grants}
     else:
@@ -272,11 +294,12 @@ def save_role(db, actor, payload: RoleInput, role_id=None) -> RoleView:
 
 def delete_role(db, actor, role_id):
     lock_access_changes(db)
-    require_global(db, actor.person_id, "roles.delete")
+    require_global(db, actor.person_id, "roles.delete", user_id=actor.user_id)
     role = _require_custom_role(db, role_id)
-    _has_ceiling(db, actor.person_id, role.grants)
-    if db.scalar(select(PersonRole.person_id).where(PersonRole.role_id == role_id).limit(1)) is not None:
-        raise HTTPException(409, "Remove this role from people before deleting it")
+    _has_ceiling(db, actor.person_id, role.grants, actor_user_id=actor.user_id)
+    if (db.scalar(select(PersonRole.person_id).where(PersonRole.role_id == role_id).limit(1)) is not None
+            or db.scalar(select(AccountRole.user_id).where(AccountRole.role_id == role_id).limit(1)) is not None):
+        raise HTTPException(409, "Remove this role from people and accounts before deleting it")
     AuditDAO(db).record("access_role", role_id, "delete", actor_user_id=actor.user_id)
     db.delete(role)
     _commit(db)
@@ -284,8 +307,8 @@ def delete_role(db, actor, role_id):
 
 def set_person_roles(db, actor, person_id, ids) -> PersonAccessView:
     lock_access_changes(db)
-    require_global(db, actor.person_id, "roles.assign")
-    require_can_manage_person(db, actor.person_id, person_id)
+    require_global(db, actor.person_id, "roles.assign", user_id=actor.user_id)
+    require_can_manage_person(db, actor.person_id, person_id, actor_user_id=actor.user_id)
     person = db.get(Person, person_id)
     if person is None:
         raise HTTPException(404, "Person not found")
@@ -298,7 +321,7 @@ def set_person_roles(db, actor, person_id, ids) -> PersonAccessView:
     for role in [*(before[i] for i in removed), *(after[i] for i in added)]:
         if role.key == SUPERADMIN and not superadmin_actor:
             raise HTTPException(403, "Only a Superadmin may change Superadmin grants")
-        _has_ceiling(db, actor.person_id, role.grants)
+        _has_ceiling(db, actor.person_id, role.grants, actor_user_id=actor.user_id)
     if any(before[i].key == SUPERADMIN for i in removed):
         protect_last_superadmin_person(db, person_id)
     if any(after[i].key == SUPERADMIN for i in added):
@@ -314,3 +337,53 @@ def set_person_roles(db, actor, person_id, ids) -> PersonAccessView:
                             {"role_ids_before": sorted(before), "role_ids_after": sorted(after)}, actor_user_id=actor.user_id)
     _commit(db)
     return get_person_access(db, person_id)
+
+
+class StandaloneAccessView(BaseModel):
+    user_id: int
+    role_ids: list[int]
+    roles: list[RoleView]
+    effective_permissions: list[Grant]
+
+
+def _standalone_user(db, user_id: int) -> User:
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(404, "Account not found")
+    if user.person_id is not None:
+        raise HTTPException(409, "Manage this linked account’s roles under People & access.")
+    return user
+
+
+def get_standalone_access(db, user_id: int) -> StandaloneAccessView:
+    _standalone_user(db, user_id)
+    roles = load_roles(db, None, user_id=user_id)
+    return StandaloneAccessView(user_id=user_id, role_ids=[role.id for role in roles], roles=roles,
+                                effective_permissions=load_grants(db, None, user_id=user_id))
+
+
+def set_standalone_roles(db, actor, user_id: int, ids: list[int]) -> StandaloneAccessView:
+    lock_access_changes(db)
+    require_global(db, actor.person_id, "roles.assign", user_id=actor.user_id)
+    user = _standalone_user(db, user_id)
+    _has_ceiling(db, actor.person_id, load_grants(db, None, user_id=user.id), actor_user_id=actor.user_id)
+    roles = list(db.scalars(select(Role).where(Role.id.in_(ids))))
+    if len(roles) != len(ids):
+        raise HTTPException(422, "Unknown role")
+    if any(role.key == SUPERADMIN for role in roles):
+        raise HTTPException(409, "Superadmin requires a linked People record.")
+    if any(not any(g.scope == "global" for g in role.grants) for role in roles):
+        raise HTTPException(422, "Roles without church-wide permissions require a linked People record.")
+    _has_ceiling(db, actor.person_id, (g for g in _aggregate(roles) if g.scope == "global"),
+                 actor_user_id=actor.user_id)
+    before = {role.id for role in _account_roles(db, user_id)}
+    after = set(ids)
+    for role_id in before - after:
+        db.delete(db.get(AccountRole, (user_id, role_id)))
+    for role_id in after - before:
+        db.add(AccountRole(user_id=user_id, role_id=role_id))
+    if before != after:
+        AuditDAO(db).record("access_account", user_id, "assign_account_roles",
+                            {"role_ids_before": sorted(before), "role_ids_after": sorted(after)}, actor_user_id=actor.user_id)
+    _commit(db)
+    return get_standalone_access(db, user_id)

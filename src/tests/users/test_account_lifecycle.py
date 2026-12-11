@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from src.app.access import router as access
 from src.app.access.models import PersonRole, Role, RoleGrant
 from src.app.access.service import bootstrap_superadmin
 from src.app.database import Base, get_db
@@ -95,7 +96,7 @@ def portal():
         db.commit()
         ids = [person.id for person in people]
     app = FastAPI()
-    for router in (account.router, login.router, user.router):
+    for router in (account.router, login.router, user.router, access.router):
         app.include_router(router)
 
     def db_dependency():
@@ -183,3 +184,73 @@ def test_preexisting_delegated_token_cannot_claim_new_privileges(portal):
         db.commit()
     assert accept(client, invite.json()["token"]).status_code == 400
     assert client.post(f"/access/invites/{invite.json()['invite_id']}/resend", headers=delegated).status_code == 403
+
+
+
+def test_standalone_invite_login_roles_and_no_directory_entry(portal):
+    client, engine, people, aid = portal
+    admin, _ = sign_in(client, "admin@example.com")
+    create = {"email": "STANDALONE@example.com", "first_name": " Standalone ", "last_name": "Example"}
+    assert client.post("/access/standalone-invites", json=create).status_code == 401
+    assert client.post("/access/standalone-invites", headers=admin,
+                       json={**create, "email": "admin@example.com"}).status_code == 409
+    first = client.post("/access/standalone-invites", headers=admin, json=create)
+    assert first.status_code == 201, first.text
+    resent = client.post(f"/access/invites/{first.json()['invite_id']}/resend", headers=admin)
+    assert resent.status_code == 200, resent.text
+    assert accept(client, first.json()["token"]).status_code == 400
+    assert accept(client, resent.json()["token"]).status_code == 204
+    assert accept(client, resent.json()["token"]).status_code == 400
+    auth, _ = sign_in(client, "standalone@example.com")
+    identity = client.get("/auth/me", headers=auth).json()
+    uid = identity["user"]["id"]
+    assert identity["person"] is None
+    assert not identity["roles"] and not identity["grants"]
+    assert client.get("/access/accounts", headers=auth).status_code == 403
+
+    with Session(engine) as db:
+        assert list(db.scalars(select(Person.id).order_by(Person.id))) == people
+        assert db.get(User, uid).person_id is None
+        assert db.get(User, uid).first_name == "Standalone"
+        ids = dict(db.execute(select(Role.key, Role.id)).all())
+        verified = Role(key="limited-login", name="Limited login", name_key="limited login", grants=[
+            RoleGrant(permission="users.view", scope="global"), RoleGrant(permission="services.view", scope="assigned"),
+        ])
+        db.add(verified)
+        db.commit()
+        role_id = verified.id
+    url = f"/access/accounts/{uid}/roles"
+    def assign(ids, headers=admin):
+        return client.request("PUT", url, headers=headers, json={"role_ids": ids})
+    assert assign([ids["superadmin"]]).status_code == 409
+    assert assign([role_id], auth).status_code == 403
+    assert assign([role_id]).status_code == 200
+    identity = client.get("/auth/me", headers=auth).json()
+    assert identity["grants"] == [{"permission": "users.view", "scope": "global"}]
+    assert client.get("/access/accounts", headers=auth).status_code == 200
+    assert client.delete(f"/access/roles/{role_id}", headers=admin).status_code == 409
+    assert assign([]).status_code == 200
+    assert client.get("/access/accounts", headers=auth).status_code == 403
+    assert client.delete(f"/access/accounts/{aid}", headers=admin).status_code == 409
+    assert client.delete(f"/access/accounts/{uid}", headers=admin).status_code == 204
+    assert client.get("/auth/me", headers=auth).status_code == 401
+
+
+def test_standalone_invite_cannot_be_used_after_privilege_granted_by_someone_else(portal):
+    client, _, _, _ = portal
+    admin, _ = sign_in(client, "admin@example.com")
+    delegated, _ = sign_in(client, "maya@example.com")
+    invite = client.post("/access/standalone-invites", headers=delegated,
+                         json={"email":"new-account@example.com", "first_name":"Demo", "last_name":"Account"})
+    assert invite.status_code == 201, invite.text
+    account = next(item for item in client.get("/access/accounts", headers=admin).json()
+                   if item["email"] == "new-account@example.com")
+    roles = client.get("/access/roles", headers=admin).json()
+    rid = next(role["id"] for role in roles if role["key"] == "service-leader")
+    assert client.request("PUT", f"/access/accounts/{account['id']}/roles", headers=admin,
+                          json={"role_ids":[rid]}).status_code == 200
+    assert accept(client, invite.json()["token"]).status_code == 400
+    assert client.post(f"/access/invites/{invite.json()['invite_id']}/resend", headers=delegated).status_code == 403
+    reset = client.post(f"/access/invites/{invite.json()['invite_id']}/resend", headers=admin)
+    assert reset.status_code == 200
+    assert accept(client, reset.json()["token"]).status_code == 204

@@ -55,7 +55,7 @@ def global_search(response: Response, q: str = Query(min_length=2, max_length=10
     escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     prefix, like = escaped + "%", "%" + escaped + "%"
     scopes = defaultdict(set)
-    for grant in load_grants(db, actor.person_id):
+    for grant in load_grants(db, actor.person_id, user_id=actor.user_id):
         scopes[grant.permission].add(grant.scope)
 
     def allowed(module):

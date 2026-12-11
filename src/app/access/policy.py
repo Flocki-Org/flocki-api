@@ -114,22 +114,22 @@ def enforce_access(request: Request, db: Session = Depends(get_db), auth: AuthSe
     actor = get_current_user(token=token, auth_service=auth)
     request.state.access_actor = actor
     if module.startswith("src.app.people.routers."):
-        request.state.directory_private_view = "global" in scopes_for(db, actor.person_id, "people.sensitive_view")
+        request.state.directory_private_view = "global" in scopes_for(db, actor.person_id, "people.sensitive_view", user_id=actor.user_id)
     if permission in {"authenticated", "independent"}:
         return
     if permission is None:
         raise HTTPException(403, "Access is not configured for this action")
     if is_superadmin(db, actor.person_id):
         return
-    if permission == "people.lookup" and any("global" in scopes_for(db, actor.person_id, grant) for grant in
+    if permission == "people.lookup" and any("global" in scopes_for(db, actor.person_id, grant, user_id=actor.user_id) for grant in
         ("people.view", "users.invite", "roles.view", "roles.assign")):
         return
-    if permission == "groups.lookup" and "global" in scopes_for(db, actor.person_id, "groups.view"):
+    if permission == "groups.lookup" and "global" in scopes_for(db, actor.person_id, "groups.view", user_id=actor.user_id):
         return
     if permission == "media_parent":
         try:
             permissions = media_parent_permissions(db, int(request.path_params["id"])) or {"media.view"}
-            authorised = all("global" in scopes_for(db, actor.person_id, key) for key in permissions)
+            authorised = all("global" in scopes_for(db, actor.person_id, key, user_id=actor.user_id) for key in permissions)
         except (ValueError, KeyError):
             authorised = False
         if not authorised:
@@ -137,6 +137,6 @@ def enforce_access(request: Request, db: Session = Depends(get_db), auth: AuthSe
         return
     if permission == "superadmin":
         raise HTTPException(403, "Superadmin access required")
-    require_global(db, actor.person_id, permission)
+    require_global(db, actor.person_id, permission, user_id=actor.user_id)
     if path == "/songs" and request.query_params.get("sort_by") in {"last_used", "next_scheduled", "services_last_3_months"}:
-        require_global(db, actor.person_id, "song_usage.view")
+        require_global(db, actor.person_id, "song_usage.view", user_id=actor.user_id)

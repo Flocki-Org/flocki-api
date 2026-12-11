@@ -13,7 +13,7 @@ router = APIRouter(tags=["Users"])
 def _can_view(user_service: UserService, actor: TokenData):
     from src.app.access.service import require_global
 
-    require_global(user_service.user_DAO.db, actor.person_id, "users.view")
+    require_global(user_service.user_DAO.db, actor.person_id, "users.view", user_id=actor.user_id)
 
 
 @router.get("/users", response_model=Page[DisplayUser])

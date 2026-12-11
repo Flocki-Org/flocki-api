@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_validator
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -29,6 +29,18 @@ class InviteInput(BaseModel):
     person_id: int = Field(gt=0)
     email: EmailStr
     model_config = ConfigDict(extra="forbid")
+
+
+class StandaloneInviteInput(BaseModel):
+    email: EmailStr
+    first_name: str = Field(min_length=1, max_length=80)
+    last_name: str = Field(min_length=1, max_length=80)
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("first_name", "last_name", mode="before")
+    @classmethod
+    def strip_names(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 class AcceptInput(BaseModel):
@@ -88,7 +100,7 @@ def _active_actor(db: Session, actor: TokenData, permission: str, *, lock=False)
     account = BrowserSessionService(db).current_account(actor.user_id, actor.session_id)
     if not account:
         raise HTTPException(401, "Invalid authentication credentials")
-    require_global(db, account.person_id, permission)
+    require_global(db, account.person_id, permission, user_id=account.id)
     return account
 
 
@@ -106,14 +118,17 @@ def _account(db: Session, id: int) -> User:
     return user
 
 
-def _require_target_access(db: Session, actor: User, person_id: int | None, *, credentials=False):
-    from src.app.access.service import is_superadmin, load_roles, require_can_manage_person
+def _require_target_access(db: Session, actor: User, person_id: int | None, *, user_id=None, credentials=False):
+    from src.app.access.service import _has_ceiling, is_superadmin, load_grants, load_roles, require_can_manage_person
 
     if is_superadmin(db, actor.person_id):
         return
-    require_can_manage_person(db, actor.person_id, person_id)
-    if credentials and load_roles(db, person_id):
-        raise HTTPException(403, "Only a Superadmin can manage credentials for a person with roles.")
+    if person_id is None:
+        _has_ceiling(db, actor.person_id, load_grants(db, None, user_id=user_id), actor_user_id=actor.id)
+    else:
+        require_can_manage_person(db, actor.person_id, person_id, actor_user_id=actor.id)
+    if credentials and load_roles(db, person_id, user_id=user_id):
+        raise HTTPException(403, "Only a Superadmin can manage credentials for an account with roles.")
 
 
 def _cancel_links(db: Session, user_id: int, *, kind: str | None = None):
@@ -178,12 +193,37 @@ def invite_person(payload: InviteInput, response: Response, actor: TokenData = D
         raise HTTPException(409, "A sign-in account already exists for this person or email.") from error
 
 
+@router.post("/access/standalone-invites", response_model=LinkResult, status_code=201)
+def invite_standalone(payload: StandaloneInviteInput, response: Response, actor: TokenData = Depends(get_current_user),
+                      db: Session = Depends(get_db)):
+    operator = _active_actor(db, actor, "users.invite", lock=True)
+    email = payload.email.strip().casefold()
+    user = db.scalar(select(User).where(func.lower(User.email) == email).limit(1))
+    conflict = "A sign-in account already exists for this email."
+    if user:
+        if user.person_id is not None or user.enabled or user.password:
+            raise HTTPException(409, conflict)
+        _require_target_access(db, operator, None, user_id=user.id, credentials=True)
+    else:
+        user = User(person_id=None, email=email, enabled=False)
+        db.add(user)
+    user.first_name, user.last_name = payload.first_name, payload.last_name
+    try:
+        db.flush()
+        response.headers["Cache-Control"] = "no-store"
+        return _make_link(db, user, operator, "invite")
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(409, conflict) from error
+
+
 @router.post("/access/invites/{invite_id}/resend", response_model=LinkResult)
 def resend_invite(invite_id: int, response: Response, actor: TokenData = Depends(get_current_user), db: Session = Depends(get_db)):
     operator = _active_actor(db, actor, "users.invite", lock=True)
     user = _account(db, _invite_link(db, invite_id).user_id)
-    _person(db, user.person_id)
-    _require_target_access(db, operator, user.person_id, credentials=True)
+    if user.person_id is not None:
+        _person(db, user.person_id)
+    _require_target_access(db, operator, user.person_id, user_id=user.id, credentials=True)
     if user.password or user.enabled:
         raise HTTPException(409, "This person has already set up their account.")
     response.headers["Cache-Control"] = "no-store"
@@ -195,7 +235,7 @@ def cancel_invite(invite_id: int, actor: TokenData = Depends(get_current_user), 
     operator = _active_actor(db, actor, "users.invite", lock=True)
     link = _invite_link(db, invite_id)
     user = _account(db, link.user_id)
-    _require_target_access(db, operator, user.person_id, credentials=True)
+    _require_target_access(db, operator, user.person_id, user_id=user.id, credentials=True)
     link.cancelled_at = now_utc()
     AuditDAO(db).record("access_invite", user.id, "invite_cancelled", actor_user_id=operator.id)
     db.commit()
@@ -208,7 +248,7 @@ def edit_account(id: int, payload: AccountEdit, response: Response, actor: Token
 
     operator = _active_actor(db, actor, "users.edit", lock=True)
     user = _account(db, id)
-    _require_target_access(db, operator, user.person_id)
+    _require_target_access(db, operator, user.person_id, user_id=user.id)
     if not payload.enabled and user.enabled:
         protect_last_superadmin(db, user)
     if payload.enabled and user.person_id is not None:
@@ -232,7 +272,7 @@ def archive_account(id: int, actor: TokenData = Depends(get_current_user), db: S
 
     operator = _active_actor(db, actor, "users.delete", lock=True)
     user = _account(db, id)
-    _require_target_access(db, operator, user.person_id)
+    _require_target_access(db, operator, user.person_id, user_id=user.id)
     protect_last_superadmin(db, user)
     # Preserve the Person, history and any approved role assignments; remove active access.
     user.enabled = False
@@ -247,7 +287,7 @@ def archive_account(id: int, actor: TokenData = Depends(get_current_user), db: S
 def revoke_account_sessions(id: int, actor: TokenData = Depends(get_current_user), db: Session = Depends(get_db)):
     operator = _active_actor(db, actor, "users.revoke_sessions", lock=True)
     user = _account(db, id)
-    _require_target_access(db, operator, user.person_id)
+    _require_target_access(db, operator, user.person_id, user_id=user.id)
     BrowserSessionService(db).revoke_all(user.id)
     AuditDAO(db).record("access_account", user.id, "sessions_revoked", actor_user_id=operator.id)
     db.commit()
@@ -258,7 +298,7 @@ def revoke_account_sessions(id: int, actor: TokenData = Depends(get_current_user
 def reset_link(id: int, response: Response, actor: TokenData = Depends(get_current_user), db: Session = Depends(get_db)):
     operator = _active_actor(db, actor, "users.invite", lock=True)
     user = _account(db, id)
-    _require_target_access(db, operator, user.person_id, credentials=True)
+    _require_target_access(db, operator, user.person_id, user_id=user.id, credentials=True)
     if not user.enabled or not user.password:
         raise HTTPException(409, "Only active accounts can reset their password.")
     response.headers["Cache-Control"] = "no-store"
@@ -294,11 +334,11 @@ def accept_link(payload: AcceptInput, db: Session = Depends(get_db), password_ut
     try:
         if not operator or not BrowserSessionService(db).account_is_eligible(operator):
             raise bad_link
-        require_global(db, operator.person_id, "users.invite")
-        _require_target_access(db, operator, user.person_id, credentials=True)
+        require_global(db, operator.person_id, "users.invite", user_id=operator.id)
+        _require_target_access(db, operator, user.person_id, user_id=user.id, credentials=True)
     except HTTPException as error:
         raise bad_link from error
-    if link.kind == "invite" and not user.enabled and not user.password and person:
+    if link.kind == "invite" and not user.enabled and not user.password:
         user.enabled = True
     elif not (link.kind == "reset" and user.enabled and user.password):
         raise bad_link
