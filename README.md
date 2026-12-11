@@ -117,8 +117,10 @@ Revision 008 lifts saved service sermon rows into the private library without ch
 
 ### Private song lyric search
 
-Authenticated callers can use `GET /songs?search_scope=lyrics&search=...&sort_by=relevance`.
-The library's **Lyrics** mode keeps the existing filters and column sorts. Unquoted
+Authenticated callers can use `GET /songs?search_scope=combined&search=...&sort_by=relevance`.
+The library searches song details and lyrics together, keeping filters and column
+sorts. Exact codes and titles rank ahead of lyric matches; older API clients keep
+their existing metadata-only search unless they request a lyric-enabled scope. Unquoted
 queries match word forms, a small curated set of related words, and likely typos;
 quoted queries match a literal sequence of normalized words. Only song metadata
 is returned, never lyric text. The existing song-details search is unchanged.
