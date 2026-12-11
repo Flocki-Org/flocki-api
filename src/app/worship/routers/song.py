@@ -9,7 +9,7 @@ from src.app.worship.models.songs import ViewSong, CreateAuthor, ViewAuthor, Cre
 
 from src.app.worship.services.songService import SongService, NoSongException, SongWithThatCodeExists, \
     NoAuthorException, RequiredColumnsNotPresentException
-from src.app.worship.services.service_song_suggestions import ServiceSongFocus, SuggestedSong, rank_service_songs
+from src.app.worship.services.service_song_suggestions import ServiceSongFocus, SuggestedSong, lyric_focus_terms, rank_service_songs
 from src.app.worship.services.lyric_search import MAX_QUERY, MAX_TERMS
 from src.app.worship.services.lyric_index import normalize
 from src.app.worship.services.sheetService import SheetService, NoSongException as NSException, NoSheetException
@@ -68,7 +68,9 @@ def suggest_songs_for_service(focus: ServiceSongFocus, response: Response,
     response.headers["Cache-Control"] = "private, no-store"
     if not any(value.strip() for value in (focus.theme, focus.sermon_title, focus.passage)):
         return []
-    return rank_service_songs(song_service.song_DAO.get_service_song_candidates(), focus)
+    dao = song_service.song_DAO
+    scores = dao.service_lyric_scores(lyric_focus_terms(focus), focus.exclude_song_ids)
+    return rank_service_songs(dao.get_service_song_candidates(), focus, lyric_scores=scores)
 
 
 @router.post('/song', response_model=ViewSong)
