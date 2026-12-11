@@ -62,7 +62,7 @@ def rule(method: str, path: str, module: str) -> str | None:
         return "independent"
     if (method, path) in ROUTE_OVERRIDES:
         return ROUTE_OVERRIDES[method, path]
-    if path in {"/auth/me", "/dashboard/layout"} or (path == "/church/identity" and method == "GET"):
+    if path in {"/auth/me", "/dashboard/layout", "/search"} or (path == "/church/identity" and method == "GET"):
         return "authenticated"
     if path in {"/images/{id}", "/media/item/{id}"} and method in {"GET", "HEAD"}:
         return "media_parent"

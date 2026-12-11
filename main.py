@@ -31,6 +31,7 @@ from src.app.users.services.userService import UserService
 from src.app.worship.routers import booklet, song
 from src.app.worship.services import lyric_index
 from src.app.sermons import router as sermons
+from src.app.search import router as global_search
 
 # Ensure every SQLAlchemy model is registered on Base before init_db().
 from src.app.church.models.database import models as church_models  # noqa: F401
@@ -111,6 +112,7 @@ app.include_router(account.router)
 app.include_router(access_router.router)
 app.include_router(access_directory.router)
 app.include_router(login.router)
+app.include_router(global_search.router)
 app.include_router(profile.router)
 app.include_router(household.router)
 app.include_router(media.router)
