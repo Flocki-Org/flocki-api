@@ -33,3 +33,32 @@ def test_tag_only_title_only_empty_and_limit():
 
 def test_title_will_not_recommend_on_a_generic_one_word_title_fragment():
     assert rank_service_songs([song(1, "Amazing Grace")], ServiceSongFocus(sermon_title="Grace")) == []
+
+
+def test_lyrics_fill_remaining_matches_without_recommending_planned_songs():
+    songs = [
+        song(1, "Already planned", themes=["Assurance"], scripture=["Romans 8:1-3"]),
+        song(2, "Same passage", scripture=["Romans 8:2"]),
+        song(3, "Lyrics only"),
+        song(4, "Unmatched"),
+    ]
+    focus = ServiceSongFocus(theme="Assurance", passage="Romans 8:2", exclude_song_ids=[1])
+    results = rank_service_songs(songs, focus, limit=2, lyric_scores={1: 105, 3: 105})
+    assert [entry.id for entry in results] == [2, 3]
+    assert not results[0].lyric_match and results[1].lyric_match
+
+
+def test_lyric_terms_prioritize_phrases_ignore_passage_numbers_and_are_bounded():
+    from src.app.worship.services.service_song_suggestions import lyric_focus_terms
+
+    focus = ServiceSongFocus(theme="Steadfast Love", sermon_title="Walking in righteousness with Christ",
+                             passage="Romans 8:2")
+    assert lyric_focus_terms(focus) == [
+        "steadfast love", "walking in righteousness with christ", "steadfast", "love",
+    ]
+    assert lyric_focus_terms(ServiceSongFocus(passage="Romans 8:2")) == []
+
+
+def test_theme_matches_a_song_title_without_a_pdf_or_tags():
+    result = rank_service_songs([song(1, "Rock of Ages")], ServiceSongFocus(theme="Rock of Ages"))
+    assert len(result) == 1 and result[0].title_match

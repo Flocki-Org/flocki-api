@@ -12,7 +12,7 @@ from fastapi_pagination.ext.sqlalchemy import paginate
 
 from src.app.database import SessionLocal, get_db
 from src.app.worship.models.database import models
-from sqlalchemy import String, case, cast, false, func, exc, or_
+from sqlalchemy import String, case, cast, false, func, exc, or_, select, union_all
 from src.app.worship.services.lyric_search import MAX_QUERY, ranked_lyrics
 from src.app.worship.models.songs import normalize_scripture_text, scripture_span, spans_overlap
 
@@ -181,6 +181,27 @@ class SongDAO:
         else:
             raise ValueError(f"Unsupported song sort field: {sort_by}")
         return paginate(query.order_by(*order), params)
+
+    def service_lyric_scores(self, terms: list[str], excluded: list[int]) -> dict[int, int]:
+        if self.db.get_bind().dialect.name != "postgresql":
+            return {}
+        queries = []
+        for term in terms:
+            match = ranked_lyrics(term)
+            if match is None:
+                continue
+            # A typo-only hit shouldn't recommend a song based on a broad theme.
+            query = select(match.c.song_id, match.c.lyric_rank).where(match.c.lyric_rank >= 2)
+            if excluded:
+                query = query.where(match.c.song_id.notin_(excluded))
+            queries.append(query)
+        if not queries:
+            return {}
+        matches = union_all(*queries).subquery()
+        best = func.max(matches.c.lyric_rank)
+        ranked = (select(matches.c.song_id, best).group_by(matches.c.song_id)
+                  .order_by(best.desc(), matches.c.song_id).limit(24))
+        return dict(self.db.execute(ranked).tuples().all())
 
     def get_service_song_candidates(self):
         song = models.Song
