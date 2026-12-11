@@ -5,7 +5,7 @@ from fastapi.security import OAuth2PasswordBearer
 from fastapi_pagination import Params, Page
 
 from src.app.media.models.media import ViewMediaItem
-from src.app.worship.models.songs import ViewSong, CreateAuthor, ViewAuthor, CreateSong, SongClassification
+from src.app.worship.models.songs import ViewSong, CreateAuthor, ViewAuthor, CreateSong, SongClassification, ClassificationKind, SongLabelCount
 
 from src.app.worship.services.songService import SongService, NoSongException, SongWithThatCodeExists, \
     NoAuthorException, RequiredColumnsNotPresentException
@@ -33,6 +33,8 @@ def get_songs(response: Response, page: int = 1, page_size: int = 10, search: Op
               sort_by: Literal["code", "name", "song_key", "ccli_number", "last_used", "next_scheduled",
                                "services_last_3_months"] = "code",
               sort_direction: Literal["asc", "desc"] = "asc",
+              classification_kind: Optional[ClassificationKind] = None,
+              classification_label: Optional[str] = Query(None, min_length=1, max_length=100),
               song_service: SongService = Depends(SongService),
               token: Optional[str] = Depends(_optional_song_token),
               auth_service: AuthService = Depends(AuthService)):
@@ -44,8 +46,14 @@ def get_songs(response: Response, page: int = 1, page_size: int = 10, search: Op
                                 headers={"WWW-Authenticate": "Bearer"})
         get_current_user(token, auth_service)
         response.headers["Cache-Control"] = "private, no-store"
+    if bool(classification_kind) != bool(classification_label and classification_label.strip()):
+        raise HTTPException(status_code=422, detail="Provide both a classification kind and label.")
     params = Params(page=max(page, 1), size=min(max(page_size, 1), 100))
-    return song_service.get_all_songs(params, search=search, sort_by=sort_by, sort_direction=sort_direction)
+    return song_service.get_all_songs(
+        params, search=search, sort_by=sort_by, sort_direction=sort_direction,
+        classification_kind=classification_kind,
+        classification_label=classification_label.strip() if classification_label else None,
+    )
 
 @router.post('/songs/service-suggestions', response_model=list[SuggestedSong])
 def suggest_songs_for_service(focus: ServiceSongFocus, response: Response,
@@ -77,6 +85,15 @@ def update_song(id: int, song: CreateSong, song_service: SongService = Depends(S
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Author with that id does not exist")
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.get('/songs/classification-cloud', response_model=list[SongLabelCount])
+def classification_cloud(kind: ClassificationKind, response: Response,
+                         song_service: SongService = Depends(SongService),
+                         current_user: User = Depends(get_current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return [SongLabelCount(label=label, count=count)
+            for label, count in song_service.song_DAO.classification_label_counts(kind)]
 
 
 @router.get('/songs/classification-suggestions', response_model=List[str])

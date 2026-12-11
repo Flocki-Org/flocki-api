@@ -62,12 +62,23 @@ class SongDAO:
     def __init__(self, db: SessionLocal = Depends(get_db)):
         self.db = db
 
-    def suggest_classification_labels(self, kind: str, term: str) -> list[str]:
-        column = models.Song.themes if kind == "themes" else models.Song.tags
+    def _classification_label(self, kind: str):
+        column = {"themes": models.Song.themes, "tags": models.Song.tags,
+                  "scripture_references": models.Song.scripture_references}[kind]
         if self.db.get_bind().dialect.name == "postgresql":
-            label = func.jsonb_array_elements_text(column).column_valued("label", joins_implicitly=True)
-        else:
-            label = func.json_each(column).table_valued("value", joins_implicitly=True).c.value
+            return func.jsonb_array_elements_text(column).column_valued("label", joins_implicitly=True)
+        return func.json_each(column).table_valued("value", joins_implicitly=True).c.value
+
+    def classification_label_counts(self, kind: str):
+        label = self._classification_label(kind)
+        folded = func.lower(label)
+        count = func.count(func.distinct(models.Song.id))
+        return (self.db.query(func.min(label), count).select_from(models.Song)
+                .filter(label.isnot(None), label != "")
+                .group_by(folded).order_by(count.desc(), folded).all())
+
+    def suggest_classification_labels(self, kind: str, term: str) -> list[str]:
+        label = self._classification_label(kind)
         folded = func.lower(label)
         query = (self.db.query(func.min(label)).select_from(models.Song)
                  .filter(_contains(label, term)).group_by(folded).order_by(folded).limit(10))
@@ -76,8 +87,13 @@ class SongDAO:
     def get_all_songs(
         self, params: Params = Params(page=1, size=100), search: Optional[str] = None,
         sort_by: str = "code", sort_direction: str = "asc", *, today: Optional[date] = None,
+        classification_kind: Optional[str] = None, classification_label: Optional[str] = None,
     ) -> Page[models.Song]:
         query = self.db.query(models.Song)
+        if classification_kind and classification_label:
+            label = self._classification_label(classification_kind)
+            matching = self.db.query(models.Song.id).filter(func.lower(label) == func.lower(classification_label))
+            query = query.filter(models.Song.id.in_(matching))
         term = (search or "").strip()
         if term:
             scripture = cast(models.Song.scripture_references, String)
