@@ -58,9 +58,9 @@ class AuthService:
         linked = self.person_DAO.get_person_by_id(user.person_id) if user.person_id is not None else None
         return self.people_factory.create_basic_person_view_from_person_entity(linked) if linked else None
 
-    def _build_response(self, user, *, refreshable: bool):
+    def _build_response(self, user, *, refreshable: bool, cookie: bool = False, trusted_device: bool = False):
         try:
-            sid, refresh_token = self.sessions.start(user.id, refreshable=refreshable)
+            sid, refresh_token = self.sessions.start(user.id, refreshable=refreshable, cookie=cookie, trusted_device=trusted_device)
         except HTTPException as error:
             raise InvalidPasswordException("Invalid username or password") from error
         response = AuthResponse(
@@ -78,6 +78,10 @@ class AuthService:
 
     def login_web(self, username, password) -> BrowserAuthResponse:
         return self._build_response(self._authenticate(username, password), refreshable=True)
+
+    def login_cookie(self, username, password, trusted_device: bool) -> BrowserAuthResponse:
+        return self._build_response(self._authenticate(username, password), refreshable=True,
+                                    cookie=True, trusted_device=trusted_device)
 
     def login(self, verified_email) -> AuthResponse:
         # Called only after the configured identity provider has validated the account.
