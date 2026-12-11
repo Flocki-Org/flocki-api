@@ -187,9 +187,19 @@ class EventService:
         """Change every occurrence of a series."""
         series = self._require_series(series_id)
         changes = payload.model_dump(exclude_unset=True)
+        from src.app.notifications.service import schedule_snapshot, schedule_changes
+        before = schedule_snapshot(self, series) if set(changes) & {"start_date", "start_time", "end_time", "all_day"} else {}
+        if not series.frequency and "start_date" in changes:
+            saved = self.dao.get_occurrence(series.id, series.start_date)
+            if saved is not None and changes["start_date"]:
+                saved.original_date = changes["start_date"]
+                saved.moved_to_date = None
         self._apply_series_changes(series, changes)
+        self.dao.flush()
         self._clear_overrides(self.dao.occurrences_for_series(series.id), changes)
         self._drop_unscheduled(series)
+        if before:
+            schedule_changes(self, series, before)
         self.dao.save()
         return self.series_view(self.dao.get_series(series.id))
 
@@ -290,9 +300,14 @@ class EventService:
 
     def cancel_occurrence(self, series_id, original_date, reason=None):
         series = self._require_series(series_id)
-        occurrence = self._materialise(series, original_date)
+        from src.app.notifications.service import schedule_notice
+        occurrence = self._materialise(series, original_date, commit=False)
+        was_cancelled = occurrence.status == "cancelled"
         occurrence.status = "cancelled"
         occurrence.cancel_reason = reason
+        self.dao.flush()
+        if not was_cancelled:
+            schedule_notice(self.dao.db, occurrence, "cancelled")
         self.dao.save()
         return self._single_view(series, original_date, occurrence)
 
@@ -301,8 +316,12 @@ class EventService:
         occurrence = self.dao.get_occurrence(series.id, original_date)
         if occurrence is None:
             raise NoOccurrenceException("That occurrence is not cancelled")
+        from src.app.notifications.service import schedule_notice
+        was_cancelled = occurrence.status == "cancelled"
         occurrence.status = "scheduled"
         occurrence.cancel_reason = None
+        if was_cancelled:
+            schedule_notice(self.dao.db, occurrence, "restored")
         self.dao.save()
         return self._single_view(series, original_date, occurrence)
 
@@ -310,12 +329,19 @@ class EventService:
         series = self._require_series(series_id)
         schedule = recurrence.schedule_from_series(series)
         days = recurrence.dates_between(schedule, payload.start, payload.end)
+        from src.app.notifications.service import schedule_notice
         cancelled = []
+        changed = []
         for day in days:
             occurrence = self._materialise(series, day, commit=False)
+            if occurrence.status != "cancelled":
+                changed.append(occurrence)
             occurrence.status = "cancelled"
             occurrence.cancel_reason = payload.reason
             cancelled.append((day, occurrence))
+        self.dao.flush()
+        for occurrence in changed:
+            schedule_notice(self.dao.db, occurrence, "cancelled")
         self.dao.save()
         return [self._single_view(series, day, occurrence) for day, occurrence in cancelled]
 
@@ -472,6 +498,11 @@ class EventService:
         occurrence = self._materialise(series, original_date, commit=False)
         self.dao.db.flush()
         occurrence = lock_occurrence(self.dao.db, occurrence)
+        previous_digest = occurrence.notification_final_digest
+        if occurrence.plan_status == "final" and previous_digest is None:
+            from src.app.notifications.service import final_digest
+            previous_digest = final_digest(self._plan_view(series, original_date, occurrence))
+            occurrence.notification_final_digest = previous_digest
         full_editor = False
         if authorize:
             from src.app.events.permissions import allows_plan, authorize_plan_write
@@ -500,6 +531,10 @@ class EventService:
             occurrence.service_theme = (payload.service_theme or "").strip() or None
         occurrence.plan_status = payload.status
         occurrence.plan_initialised = True
+        if payload.status == "final":
+            from src.app.notifications.service import final_notice
+            self.dao.db.flush()
+            final_notice(self.dao.db, occurrence, previous_digest, self._plan_view(series, original_date, occurrence))
         self.dao.save()
         return self._plan_view(series, original_date, occurrence)
 
@@ -726,14 +761,19 @@ class EventService:
     def _update_once_off(self, series, changes):
         if "date" in changes:
             changes["start_date"] = changes.pop("date")
+        from src.app.notifications.service import schedule_snapshot, schedule_changes
         previous_start = series.start_date
+        before = schedule_snapshot(self, series) if set(changes) & {"start_date", "start_time", "end_time", "all_day"} else {}
         self._apply_series_changes(series, changes)
         if series.start_date != previous_start and not series.frequency:
             saved = self.dao.get_occurrence(series.id, previous_start)
             if saved is not None:
                 saved.original_date = series.start_date
                 saved.moved_to_date = None
+        self.dao.flush()
         self._drop_unscheduled(series)
+        if before:
+            schedule_changes(self, series, before)
         self.dao.save()
         refreshed = self.dao.get_series(series.id)
         return self._view_on_or_after(refreshed, refreshed.start_date)
@@ -742,7 +782,9 @@ class EventService:
         for blocked in ("event_type_id", "group_id", "recurrence", "all_day"):
             if blocked in changes:
                 raise InvalidEventException(f"'{blocked}' applies to the whole series, not one occurrence")
+        from src.app.notifications.service import schedule_key, schedule_notice
         occurrence = occurrence or self._materialise(series, original_date, commit=False)
+        before = schedule_key(self._single_view(series, original_date, occurrence))
         if "title" in changes:
             occurrence.title = (changes["title"] or "").strip() or None
         if "description" in changes:
@@ -773,13 +815,15 @@ class EventService:
                 occurrence.address_id = location.get("address_id")
                 occurrence.venue = location.get("venue")
                 occurrence.online_url = location.get("online_url")
-        if occurrence.id is None:
-            self.dao.add_occurrence(occurrence)
-        else:
-            self.dao.save()
+        self.dao.flush()
+        if schedule_key(self._single_view(series, original_date, occurrence)) != before:
+            schedule_notice(self.dao.db, occurrence, "rescheduled")
+        self.dao.save()
         return self._single_view(series, original_date, self.dao.get_occurrence(series.id, original_date))
 
     def _update_following(self, series, original_date, changes):
+        from src.app.notifications.service import schedule_snapshot, schedule_changes
+        before = schedule_snapshot(self, series, original_date) if set(changes) & {"start_time", "end_time", "all_day"} else {}
         copy = self._copy_series(series)
         copy.start_date = original_date
         series.until = original_date - datetime.timedelta(days=1)
@@ -791,6 +835,8 @@ class EventService:
         self.dao.flush()
         self._clear_overrides(self.dao.occurrences_for_series(created.id), changes)
         self._drop_unscheduled(created)
+        if before:
+            schedule_changes(self, created, before)
         self.dao.save()
         refreshed = self.dao.get_series(created.id)
         return self._view_on_or_after(refreshed, original_date)

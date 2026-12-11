@@ -84,6 +84,7 @@ class EventOccurrence(Base):
     """A saved date of a series. Only created once a date has something of its own."""
 
     __tablename__ = "event_occurrences"
+    notification_final_digest = Column(String(64))
     id = Column(Integer, primary_key=True)
     series_id = Column(Integer, ForeignKey("event_series.id"), nullable=False)
     original_date = Column(Date, nullable=False)
