@@ -21,6 +21,8 @@ INDEPENDENT = {
     "src.app.events.routers.event",
     "src.app.events.routers.handover",
     "src.app.events.routers.named_template",
+    "src.app.events.routers.planning_reference",
+    "src.app.events.routers.planning_songs",
     "src.app.sermons.router",
     "src.app.access.router",
     "src.app.users.routers.account",

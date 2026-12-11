@@ -27,6 +27,7 @@ EXTRAS = {
     "people.lookup": "Look up a person by name for planning",
     "groups.lookup": "Look up a group by name for planning",
     "services.finalise": "Mark a service plan final",
+    "service_templates.use": "Use a template in an editable service plan",
     "services.music_edit": "Edit music on a service plan",
     "sermons.private_view": "View private sermon notes and manuscripts",
     "sermons.private_edit": "Edit private sermon notes and manuscripts",
@@ -76,14 +77,13 @@ STARTER_ROLES = {
         "departments.view", "departments.create", "departments.edit", "events.view", "events.create", "events.edit",
         "custom_fields.view", "church.view", "dashboard.view",
     )),
-    "service-leader": ("Service Leader", "View, edit and finalise any service plan.", grant(
-        "services.view", "services.edit", "services.finalise", "events.view", "service_templates.view",
-        "songs.view", "song_sheets.view", "service_booklets.view", "people.lookup", "groups.lookup", "song_usage.view",
+    "service-leader": ("Service Leader", "View, edit and finalise any service plan. Use limited search inside the planner.", grant(
+        "services.view", "services.edit", "services.finalise", "service_templates.use", "service_booklets.view",
     )),
     "worship-coordinator": ("Worship Coordinator", "Manage songs and charts and plan music for assigned teams.", grant(
         "songs.view", "songs.create", "songs.edit", "songs.delete",
         "song_sheets.view", "song_sheets.create", "song_sheets.edit", "song_sheets.delete",
-        "events.view", "people.lookup", "groups.lookup", "song_usage.view", "song_usage.export",
+        "song_usage.view", "song_usage.export",
     ) + grant("services.view", "services.music_edit", "service_booklets.view", scope="team")),
     "preacher": ("Preacher", "View assigned plans and update service-facing details of your sermons.",
                  grant("services.view", scope="assigned") + grant("sermons.view", "sermons.edit", scope="own")),

@@ -153,3 +153,34 @@ def test_global_view_does_not_promote_an_assigned_only_edit_grant(db, events, ac
     assert get_plan(series.id, first, events, actor).can_edit
     assert not get_plan(series.id, next_, events, actor).can_edit
     rejected(save_plan, series.id, next_, PlanInput(items=[{"item_type": "reading", "title": "Added"}]), events, actor)
+
+
+def test_planner_reference_is_limited_to_editors_and_does_not_grant_directory(db, events, actor_factory):
+    from src.app.access.service import scopes_for
+    from src.app.events.models.database.models import NamedServiceTemplate
+    from src.app.events.routers.planning_reference import planning_groups, planning_people, planning_templates, planning_template
+
+    series = _sunday_service(events, db)
+    leader = actor_factory("service-leader")
+    reader = actor_factory("team-member")
+    day = date(2026, 11, 1)
+    person = Person(first_name="Maya", last_name="Naidoo", email="private@example.test",
+                    mobile_number="+27000000000", pastoral_notes="Not for this tool")
+    group = Group(name="Sunday readers", status="active", contact_email="private-group@example.test")
+    template = NamedServiceTemplate(name="Communion", name_key="communion",
+                                    items=[{"item_type": "reading", "title": "Scripture reading"}])
+    db.add_all([person, group, template])
+    db.commit()
+    people = planning_people(series.id, day, Response(), "Maya Nai", leader, events)
+    assert people == {"items": [{"id": person.id, "first_name": "Maya", "last_name": "Naidoo", "preferred_name": None}]}
+    items = planning_groups(series.id, day, Response(), leader, events)["items"]
+    assert {"id": group.id, "name": "Sunday readers"} in items
+    assert all(set(option) == {"id", "name"} for option in items)
+    assert planning_templates(series.id, day, Response(), leader, events)[0].id == template.id
+    assert planning_template(series.id, day, template.id, Response(), leader, events).items[0].title == "Scripture reading"
+    for permission in ("people.view", "people.lookup", "groups.view", "groups.lookup", "songs.view",
+                       "song_sheets.view", "song_usage.view", "events.view", "service_templates.view"):
+        assert not scopes_for(db, leader.person_id, permission)
+    events.save_plan(series.id, day, PlanInput(items=[{"item_type": "reading", "person_id": reader.person_id}]))
+    assert get_plan(series.id, day, events, reader).can_edit is False
+    rejected(planning_people, series.id, day, Response(), "Maya", reader, events)

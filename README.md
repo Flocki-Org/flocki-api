@@ -164,3 +164,13 @@ No invitation is emailed automatically.
 For an isolated local database only, set `FLOCKI_DEV_ADMIN_PASSWORD` to a new
 demo password to create the local fixture. Existing admin credentials are never
 overwritten by startup.
+
+### Cross-module lookups in the service planner
+
+Permission to edit a service does not grant permission to browse another
+module. The occurrence-scoped planning routes expose only the people and group
+picker fields, song candidates and planning indicators. Template use is a
+separate permission from template-library access. Chart readiness returns types
+and keys, never the file record; actual booklet downloads check the service and
+the separate booklet permission. The People, Groups, Worship and Template
+libraries retain their own authorization.
