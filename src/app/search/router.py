@@ -15,7 +15,7 @@ from src.app.departments.models.database.models import Department
 from src.app.events.models.database.models import NamedServiceTemplate
 from src.app.events.permissions import visible_occurrences
 from src.app.events.services.eventService import EventService
-from src.app.groups.models.database.models import Group
+from src.app.groups.models.database.models import Group, GroupCategory
 from src.app.people.models.database.models import Household, Person
 from src.app.sermons.models import Sermon, SermonSeries
 from src.app.users.models.login import TokenData
@@ -32,7 +32,12 @@ class SearchHit(BaseModel):
     id: int
     title: str
     subtitle: str | None = None
+    badge: str | None = None
     original_date: dt.date | None = None
+
+
+def context_line(*values):
+    return " · ".join(value.strip() for value in values if value and value.strip()) or None
 
 
 def title_rank(column, term, prefix):
@@ -69,12 +74,14 @@ def global_search(response: Response, q: str = Query(min_length=2, max_length=10
     full_name = func.trim(first + " " + last)
     preferred_name = func.trim(func.coalesce(func.nullif(Person.preferred_name, ""), first) + " " + last)
     if allowed("people"):
-        rows = db.execute(select(Person.id, preferred_name)
+        rows = db.execute(select(Person.id, preferred_name, full_name)
                           .where(Person.archived_at.is_(None), or_(full_name.ilike(like, escape="\\"),
                                                                   preferred_name.ilike(like, escape="\\")))
                           .order_by(title_rank(preferred_name, term, prefix), func.lower(preferred_name), Person.id)
                           .limit(MAX_PER_KIND))
-        results.extend(SearchHit(kind="person", id=row_id, title=title) for row_id, title in rows if title)
+        results.extend(SearchHit(kind="person", id=row_id, title=title,
+                                 subtitle=legal if legal.casefold() != title.casefold() else None)
+                       for row_id, title, legal in rows if title)
     if allowed("households"):
         name = func.coalesce(func.nullif(func.trim(Household.name), ""), func.trim(last + " household"))
         rows = db.execute(select(Household.id, name).join(Person, Household.leader_id == Person.id)
@@ -83,7 +90,13 @@ def global_search(response: Response, q: str = Query(min_length=2, max_length=10
                           .limit(MAX_PER_KIND))
         results.extend(SearchHit(kind="household", id=row_id, title=title) for row_id, title in rows)
     if allowed("groups"):
-        titled("group", Group, Group.name, Group.archived_at.is_(None))
+        rows = db.execute(select(Group.id, Group.name, GroupCategory.name, Group.meeting_day)
+                          .outerjoin(GroupCategory, Group.category_id == GroupCategory.id)
+                          .where(Group.name.ilike(like, escape="\\"), Group.archived_at.is_(None))
+                          .order_by(title_rank(Group.name, term, prefix), func.lower(Group.name), Group.id)
+                          .limit(MAX_PER_KIND))
+        results.extend(SearchHit(kind="group", id=row_id, title=title, subtitle=context_line(category, day))
+                       for row_id, title, category, day in rows)
     if allowed("departments"):
         titled("ministry", Department, Department.name, Department.active.is_(True))
     if allowed("service_templates"):
@@ -93,11 +106,14 @@ def global_search(response: Response, q: str = Query(min_length=2, max_length=10
         songs = SongDAO(db).get_all_songs(Params(page=1, size=MAX_PER_KIND), search=term,
                                          sort_by="relevance", search_scope="combined")
         results.extend(SearchHit(kind="song", id=song.id, title=song.name or "Untitled song",
-                                 subtitle=" · ".join(filter(None, [song.code, song.secondary_name])) or None)
+                                 badge=song.code,
+                                 subtitle=context_line(song.secondary_name, f"Key {song.song_key}" if song.song_key else None,
+                                                       *(song.themes or [])[:2]))
                        for song in songs.items)
 
     if allowed("sermons") or ("own" in scopes["sermons.view"] and actor.person_id is not None):
-        query = (select(Sermon.id, Sermon.title, Sermon.passage, SermonSeries.name)
+        query = (select(Sermon.id, Sermon.title, Sermon.passage, SermonSeries.name,
+                        func.coalesce(func.nullif(preferred_name, ""), Sermon.preacher_name))
                  .outerjoin(Person, Sermon.preacher_id == Person.id)
                  .outerjoin(SermonSeries, Sermon.series_id == SermonSeries.id)
                  .where(or_(*(field.ilike(like, escape="\\") for field in
@@ -107,8 +123,8 @@ def global_search(response: Response, q: str = Query(min_length=2, max_length=10
             query = query.where(Sermon.preacher_id == actor.person_id)
         rows = db.execute(query.order_by(title_rank(Sermon.title, term, prefix), Sermon.id.desc()).limit(MAX_PER_KIND))
         results.extend(SearchHit(kind="sermon", id=row_id, title=title or "Untitled sermon",
-                                 subtitle=" · ".join(filter(None, [passage, series])) or None)
-                       for row_id, title, passage, series in rows)
+                                 subtitle=context_line(passage, preacher, f"Series: {series}" if series else None))
+                       for row_id, title, passage, series, preacher in rows)
 
     if allowed("events") or scopes["services.view"]:
         today = dt.date.today()
@@ -127,6 +143,11 @@ def global_search(response: Response, q: str = Query(min_length=2, max_length=10
             if len(seen[kind]) >= MAX_PER_KIND or row.series_id in seen[kind]:
                 continue
             seen[kind].add(row.series_id)
+            time = "All day" if row.all_day else row.start_time.strftime("%H:%M") if row.start_time else None
+            badge = ({"draft": "Draft", "final": "Final", "not_started": "Not started"}.get(row.plan_state)
+                     if kind == "service" else None)
             results.append(SearchHit(kind=kind, id=row.series_id, original_date=row.original_date,
-                                     title=row.title, subtitle=row.date.strftime("%d %b %Y")))
+                                     title=row.title, badge=badge,
+                                     subtitle=context_line(row.date.strftime("%a, %d %b %Y"), time,
+                                                           row.location.venue, row.event_type.name if kind == "event" else None)))
     return results

@@ -66,3 +66,25 @@ def test_search_has_no_public_route_and_doesnt_search_private_notes(search_conte
     assert rule("GET", "/search", "src.app.search.router") == "authenticated"
     assert run(db, "Secret manuscript", admin.person_id) == []
     assert run(db, "%%", admin.person_id) == []
+
+
+def test_search_shows_small_context_without_exposing_private_fields(search_context):
+    db, admin, leader, preacher = search_context
+    song = db.get(Song, 1)
+    song.song_key = "G"
+    song.themes = ["Mercy", "Grace", "Forgiveness"]
+    group = db.scalar(select(Group).where(Group.name == "Mercy Group"))
+    group.meeting_day = "Wednesday"
+    group.contact_email = "private@example.org"
+    leader.preferred_name = "Maya"
+    db.commit()
+
+    hits = run(db, "Mercy", admin.person_id)
+    by_title = {hit.title: hit for hit in hits}
+    assert by_title["His Mercy Is More"].badge == "H3"
+    assert by_title["His Mercy Is More"].subtitle == "Key G · Mercy · Grace"
+    assert by_title["Maya Mercy"].subtitle == "Ada Mercy"
+    assert by_title["Mercy for all"].subtitle == "Luke 10 · Jean Mercy"
+    assert by_title["Mercy Group"].subtitle == "Wednesday"
+    assert "private@example.org" not in repr(hits)
+    assert not any(hit.kind in {"person", "group"} for hit in run(db, "Mercy", leader.id))
