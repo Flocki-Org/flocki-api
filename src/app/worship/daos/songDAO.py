@@ -13,7 +13,7 @@ from fastapi_pagination.ext.sqlalchemy import paginate
 from src.app.database import SessionLocal, get_db
 from src.app.worship.models.database import models
 from sqlalchemy import String, case, cast, false, func, exc, or_
-from src.app.worship.services.lyric_search import ranked_lyrics
+from src.app.worship.services.lyric_search import MAX_QUERY, ranked_lyrics
 from src.app.worship.models.songs import normalize_scripture_text, scripture_span, spans_overlap
 
 
@@ -97,12 +97,22 @@ class SongDAO:
             query = query.filter(models.Song.id.in_(matching))
         term = (search or "").strip()
         lyrics = None
+        metadata_rank = None
+        if (term and len(term) <= MAX_QUERY and search_scope in {"lyrics", "combined"}
+                and self.db.get_bind().dialect.name == "postgresql"):
+            lyrics = ranked_lyrics(term)
         if term and search_scope == "lyrics":
-            if self.db.get_bind().dialect.name == "postgresql":
-                lyrics = ranked_lyrics(term)
             query = (query.join(lyrics, lyrics.c.song_id == models.Song.id)
                      if lyrics is not None else query.filter(false()))
         elif term:
+            if search_scope == "combined" and term.startswith('"') and term.endswith('"'):
+                term = term[1:-1].strip() or term
+            exact_code = func.lower(models.Song.code) == term.lower()
+            exact_ccli = func.lower(models.Song.ccli_number) == term.lower()
+            exact_title = or_(func.lower(models.Song.name) == term.lower(),
+                              func.lower(models.Song.secondary_name) == term.lower())
+            title_fragment = or_(_contains(models.Song.name, term), _contains(models.Song.secondary_name, term))
+            code_fragment = or_(_contains(models.Song.code, term), _contains(models.Song.ccli_number, term))
             scripture = cast(models.Song.scripture_references, String)
             scripture_term = normalize_scripture_text(term)
             filters = [
@@ -126,10 +136,29 @@ class SongDAO:
                     filters.append(models.Song.id.in_(matched_ids))
             else:
                 filters.append(_contains(scripture, scripture_term))
-            query = query.filter(or_(*filters))
+            metadata_match = or_(*filters)
+            if search_scope == "combined":
+                # Compare with lyric scores: a full phrase earns 100 plus word scores;
+                # fuzzy-only matches contribute only 1 per query word.
+                metadata_rank = case(
+                    (or_(exact_code, exact_ccli), 300), (exact_title, 250),
+                    (title_fragment, 180), (code_fragment, 80), (metadata_match, 65), else_=0,
+                )
+            if lyrics is not None:
+                query = query.outerjoin(lyrics, lyrics.c.song_id == models.Song.id)
+                query = query.filter(or_(metadata_match, lyrics.c.song_id.isnot(None)))
+            else:
+                query = query.filter(metadata_match)
         descending = sort_direction == "desc"
         if sort_by == "relevance":
-            order = (lyrics.c.lyric_rank.desc(), *_song_code_order()) if lyrics is not None else _song_code_order()
+            if metadata_rank is not None:
+                lyric_rank = func.coalesce(lyrics.c.lyric_rank, 0) if lyrics is not None else 0
+                order = ((func.greatest(metadata_rank, lyric_rank) if lyrics is not None else metadata_rank).desc(),
+                         *_song_code_order())
+            elif lyrics is not None:
+                order = (lyrics.c.lyric_rank.desc(), *_song_code_order())
+            else:
+                order = _song_code_order()
         elif sort_by == "code":
             order = _song_code_order(descending)
         elif sort_by == "ccli_number":

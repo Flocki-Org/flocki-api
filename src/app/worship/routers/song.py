@@ -34,16 +34,16 @@ def get_song(id: int, song_service: SongService = Depends(SongService)):
 def get_songs(response: Response, page: int = 1, page_size: int = 10, search: Optional[str] = None,
               sort_by: Optional[Literal["code", "name", "song_key", "ccli_number", "last_used", "next_scheduled",
                                         "services_last_3_months", "relevance"]] = None,
-              search_scope: Literal["library", "lyrics"] = "library",
+              search_scope: Literal["library", "lyrics", "combined"] = "library",
               sort_direction: Literal["asc", "desc"] = "asc",
               classification_kind: Optional[ClassificationKind] = None,
               classification_label: Optional[str] = Query(None, min_length=1, max_length=100),
               song_service: SongService = Depends(SongService),
               token: Optional[str] = Depends(_optional_song_token),
               auth_service: AuthService = Depends(AuthService)):
-    """Sort before pagination; lyric queries default to strongest matches first."""
-    sort_by = sort_by or ("relevance" if search_scope == "lyrics" else "code")
-    if search_scope == "lyrics" or sort_by in {"last_used", "next_scheduled", "services_last_3_months"}:
+    """Sort before pagination; lyric and combined queries default to strongest matches first."""
+    sort_by = sort_by or ("relevance" if search_scope in {"lyrics", "combined"} else "code")
+    if search_scope in {"lyrics", "combined"} or sort_by in {"last_used", "next_scheduled", "services_last_3_months"}:
         # Even ordered IDs would reveal planning history, which is authenticated.
         if not token:
             raise HTTPException(status_code=401, detail="Not authenticated",
