@@ -3,6 +3,9 @@ from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from google.auth.transport import requests
 from google.oauth2 import id_token
 from pydantic import BaseModel, SecretStr
+from sqlalchemy import select
+
+from src.app.users.models.database.models import ProfileAvatar
 
 from src.app.config import settings
 from src.app.people.models.people import BasicViewPerson
@@ -88,6 +91,7 @@ class CurrentAccount(BaseModel):
     grants: list[dict]
     roles: list[dict]
     superadmin: bool
+    avatar_version: str | None = None
 
 
 @router.get("/auth/me", response_model=CurrentAccount)
@@ -105,4 +109,5 @@ def auth_me(response: Response, actor: TokenData = Depends(get_current_user), au
         grants=[grant.model_dump() for grant in load_grants(db, user.person_id)],
         roles=[role.model_dump() for role in load_roles(db, user.person_id)],
         superadmin=is_superadmin(db, user.person_id),
+        avatar_version=db.scalar(select(ProfileAvatar.version).where(ProfileAvatar.user_id == user.id)),
     )

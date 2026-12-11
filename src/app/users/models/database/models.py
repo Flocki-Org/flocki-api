@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, DDL, DateTime, Integer, String, UniqueConstraint, ForeignKey, event, true
+from sqlalchemy import Boolean, Column, DDL, DateTime, Integer, LargeBinary, String, UniqueConstraint, ForeignKey, event, true
 from sqlalchemy.orm import relationship
 
 from src.app.database import Base
@@ -40,5 +40,13 @@ class AccountLink(Base):
     cancelled_at = Column(DateTime)
 
 
-for table in (User.__table__, BrowserSession.__table__, AccountLink.__table__):
+class ProfileAvatar(Base):
+    __tablename__ = "user_profile_avatars"
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    version = Column(String(32), nullable=False)
+    jpeg = Column(LargeBinary, nullable=False)
+
+
+for table in (User.__table__, BrowserSession.__table__, AccountLink.__table__, ProfileAvatar.__table__):
     event.listen(table, "after_create", DDL(f"ALTER TABLE {table.name} ENABLE ROW LEVEL SECURITY").execute_if(dialect="postgresql"))
