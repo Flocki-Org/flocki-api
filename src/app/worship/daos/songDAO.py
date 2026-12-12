@@ -12,7 +12,7 @@ from fastapi_pagination.ext.sqlalchemy import paginate
 
 from src.app.database import SessionLocal, get_db
 from src.app.worship.models.database import models
-from sqlalchemy import String, case, cast, false, func, exc, or_, select, union_all
+from sqlalchemy import String, case, cast, false, func, exc, literal, or_, select, union_all
 from src.app.worship.services.lyric_search import MAX_QUERY, ranked_lyrics
 from src.app.worship.models.songs import normalize_scripture_text, scripture_span, spans_overlap
 
@@ -182,7 +182,7 @@ class SongDAO:
             raise ValueError(f"Unsupported song sort field: {sort_by}")
         return paginate(query.order_by(*order), params)
 
-    def service_lyric_scores(self, terms: list[str], excluded: list[int]) -> dict[int, int]:
+    def service_lyric_hits(self, terms: list[str], excluded: list[int]) -> dict[int, tuple[int, list[str]]]:
         if self.db.get_bind().dialect.name != "postgresql":
             return {}
         queries = []
@@ -191,7 +191,7 @@ class SongDAO:
             if match is None:
                 continue
             # A typo-only hit shouldn't recommend a song based on a broad theme.
-            query = select(match.c.song_id, match.c.lyric_rank).where(match.c.lyric_rank >= 2)
+            query = select(match.c.song_id, match.c.lyric_rank, literal(term).label("term")).where(match.c.lyric_rank >= 2)
             if excluded:
                 query = query.where(match.c.song_id.notin_(excluded))
             queries.append(query)
@@ -199,15 +199,22 @@ class SongDAO:
             return {}
         matches = union_all(*queries).subquery()
         best = func.max(matches.c.lyric_rank)
-        ranked = (select(matches.c.song_id, best).group_by(matches.c.song_id)
+        ranked = (select(matches.c.song_id, best, func.array_agg(matches.c.term)).group_by(matches.c.song_id)
                   .order_by(best.desc(), matches.c.song_id).limit(24))
-        return dict(self.db.execute(ranked).tuples().all())
+        return {song_id: (score, terms) for song_id, score, terms in self.db.execute(ranked)}
 
     def get_service_song_candidates(self):
         song = models.Song
         return self.db.query(song.id, song.name, song.code, song.secondary_name, song.song_key,
                              song.themes, song.tags, song.scripture_references).yield_per(200)
 
+
+    def get_service_song_label_reasons(self, song_ids: list[int]):
+        if not song_ids:
+            return {}
+        song = models.Song
+        rows = self.db.execute(select(song.id, song.label_reasons).where(song.id.in_(song_ids)))
+        return {song_id: reasons or [] for song_id, reasons in rows}
 
     def get_all_songs_without_pagination(self) -> List[models.Song]:
         return self.db.query(models.Song).order_by(*_song_code_order())

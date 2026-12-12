@@ -22,7 +22,7 @@ from src.app.worship.models.database.models import Sheet, Song
 from src.app.worship.models.songs import SheetType
 from src.app.worship.services.lyric_search import MAX_QUERY
 from src.app.worship.services.service_song_suggestions import (
-    ServiceSongFocus, SuggestedSong, lyric_focus_terms, rank_service_songs,
+    ServiceSongFocus, SuggestedSong, suggest_service_songs,
 )
 
 router = APIRouter(
@@ -109,8 +109,7 @@ def planning_song_suggestions(
 ):
     if not any(value.strip() for value in (focus.theme, focus.sermon_title, focus.passage)):
         return []
-    scores = dao.service_lyric_scores(lyric_focus_terms(focus), focus.exclude_song_ids)
-    return rank_service_songs(dao.get_service_song_candidates(), focus, lyric_scores=scores)
+    return suggest_service_songs(dao, focus)
 
 
 def _past_usage_visibility(db, actor):

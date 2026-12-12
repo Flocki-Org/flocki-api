@@ -84,3 +84,40 @@ def test_service_theme_title_match_respects_word_boundaries_and_secondary_name()
     alias.secondary_name = 'A Song of Mercy'
     result = rank_service_songs([song(2, 'Mercyful'), alias], ServiceSongFocus(theme='Mercy'))
     assert [entry.id for entry in result] == [1]
+
+
+def test_context_explanations_include_only_matched_labels_and_actual_lyric_terms():
+    from unittest.mock import Mock
+
+    from src.app.worship.services.service_song_suggestions import suggest_service_songs
+
+    matches = song(1, "A hymn", themes=["Kingdom of God", "Adoration"], tags=["Sending"],
+                   scripture=["Psalm 2:8", "Psalm 23:1"])
+    lyric_only = song(2, "Another hymn", themes=["Grace"])
+    dao = Mock()
+    dao.get_service_song_candidates.return_value = [matches, lyric_only]
+    dao.service_lyric_hits.return_value = {2: (105, ["kingdom"])}
+    dao.get_service_song_label_reasons.return_value = {
+        1: [
+            {"kind": "themes", "label": "Kingdom of God", "reason": "The chorus praises Christ as King."},
+            {"kind": "themes", "label": "Adoration", "reason": "Not relevant to this service."},
+            {"kind": "scripture_references", "label": "Psalm 2:8", "connection": "clear_allusion",
+             "reason": "The song pictures the nations as Christ's inheritance."},
+        ],
+    }
+    ranked = suggest_service_songs(dao, ServiceSongFocus(theme="Kingdom of God", passage="Psalm 2:7-9"))
+    assert [(m.source, m.kind, m.label) for m in ranked[0].service_matches] == [
+        ("theme", "themes", "Kingdom of God"), ("passage", "scripture_references", "Psalm 2:8")
+    ]
+    assert ranked[0].service_matches[0].reason == "The chorus praises Christ as King."
+    assert ranked[0].service_matches[1].connection == "clear_allusion"
+    assert [(m.source, m.kind, m.label) for m in ranked[1].service_matches] == [("theme", "lyrics", "kingdom")]
+    dao.get_service_song_label_reasons.assert_called_once_with([1, 2])
+
+
+def test_sermon_title_reports_matching_classification_not_song_title():
+    match = song(1, "A hymn", tags=["Good Friday", "Sending"])
+    ranked = rank_service_songs([match], ServiceSongFocus(sermon_title="A Good Friday meditation"))
+    assert [(m.source, m.kind, m.label) for m in ranked[0].service_matches] == [
+        ("sermon_title", "tags", "Good Friday")
+    ]
