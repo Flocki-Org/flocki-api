@@ -39,6 +39,7 @@ REVISIONS = (
     "014_user_profile_avatars",
     "015_standalone_account_roles",
     "016_notifications",
+    "017_song_label_reasons",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
