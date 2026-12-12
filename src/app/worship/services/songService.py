@@ -14,7 +14,7 @@ from starlette.responses import StreamingResponse
 from src.app.worship.daos.songDAO import SongDAO
 from src.app.worship.models.database.models import Song
 from src.app.worship.factories.songFactory import SongFactory
-from src.app.worship.models.songs import ViewSong, CreateAuthor, ViewAuthor, CreateSong, SongClassification
+from src.app.worship.models.songs import ViewSong, CreateAuthor, ViewAuthor, CreateSong, SongClassificationUpdate, label_reason_key
 
 
 class NoSongException (Exception):
@@ -51,7 +51,7 @@ class SongService:
         )
         if song_entities_page:
             for song_entity in song_entities_page.items:
-                song_entities.append(self.song_factory.create_song_from_song_entity(song_entity))
+                song_entities.append(self.song_factory.create_song_from_song_entity(song_entity, include_reasons=False))
 
             return Page.create(items=song_entities, params=params, total=song_entities_page.total)
         else:
@@ -135,11 +135,22 @@ class SongService:
     def suggest_classification_labels(self, kind: str, term: str) -> list[str]:
         return self.song_DAO.suggest_classification_labels(kind, " ".join(term.split()))
 
-    def update_classification(self, song_id: int, classification: SongClassification) -> ViewSong:
+    def update_classification(self, song_id: int, classification: SongClassificationUpdate) -> ViewSong:
         song = self.song_DAO.get_song_by_id(song_id)
         if song is None:
             raise NoSongException("Song with that id does not exist")
-        saved = self.song_DAO.update_song(song, classification.model_dump())
+        values = classification.model_dump(exclude={"label_reasons"})
+        existing = song.label_reasons or []
+        candidates = existing if classification.label_reasons is None else [
+            entry.model_dump() for entry in classification.label_reasons
+        ]
+        labels = classification.labels_by_key()
+        values["label_reasons"] = [
+            {**entry, "label": labels[key]} for entry in candidates
+            if (key := label_reason_key(entry["kind"], entry["label"])) in labels
+            and (entry.get("reason") or entry.get("needs_review"))
+        ]
+        saved = self.song_DAO.update_song(song, values)
         return self.song_factory.create_song_from_song_entity(saved)
 
     def upload_songs(self, file, force_song_creation_with_same_name):

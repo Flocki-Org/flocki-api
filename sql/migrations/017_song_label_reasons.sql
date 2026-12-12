@@ -1,0 +1,1 @@
+ALTER TABLE songs ADD COLUMN IF NOT EXISTS label_reasons JSONB NOT NULL DEFAULT '[]'::jsonb;

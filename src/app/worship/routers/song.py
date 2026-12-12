@@ -6,7 +6,7 @@ from fastapi_pagination import Params, Page
 
 from src.app.access.service import scopes_for
 from src.app.media.models.media import ViewMediaItem
-from src.app.worship.models.songs import ViewSong, CreateAuthor, ViewAuthor, CreateSong, SongClassification, ClassificationKind, SongLabelCount
+from src.app.worship.models.songs import ViewSong, CreateAuthor, ViewAuthor, CreateSong, SongClassificationUpdate, ClassificationKind, SongLabelCount
 
 from src.app.worship.services.songService import SongService, NoSongException, SongWithThatCodeExists, \
     NoAuthorException, RequiredColumnsNotPresentException
@@ -122,7 +122,7 @@ def suggest_classification_labels(kind: Literal["themes", "tags"], q: str = Quer
 
 
 @router.put('/song/{id}/classification', response_model=ViewSong)
-def update_classification(id: int, classification: SongClassification,
+def update_classification(id: int, classification: SongClassificationUpdate,
                           song_service: SongService = Depends(SongService),
                           current_user: User = Depends(get_current_user)):
     try:

@@ -30,7 +30,7 @@ class SongFactory:
         return song_entity
 
 
-    def create_song_from_song_entity(self, song_entity: models.Song) -> ViewSong:
+    def create_song_from_song_entity(self, song_entity: models.Song, *, include_reasons: bool = True) -> ViewSong:
         if song_entity is None:
             raise ValueError("Song entity cannot be None")
 
@@ -57,7 +57,8 @@ class SongFactory:
             authors=view_authors,
             tags=song_entity.tags or [],
             themes=song_entity.themes or [],
-            scripture_references=song_entity.scripture_references or [])
+            scripture_references=song_entity.scripture_references or [],
+            label_reasons=(song_entity.label_reasons or []) if include_reasons else [])
 
     def create_author_entity_from_author(self, author: CreateAuthor):
         if author is None:

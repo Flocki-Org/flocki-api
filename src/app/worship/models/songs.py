@@ -3,7 +3,7 @@ import re
 from enum import Enum
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from src.app.media.models.media import ViewMediaItem
 
 class SheetType(str, Enum):
@@ -43,6 +43,32 @@ class SongLabelCount(BaseModel):
     count: int
 
 
+def label_reason_key(kind: str, label: str) -> tuple[str, str]:
+    cleaned = " ".join(label.split())
+    if kind == "scripture_references":
+        cleaned = normalize_scripture_text(cleaned)
+    return kind, cleaned.casefold()
+
+
+class SongLabelReason(BaseModel):
+    kind: ClassificationKind
+    label: str = Field(min_length=1, max_length=100)
+    reason: str = Field(default="", max_length=600)
+    connection: Literal["direct_quote", "clear_allusion"] | None = None
+    needs_review: bool = False
+
+    @field_validator("reason")
+    @classmethod
+    def strip_reason(cls, value: str) -> str:
+        return value.strip()
+
+    @model_validator(mode="after")
+    def check_connection(self):
+        if self.connection and (self.kind != "scripture_references" or not self.reason):
+            raise ValueError("Scripture connection types require a Scripture reason.")
+        return self
+
+
 class SongClassification(BaseModel):
     tags: List[str] = Field(max_length=24)
     themes: List[str] = Field(max_length=24)
@@ -63,6 +89,23 @@ class SongClassification(BaseModel):
                 entries.append(entry)
                 seen.add(entry.casefold())
         return entries
+
+
+class SongClassificationUpdate(SongClassification):
+    # Older clients save just the label arrays. Keep the reasons for unchanged labels.
+    label_reasons: list[SongLabelReason] | None = Field(default=None, max_length=72)
+
+    def labels_by_key(self):
+        return {label_reason_key(kind, label): label
+                for kind in ("themes", "tags", "scripture_references")
+                for label in getattr(self, kind)}
+
+    @model_validator(mode="after")
+    def check_reasons(self):
+        keys = [label_reason_key(entry.kind, entry.label) for entry in self.label_reasons or []]
+        if len(set(keys)) != len(keys) or any(key not in self.labels_by_key() for key in keys):
+            raise ValueError("Each reason must belong to a distinct label on this song.")
+        return self
 
 
 class CreateSong(BaseModel):
@@ -111,3 +154,4 @@ class ViewSong(BaseModel):
     tags: List[str] = Field(default_factory=list)
     themes: List[str] = Field(default_factory=list)
     scripture_references: List[str] = Field(default_factory=list)
+    label_reasons: list[SongLabelReason] = Field(default_factory=list)

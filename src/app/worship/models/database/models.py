@@ -18,6 +18,7 @@ class Song(Base):
     tags = Column(JSON().with_variant(JSONB(), "postgresql"), nullable=False, server_default=text("'[]'"))
     themes = Column(JSON().with_variant(JSONB(), "postgresql"), nullable=False, server_default=text("'[]'"))
     scripture_references = Column(JSON().with_variant(JSONB(), "postgresql"), nullable=False, server_default=text("'[]'"))
+    label_reasons = Column(JSON().with_variant(JSONB(), "postgresql"), nullable=False, server_default=text("'[]'"))
     sheets = relationship("Sheet", backref="song")
     authors = relationship("AuthorSong", back_populates="song", cascade="all, delete-orphan")
 
