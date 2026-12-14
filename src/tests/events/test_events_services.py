@@ -845,3 +845,44 @@ def test_roster_leader_can_publish_own_ministry_without_directory_access(events,
     moved = D(2026, 11, 2)
     events.update_occurrence(series.id, scheduled, UpdateOccurrence(date=moved))
     assert events.get_plan(series.id, moved).roster_duties[0].id == draft["id"]
+
+
+def test_quick_reading_entry_saves_only_complete_batches_and_preserves_existing_rosters(events, db):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from sqlalchemy import select
+    from src.app.departments.models.database.models import AppRole, Department, DepartmentPerson, RoleAssignment
+    from src.app.rosters import router
+    from src.app.rosters.models import DutyAssignment
+
+    ministry = Department(name="Bible Readers")
+    leader = Person(first_name="Roster", last_name="Leader")
+    reader = Person(first_name="Rostered", last_name="Reader")
+    outsider = Person(first_name="Not", last_name="Rostered")
+    db.add_all([ministry, leader, reader, outsider])
+    db.flush()
+    role = AppRole(name="Readings Coordinator", kind="ministry_leader", department_id=ministry.id)
+    db.add(role)
+    db.flush()
+    db.add_all([
+        RoleAssignment(role_id=role.id, person_id=leader.id, scope_key="ministry"),
+        DepartmentPerson(department_id=ministry.id, person_id=reader.id),
+    ])
+    db.commit()
+    actor = SimpleNamespace(user_id=102, person_id=leader.id)
+    series = _sunday_service(events, db)
+    def reading(day, person_id=reader.id):
+        return {"service_series_id": series.id, "service_original_date": day, "person_id": person_id}
+    invalid = router.QuickReadings(readings=[reading(D(2026, 11, 1)), reading(D(2026, 11, 8), outsider.id)])
+    with pytest.raises(HTTPException) as exc:
+        router.create_readings(ministry.id, invalid, actor, events)
+    assert exc.value.status_code == 422
+    assert not list(db.scalars(select(DutyAssignment)))
+    valid = router.QuickReadings(readings=[reading(D(2026, 11, 1)), reading(D(2027, 2, 7))])
+    saved = router.create_readings(ministry.id, valid, actor, events)
+    assert [row["state"] for row in saved] == ["draft", "draft"]
+    overlap = router.QuickReadings(readings=[reading(D(2026, 11, 8)), reading(D(2027, 2, 7))])
+    with pytest.raises(HTTPException) as exc:
+        router.create_readings(ministry.id, overlap, actor, events)
+    assert exc.value.status_code == 409
+    assert len(list(db.scalars(select(DutyAssignment)))) == 2

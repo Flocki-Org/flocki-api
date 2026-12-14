@@ -162,6 +162,7 @@ def create_slot(department_id: int, payload: DutyInput, actor=Depends(get_curren
                 service: EventService = Depends(EventService)):
     db = service.dao.db
     department, _ = require_roster(db, actor, department_id, write=True)
+    db.scalar(select(Department).where(Department.id == department_id).with_for_update())
     valid_choice(service, department, payload)
     row = DutyAssignment(department_id=department_id, **payload.model_dump())
     db.add(row)
@@ -174,6 +175,7 @@ def edit_slot(department_id: int, slot_id: int, payload: DutyChange, actor=Depen
               service: EventService = Depends(EventService)):
     db = service.dao.db
     department, _ = require_roster(db, actor, department_id, write=True)
+    db.scalar(select(Department).where(Department.id == department_id).with_for_update())
     row = lock_slot(db, department_id, slot_id, payload.revision)
     if row.state == "cancelled":
         raise HTTPException(409, "This assignment was cancelled")
@@ -256,3 +258,46 @@ def accessible_rosters(actor=Depends(get_current_user), service: EventService = 
         )
         query = query.where(Department.id.in_(managed_ids))
     return [{"id": row.id, "name": row.name} for row in db.scalars(query)]
+
+
+class QuickReading(BaseModel):
+    service_series_id: int = Field(gt=0)
+    service_original_date: date
+    person_id: int = Field(gt=0)
+
+
+class QuickReadings(BaseModel):
+    readings: list[QuickReading] = Field(min_length=1, max_length=100)
+
+
+@router.post("/{department_id}/quick-readings", status_code=201)
+def create_readings(department_id: int, payload: QuickReadings, actor=Depends(get_current_user),
+                    service: EventService = Depends(EventService)):
+    """Save a term's single-reader assignments as drafts, all or none."""
+    db = service.dao.db
+    department, _ = require_roster(db, actor, department_id, write=True)
+    db.scalar(select(Department).where(Department.id == department_id).with_for_update())
+    from sqlalchemy import tuple_
+    keys = [(row.service_series_id, row.service_original_date) for row in payload.readings]
+    if len(set(keys)) != len(keys):
+        raise HTTPException(422, "Enter one reader per service in Quick entry")
+    existing = db.scalar(select(DutyAssignment.id).where(
+        DutyAssignment.department_id == department_id, DutyAssignment.plan_item_kind == "reading",
+        DutyAssignment.state != "cancelled",
+        tuple_(DutyAssignment.service_series_id, DutyAssignment.service_original_date).in_(keys),
+    ).limit(1))
+    if existing:
+        raise HTTPException(409, "At least one of these services already has a rostered reader. Nothing was saved. Reopen Quick entry to see the latest roster.")
+    member_ids = {person.id for person in db.scalars(ministry_people(department_id))}
+    rows = []
+    for reading in payload.readings:
+        if reading.person_id not in member_ids:
+            raise HTTPException(422, "Choose active members of this ministry. Nothing was saved.")
+        scheduled = _handle(service.get_occurrence, reading.service_series_id, reading.service_original_date)
+        if scheduled.status == "cancelled" or not scheduled.event_type.has_order_of_service:
+            raise HTTPException(422, "One of these services is no longer available. Nothing was saved.")
+        rows.append(DutyAssignment(department_id=department.id, label="Corporate Scripture reading",
+                                   plan_item_kind="reading", **reading.model_dump()))
+    db.add_all(rows)
+    db.commit()
+    return [view(db, row) for row in rows]
