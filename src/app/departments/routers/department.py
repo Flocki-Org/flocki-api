@@ -55,6 +55,12 @@ def get_department(department_id: int, service: DepartmentService = Depends(Depa
 def update_department(department_id: int, payload: DepartmentUpdate, service: DepartmentService = Depends(DepartmentService),
                       current_user: User = Depends(get_current_user)):
     try:
+        if "show_in_main_menu" in payload.model_fields_set:
+            from src.app.access.service import is_superadmin
+            if not is_superadmin(service.department_dao.db, current_user.person_id):
+                raise HTTPException(403, "Only a Superadmin may pin a ministry")
+            if payload.show_in_main_menu is None:
+                raise HTTPException(422, "Choose whether to pin this ministry")
         return service.update(department_id, payload)
     except NoDepartmentException as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
@@ -145,6 +151,9 @@ def add_department_group(department_id: int, payload: DepartmentGroupInput,
                          service: DepartmentService = Depends(DepartmentService),
                          current_user: User = Depends(get_current_user)):
     try:
+        if payload.group_id and service._require(department_id).ministry_key == "bible-study":
+            from src.app.access.service import require_global
+            require_global(service.department_dao.db, current_user.person_id, "groups.assign_leaders", user_id=current_user.user_id)
         return service.add_group(department_id, payload)
     except DepartmentInUseException as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))

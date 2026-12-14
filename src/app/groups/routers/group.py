@@ -28,6 +28,31 @@ from src.app.people.services.peopleService import NoPersonException
 from src.app.users.models.user import User
 from src.app.users.routers.login import get_current_user
 
+from src.app.access.group_scope import administered_groups, study_groups
+from src.app.access.service import require_global, scopes_for
+from src.app.departments.models.database.models import Department
+
+
+def can_assign_leaders(service, actor, group_id):
+    db = service.group_dao.db
+    if "global" in scopes_for(db, actor.person_id, "groups.assign_leaders", user_id=actor.user_id):
+        return True
+    return group_id in administered_groups(db, actor.person_id)
+
+
+def check_membership_change(service, actor, group_id, person_id, payload=None):
+    old = service.group_dao.get_membership(group_id, person_id)
+    role_id = getattr(payload, "role_id", None)
+    role_name = getattr(payload, "role_name", None)
+    role = service.group_dao.get_role(role_id) if role_id else service.group_dao.get_role_by_name(role_name or "Member")
+    leadership = (old and old.role and old.role.is_leader) or (role and role.is_leader) or role_name == "Leader"
+    if leadership:
+        if not can_assign_leaders(service, actor, group_id):
+            raise HTTPException(403, "Group leader assignment permission required")
+    else:
+        require_global(service.group_dao.db, actor.person_id, "groups.edit", user_id=actor.user_id)
+
+
 router = APIRouter(tags=["Groups"])
 
 
@@ -116,9 +141,13 @@ def list_groups(page: int = 1, page_size: int = 10, name: Optional[str] = None, 
                 group_status: Optional[str] = Query(None, alias="status"), include_members: bool = False,
                 department_id: Optional[int] = None, unassigned: bool = False,
                 service: GroupService = Depends(GroupService), current_user: User = Depends(get_current_user)):
+    db = service.group_dao.db
+    allowed = None
+    if "global" not in scopes_for(db, current_user.person_id, "groups.view", user_id=current_user.user_id):
+        allowed = study_groups(db, current_user.person_id) | administered_groups(db, current_user.person_id)
     return service.search(
         Params(page=page, size=page_size), name, category_id, group_status, include_members,
-        department_id=department_id, unassigned=unassigned,
+        department_id=department_id, unassigned=unassigned, allowed_ids=allowed,
     )
 
 
@@ -126,6 +155,8 @@ def list_groups(page: int = 1, page_size: int = 10, name: Optional[str] = None, 
 def create_group(payload: CreateGroup, service: GroupService = Depends(GroupService),
                  current_user: User = Depends(get_current_user)):
     try:
+        if payload.leader_person_id and not can_assign_leaders(service, current_user, None):
+            raise HTTPException(403, "Group leader assignment permission required")
         return service.create(payload)
     except (NoGroupException, NoPersonException, NoAddressException) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
@@ -148,6 +179,10 @@ def get_group(group_id: int, include_members: bool = False, service: GroupServic
 def update_group(group_id: int, payload: UpdateGroup, service: GroupService = Depends(GroupService),
                  current_user: User = Depends(get_current_user)):
     try:
+        if payload.department_id:
+            ministry = service.group_dao.db.get(Department, payload.department_id)
+            if ministry and ministry.ministry_key == "bible-study" and service._require_group(group_id).department_id != ministry.id:
+                require_global(service.group_dao.db, current_user.person_id, "groups.assign_leaders", user_id=current_user.user_id)
         return service.update(group_id, payload)
     except NoGroupException as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
@@ -206,6 +241,7 @@ def list_leaders(group_id: int, service: GroupService = Depends(GroupService),
 def add_member(group_id: int, payload: AddGroupMember, service: GroupService = Depends(GroupService),
                current_user: User = Depends(get_current_user)):
     try:
+        check_membership_change(service, current_user, group_id, payload.person_id, payload)
         return service.add_member(group_id, payload)
     except DuplicateMembershipException as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
@@ -217,6 +253,7 @@ def add_member(group_id: int, payload: AddGroupMember, service: GroupService = D
 def update_member(group_id: int, person_id: int, payload: UpdateGroupMember,
                   service: GroupService = Depends(GroupService), current_user: User = Depends(get_current_user)):
     try:
+        check_membership_change(service, current_user, group_id, person_id, payload)
         return service.update_member(group_id, person_id, payload)
     except (NoPersonException, NoGroupRoleException) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
@@ -226,6 +263,7 @@ def update_member(group_id: int, person_id: int, payload: UpdateGroupMember,
 def remove_member(group_id: int, person_id: int, service: GroupService = Depends(GroupService),
                   current_user: User = Depends(get_current_user)):
     try:
+        check_membership_change(service, current_user, group_id, person_id)
         return service.remove_member(group_id, person_id)
     except NoPersonException as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))

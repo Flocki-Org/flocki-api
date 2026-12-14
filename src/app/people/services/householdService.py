@@ -137,9 +137,10 @@ class HouseholdService:
             raise NoHouseholdException(
                 f"No household with the following ID: {id}")
 
-        address_entity = self.address_DAO.get_address_by_id(household.address_id)
+        address_id = household.address_id if household.address_id is not None else household_entity.address_id
+        address_entity = self.address_DAO.get_address_by_id(address_id)
         if address_entity is None:
-            raise NoAddressException(f"No address with the following ID: {household.address_id}")
+            raise NoAddressException(f"No address with the following ID: {address_id}")
 
         update_values = household.model_dump()
         update_people_ids = update_values.pop('people_ids', household.model_dump())
@@ -162,7 +163,7 @@ class HouseholdService:
             self.household_DAO.update_household(
                 household_entity,
                 household.leader_id,
-                household.address_id,
+                address_id,
                 image_entity,
                 name=household.name,
                 notes=household.notes,
@@ -173,7 +174,7 @@ class HouseholdService:
             self.household_DAO.update_household(
                 household_entity,
                 household.leader_id,
-                household.address_id,
+                address_id,
                 image_entity,
             )
 

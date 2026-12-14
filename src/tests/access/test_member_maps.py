@@ -1,0 +1,152 @@
+from datetime import datetime
+
+from fastapi import Depends
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from src.app.access.models import PersonRole, Role, RoleGrant
+from src.app.access.policy import enforce_access
+from src.app.departments.models.database.models import Department
+from src.app.departments.routers import department
+from src.app.groups import member_maps
+from src.app.groups.models.database.models import Group, GroupMembership, GroupRole
+from src.app.people.models.database.models import Address, PeopleAddress, Person, Household
+from src.app.seed import ReferenceSeed
+from src.tests.users.test_account_lifecycle import portal, sign_in
+
+
+def test_maps_and_navigation_respect_scope_opt_out_and_unpin(portal):
+    client, engine, (_, target, viewer, outside), _ = portal
+    for router in (member_maps.router, department.router):
+        client.app.include_router(router, dependencies=[Depends(enforce_access)])
+    with Session(engine) as db:
+        ReferenceSeed(db).seed()
+        ministry = db.scalar(select(Department).where(Department.ministry_key == "bible-study"))
+        tuesday, thursday = [Group(name=name, department_id=ministry.id) for name in ("Tuesday", "Thursday")]
+        leader = db.scalar(select(GroupRole).where(GroupRole.designation == "main-leader"))
+        db.add_all([tuesday, thursday])
+        db.flush()
+        for group, pid in [(tuesday, viewer), (tuesday, target), (thursday, target), (thursday, outside)]:
+            db.add(GroupMembership(group_id=group.id, person_id=pid, role_id=leader.id if pid == viewer else None))
+        address = Address(type="home", street="Private Street", city="Midrand", country="ZA",
+                          latitude=-25.963718, longitude=28.102371)
+        db.add(PeopleAddress(person_id=target, address=address))
+        for person in [Person(first_name="Ungrouped", last_name="Example"),
+                       Person(first_name="Archived", last_name="Example", archived_at=datetime.now())]:
+            db.add(PeopleAddress(person=person, address=address))
+        # An opted-out person's household can still contain other visible members.
+        db.add(Household(name="Example household", leader_id=target, address=address, people=[db.get(Person, outside)]))
+        db.commit()
+        mid, gid, other = ministry.id, tuesday.id, thursday.id
+    admin, _ = sign_in(client, "admin@example.com")
+    scoped, _ = sign_in(client, "maya@example.com")
+    group_path = f"/member-maps/groups/{gid}"
+    whole = f"/member-maps/ministries/{mid}"
+    directory = "/member-maps/people"
+    assert client.get(directory).status_code == 401
+    assert client.get(directory, headers=scoped).status_code == 403
+    assert client.get(group_path).status_code == 401
+    assert client.get(whole, headers=scoped).status_code == 403
+    assert client.get(f"/member-maps/groups/{other}", headers=scoped).status_code == 403
+    options = client.get("/member-maps", headers=scoped).json()
+    assert options == {"groups":[{"id":gid,"name":"Tuesday"}], "ministries":[]}
+    pins = client.get("/navigation/pinned-ministries", headers=scoped).json()
+    assert len(pins) == 1 and not pins[0]["overview"] and pins[0]["groups"] == options["groups"]
+    assert client.get("/navigation/pinned-ministries", headers=admin).json()[0]["overview"]
+    response = client.get(group_path, headers=scoped)
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.json()["areas"] == [{"south":-25.97,"west":28.1,"precision":"area","members":["Lydia Example"]}]
+    assert all(value not in response.text for value in ("Private Street", "25.963718", "28.102371", "Noah"))
+    assert client.get(whole, headers=admin).json()["areas"][0]["members"] == ["Lydia Example","Noah Example"]
+    pref = f"/people/{target}/map-preference"
+    assert client.request("PUT", pref, headers=scoped, json={"excluded":True}).status_code == 403
+    assert client.request("PUT", pref, headers=admin, json={"excluded":True}).status_code == 200
+    people_map = client.get(directory, headers=admin)
+    assert people_map.headers["cache-control"] == "private, no-store"
+    assert people_map.json()["areas"] == [{"south": -25.97, "west": 28.1, "precision": "area",
+                                          "members": ["Noah Example", "Ungrouped Example"]}]
+    assert client.get(group_path, headers=scoped).json() == {"name":"Tuesday","unplaced":1,"areas":[]}
+    assert client.get(whole, headers=admin).json()["areas"][0]["members"] == ["Noah Example"]
+    assert client.request("PUT", f"/departments/{mid}", headers=admin, json={"show_in_main_menu":False}).status_code == 200
+    with Session(engine) as db:
+        ReferenceSeed(db).seed()
+        db.query(GroupMembership).filter_by(person_id=viewer).update({"status":"inactive"})
+        db.commit()
+    assert not client.get("/navigation/pinned-ministries", headers=admin).json()
+    assert client.get(group_path, headers=scoped).status_code == 403
+    assert client.get("/member-maps", headers=scoped).status_code == 403
+    with Session(engine) as db:
+        role = Role(key="maps-only", name="Map reviewer",name_key="map reviewer",
+                    grants=[RoleGrant(permission="addresses.view",scope="global")])
+        db.add(role)
+        db.flush()
+        db.add(PersonRole(person_id=viewer, role_id=role.id))
+        db.commit()
+    assert client.get(directory, headers=scoped).status_code == 200
+    assert client.get(whole, headers=scoped).status_code == 200
+    assert client.get(f"/departments/{mid}", headers=scoped).status_code == 403
+
+
+def test_city_fallback_sends_only_locality_and_reuses_results(monkeypatch):
+    calls = []
+    class Result:
+        def raise_for_status(self): pass
+        def json(self):
+            return {"results":[{"result_type":"city","lat":-25.98765,"lon":28.12345}]}
+    def lookup(url, *, params, timeout):
+        calls.append(params)
+        return Result()
+    monkeypatch.setattr(member_maps.requests, "get", lookup)
+    member_maps.city_cell.cache_clear()
+    try:
+        assert member_maps.city_cell("midrand","za") == (-2599,2812)
+        assert member_maps.city_cell("midrand","za") == (-2599,2812)
+        assert len(calls) == 1 and calls[0]["type"] == "city" and calls[0]["city"] == "midrand"
+    finally:
+        member_maps.city_cell.cache_clear()
+
+
+def test_pin_filters_multi_group_choices_and_worship_link(portal):
+    client, engine, (_, _, viewer, _), _ = portal
+    for router in (member_maps.router, department.router):
+        client.app.include_router(router, dependencies=[Depends(enforce_access)])
+    with Session(engine) as db:
+        ReferenceSeed(db).seed()
+        study = db.scalar(select(Department).where(Department.ministry_key == "bible-study"))
+        from src.app.events.models.database.models import MinistryRosterSettings
+        worship = Department(name="Music teams", show_in_main_menu=True)
+        db.add(worship)
+        db.flush()
+        choir = Group(name="Choir", department_id=worship.id)
+        db.add(choir)
+        db.flush()
+        db.add(MinistryRosterSettings(purpose="worship", group_id=choir.id))
+        role = db.scalar(select(GroupRole.id).where(GroupRole.designation == "main-leader"))
+        for name in ("Tuesday", "Thursday", "Friday"):
+            group = Group(name=name, department_id=study.id)
+            db.add(group)
+            db.flush()
+            if name != "Friday":
+                db.add(GroupMembership(group_id=group.id, person_id=viewer, role_id=role))
+        edit = Role(key="edit-ministries", name="Edit ministries", name_key="edit ministries",
+                    grants=[RoleGrant(permission="departments.edit", scope="global")])
+        db.add(edit)
+        db.flush()
+        db.add(PersonRole(person_id=viewer, role_id=edit.id))
+        db.commit()
+        mid, worship_id = study.id, worship.id
+    viewer_auth, _ = sign_in(client, "maya@example.com")
+    pins = client.get("/navigation/pinned-ministries", headers=viewer_auth).json()
+    assert len(pins) == 1
+    assert pins[0]["has_study_maps"] and not pins[0]["ministry_map"]
+    study_choices = client.get("/member-maps", params={"department_id": mid}, headers=viewer_auth).json()
+    assert study_choices == {"ministries": [], "groups": pins[0]["groups"]}
+    assert client.get("/member-maps", params={"department_id": worship_id}, headers=viewer_auth).json() == {"ministries": [], "groups": []}
+    assert [g["name"] for g in pins[0]["groups"]] == ["Thursday", "Tuesday"]
+    assert client.request("PUT", f"/departments/{mid}", headers=viewer_auth, json={"show_in_main_menu": False}).status_code == 403
+    admin_auth, _ = sign_in(client, "admin@example.com")
+    worship_choices = client.get("/member-maps", params={"department_id": worship_id}, headers=admin_auth).json()
+    assert [row["name"] for row in worship_choices["groups"]] == ["Choir"]
+    assert [row["id"] for row in worship_choices["ministries"]] == [worship_id]
+    admin_pins = client.get("/navigation/pinned-ministries", headers=admin_auth).json()
+    assert [pin["name"] for pin in admin_pins if pin["worship"]] == ["Music teams"]

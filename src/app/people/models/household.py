@@ -35,7 +35,7 @@ class CreateHousehold(BaseModel):
 
 class UpdateHousehold(BaseModel):
     id: int
-    address_id: int = Field("An address")
+    address_id: Optional[int] = None
     people_ids: List[int] = Field(title="A list of IDs of the people to be added to the household")
     household_image_id: Optional[int] = Field(None, title="The ID of the image of this household")
     leader_id: int = Field(
@@ -67,7 +67,7 @@ class ViewHousehold(BaseModel):
 
     id: Optional[int] = None
     leader: BasicViewPerson = Field(title="The designated leader of the household")
-    address: ViewAddress = Field(title="An addresses")
+    address: Optional[ViewAddress] = Field(None, title="Household address, when visible")
     household_image: Optional[ViewMediaItem] = Field(None, title="The image of this household")
     people: List[BasicViewPerson] = Field([], title="A list of people belonging to the household")
     name: Optional[str] = None

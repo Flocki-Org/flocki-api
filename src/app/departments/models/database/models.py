@@ -16,6 +16,8 @@ class Department(Base):
     id = Column(Integer, primary_key=True)
     name = Column(String, nullable=False)
     description = Column(Text)
+    show_in_main_menu = Column(Boolean, nullable=True)
+    ministry_key = Column(String, unique=True, index=True)
     parent_id = Column(Integer, ForeignKey("departments.id"))
     active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)

@@ -196,10 +196,10 @@ class GroupService:
         self.department_dao = department_dao
 
     def search(self, params, name=None, category_id=None, status=None, include_members=False,
-               department_id=None, unassigned=False):
+               department_id=None, unassigned=False, allowed_ids=None):
         page = self.group_dao.search(
             params, name, category_id, status, include_members,
-            department_id=department_id, unassigned=unassigned,
+            department_id=department_id, unassigned=unassigned, allowed_ids=allowed_ids,
         )
         return page.__class__.create(
             items=[self.to_view(group, include_members=include_members) for group in page.items],
@@ -220,7 +220,9 @@ class GroupService:
         group = models.Group(**data)
         created = self.group_dao.add(group)
         if payload.leader_person_id:
-            self.add_member(created.id, AddGroupMember(person_id=payload.leader_person_id, role_name="Leader"))
+            main_role = self.group_dao.db.query(models.GroupRole).filter_by(designation="main-leader").first()
+            self.add_member(created.id, AddGroupMember(person_id=payload.leader_person_id,
+                                                      role_id=main_role.id if main_role else None, role_name="Leader"))
             created = self.group_dao.get(created.id, include_members=True)
         return self.to_view(created, include_members=True)
 

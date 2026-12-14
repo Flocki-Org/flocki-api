@@ -38,6 +38,7 @@ class DepartmentInput(BaseModel):
 
 
 class DepartmentUpdate(BaseModel):
+    show_in_main_menu: Optional[bool] = None
     name: Optional[str] = None
     description: Optional[str] = None
     parent_id: Optional[int] = None
@@ -94,6 +95,7 @@ class MinistryGroupView(BaseModel):
 
 
 class DepartmentView(BaseModel):
+    show_in_main_menu: bool = False
     id: int
     name: str
     description: Optional[str] = None
@@ -103,6 +105,7 @@ class DepartmentView(BaseModel):
     leader_role: Optional[MinistryRoleView] = None
     leaders: list[MinistryPersonView] = Field(default_factory=list)
     groups: list[MinistryGroupView] = Field(default_factory=list)
+    members: list[MinistryPersonView] = Field(default_factory=list)
     group_count: int = 0
 
 
@@ -224,7 +227,9 @@ class DepartmentService:
         return self.get(department_id)
 
     def add_person(self, department_id, payload: DepartmentPersonInput):
-        self._require(department_id)
+        ministry = self._require(department_id)
+        if ministry.ministry_key == "bible-study":
+            raise DepartmentInUseException("Add this person to a Bible Study group")
         if self.people_dao.get_person_by_id(payload.person_id) is None:
             raise NoPersonException(f"No person with the following ID: {payload.person_id}")
         if self.department_dao.person_link(department_id, payload.person_id):
@@ -399,12 +404,18 @@ class DepartmentService:
             ))
         for people in members_by_group.values():
             people.sort(key=lambda member: (member.last_name.lower(), member.first_name.lower()))
+        active_members = {
+            member.person_id: MinistryPersonView(**member.model_dump(exclude={"role"}))
+            for group in groups if group.status == "active"
+            for member in members_by_group.get(group.id, [])
+        }
         return DepartmentView(
             id=department.id,
             name=department.name,
             description=department.description,
             parent_id=department.parent_id,
             active=department.active,
+            show_in_main_menu=department.show_in_main_menu is True,
             child_ids=[row.id for row in rows if row.parent_id == department.id],
             leader_role=MinistryRoleView(id=role.id, name=role.name) if role else None,
             leaders=leaders,
@@ -418,5 +429,6 @@ class DepartmentService:
                 )
                 for group in groups
             ],
+            members=sorted(active_members.values(), key=lambda p: (p.last_name.lower(), p.first_name.lower(), p.person_id)),
             group_count=len(groups),
         )

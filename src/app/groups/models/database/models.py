@@ -30,6 +30,7 @@ class GroupRole(Base):
     name = Column(String, nullable=False)
     description = Column(Text)
     active = Column(Boolean, nullable=False, default=True)
+    designation = Column(String, index=True, unique=True)
     is_leader = Column(Boolean, nullable=False, default=False)
     display_order = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)

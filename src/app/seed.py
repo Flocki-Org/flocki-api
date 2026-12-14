@@ -3,6 +3,7 @@
 from fastapi import Depends
 
 from src.app.database import SessionLocal, get_db
+from src.app.departments.models.database.models import Department
 from src.app.events.models.database import models as event_models
 from src.app.groups.models.database import models as group_models
 from src.app.people.models.database import models as people_models
@@ -50,6 +51,15 @@ class ReferenceSeed:
         self.db = db
 
     def seed(self) -> None:
+        study = self.db.query(Department).filter_by(ministry_key="bible-study").first()
+        if study is None:
+            study = self.db.query(Department).filter_by(name="Bible Study", parent_id=None).order_by(Department.id).first()
+            if study is None:
+                study = Department(name="Bible Study", active=True)
+                self.db.add(study)
+            study.ministry_key = "bible-study"
+        if study.show_in_main_menu is None:
+            study.show_in_main_menu = True
         self._seed_reference_values()
         self._seed_group_roles()
         self._seed_event_types()
@@ -102,14 +112,19 @@ class ReferenceSeed:
                 .first()
             )
             if existing is None:
+                if name == "Leader" and self.db.query(group_models.GroupRole.id).filter_by(designation="main-leader").first():
+                    continue
                 self.db.add(
                     group_models.GroupRole(
                         name=name,
+                        designation="main-leader" if name == "Leader" else None,
                         is_leader=is_leader,
                         display_order=order,
                         active=True,
                     )
                 )
+            elif name == "Leader" and not self.db.query(group_models.GroupRole.id).filter_by(designation="main-leader").first():
+                existing.designation = "main-leader"
 
 
 def seed_reference_data() -> None:
