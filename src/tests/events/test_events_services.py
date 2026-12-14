@@ -931,3 +931,76 @@ def test_quick_reading_entry_saves_only_complete_batches_and_preserves_existing_
         router.create_readings(ministry.id, overlap, actor, events)
     assert exc.value.status_code == 409
     assert len(list(db.scalars(select(DutyAssignment)))) == 2
+
+
+def test_service_leader_replaces_linked_final_reader_without_ministry_write_scope(events, db):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from sqlalchemy import select
+    from src.app.access.models import PersonRole, Role
+    from src.app.access.service import bootstrap_superadmin
+    from src.app.departments.models.database.models import Department, DepartmentPerson
+    from src.app.events.models.events import OccurrencePlanItemInput
+    from src.app.rosters import router
+    from src.app.rosters.models import DutyAssignment
+
+    series = _sunday_service(events, db)
+    day = D(2027, 2, 7)
+    ministry = Department(name="Bible Readers")
+    leader = Person(first_name="Service", last_name="Leader")
+    reader = Person(first_name="Anna", last_name="Reader")
+    other = Person(first_name="Daniel", last_name="Reader")
+    guest = Person(first_name="Guest", last_name="Reader")
+    db.add_all([ministry, leader, reader, other, guest])
+    db.flush()
+    db.add(User(email="admin@flocki.org", first_name="Demo", last_name="Admin", password="test"))
+    db.flush()
+    bootstrap_superadmin(db)
+    role = db.scalar(select(Role).where(Role.key == "service-leader"))
+    db.add(PersonRole(person_id=leader.id, role_id=role.id))
+    db.add_all([DepartmentPerson(department_id=ministry.id, person_id=p.id) for p in (reader, other)])
+    slot = DutyAssignment(department_id=ministry.id, person_id=reader.id, label="Scripture reading",
+                          plan_item_kind="reading", service_series_id=series.id, service_original_date=day)
+    router.auto_accept(slot)
+    db.add(slot)
+    db.commit()
+    actor = SimpleNamespace(user_id=None, person_id=leader.id)
+    with pytest.raises(HTTPException) as e:
+        router.require_roster(db, actor, ministry.id, write=True)
+    assert e.value.status_code == 403
+    plan = events.save_plan(series.id, day, PlanInput(status="final", items=[
+        PlanItemInput(item_type="reading", scripture_reference="John 1:1–14"),
+        PlanItemInput(item_type="prayer", title="Prayer for the congregation"),
+    ]))
+    item_id = plan.items[0].id
+    options = router.service_reader_options(series.id, day, item_id, slot.id, actor, events)
+    assert {p["id"] for p in options["people"]} == {reader.id, other.id}
+    with pytest.raises(HTTPException) as e:
+        router.service_reader_options(series.id, day, item_id, slot.id, SimpleNamespace(user_id=None, person_id=guest.id), events)
+    assert e.value.status_code == 403
+    with pytest.raises(HTTPException) as e:
+        router.service_reader_options(series.id, day, plan.items[1].id, slot.id, actor, events)
+    assert e.value.status_code == 409
+    with pytest.raises(HTTPException) as e:
+        router.replace_service_reader(series.id, day, item_id, slot.id,
+                                      router.ReaderReplacement(revision=options["revision"], person_id=guest.id), actor, events)
+    assert e.value.status_code == 422
+    updated = router.replace_service_reader(series.id, day, item_id, slot.id,
+                                            router.ReaderReplacement(revision=options["revision"], person_id=other.id), actor, events)
+    assert updated.status == "final"
+    assert updated.items[0].id == item_id
+    assert updated.items[0].person_display_name == "Daniel Reader"
+    assert updated.items[1].id == plan.items[1].id
+    assert slot.person_id == other.id and slot.state == "published" and slot.response_source == "automatic"
+    with pytest.raises(HTTPException) as e:
+        router.replace_service_reader(series.id, day, item_id, slot.id,
+                                      router.ReaderReplacement(revision=options["revision"], person_id=reader.id), actor, events)
+    assert e.value.status_code == 409
+
+    # A one-service substitute needs neither membership nor a roster update.
+    saved = events.save_plan(series.id, day, PlanInput(status="final", items=[
+        OccurrencePlanItemInput(item_type="reading", person_id=guest.id),
+    ]), actor=actor, authorize=True)
+    assert saved.items[0].person_id == guest.id and saved.items[0].roster_assignment_id is None
+    assert events.get_plan(series.id, day).items[0].person_id == guest.id
+    assert slot.person_id == other.id
