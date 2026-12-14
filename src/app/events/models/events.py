@@ -200,6 +200,7 @@ class OccurrenceView(BaseModel):
     overridden_fields: List[str] = Field(default_factory=list)
     plan_state: Optional[Literal["not_started", "draft", "final"]] = None
     plan_item_count: int = 0
+    roster_duty_count: int = 0
 
 
 class PlanItemInput(BaseModel):
@@ -234,6 +235,7 @@ class AssignmentResponse(BaseModel):
 
 
 class OccurrencePlanItemInput(PlanItemInput):
+    roster_assignment_id: Optional[int] = Field(None, gt=0)
     assignment_response: Optional[AssignmentResponse] = None
 
     @model_validator(mode="before")
@@ -344,7 +346,17 @@ class ConfigureServiceLeaders(BaseModel):
 class ServiceLeaderAssignment(BaseModel):
     person_id: Optional[int] = Field(..., gt=0)
 
+class RosterDutyView(BaseModel):
+    id: int
+    label: str
+    ministry: str
+    person_id: Optional[int] = None
+    person_name: str
+    plan_item_kind: Optional[str] = None
+
+
 class PlanView(BaseModel):
+    roster_duties: List[RosterDutyView] = Field(default_factory=list)
     can_edit: bool = False
     can_edit_songs: bool = False
     can_finalise: bool = False

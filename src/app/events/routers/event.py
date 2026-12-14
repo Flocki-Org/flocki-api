@@ -1,3 +1,4 @@
+from src.app.rosters.service import with_roster_counts
 from src.app.sermons.access import get_sermon_actor
 import datetime
 import os
@@ -129,7 +130,7 @@ def list_events(
     if not has_global(db, current_user, "events.view") and not grant_scopes(db, current_user, "services.view"):
         forbid()
     rows = _handle(service.list_occurrences, start, end, type_id, group_id, include_cancelled, services_only)
-    return visible_occurrences(db, current_user, rows)
+    return with_roster_counts(db, visible_occurrences(db, current_user, rows))
 
 
 @router.post("/events", status_code=status.HTTP_201_CREATED, response_model=SeriesView)
@@ -269,7 +270,7 @@ def get_occurrence(series_id: int, original_date: datetime.date, service: EventS
     visible = visible_occurrences(service.dao.db, current_user, [row])
     if not visible:
         forbid()
-    return visible[0]
+    return with_roster_counts(db, visible)[0]
 
 
 @router.patch("/events/occurrences/{series_id}/{original_date}", response_model=OccurrenceView)
