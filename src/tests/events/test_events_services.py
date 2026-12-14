@@ -803,6 +803,47 @@ def test_roster_published_months_ahead_autolinks_first_draft(events, db):
     assert not after.roster_duties
 
 
+def test_final_plan_new_reading_uses_roster_and_reassignment_is_explicit(events, db):
+    from src.app.departments.models.database.models import Department
+    from src.app.events.models.events import OccurrencePlanItemInput
+    from src.app.rosters.models import DutyAssignment
+    from src.app.rosters.service import auto_accept
+
+    series = _sunday_service(events, db)
+    day = D(2027, 2, 7)
+    ministry = Department(name="Bible Readers")
+    reader = Person(first_name="Anna", last_name="Reader")
+    substitute = Person(first_name="Daniel", last_name="Reader")
+    db.add_all([ministry, reader, substitute])
+    db.flush()
+    events.save_plan(series.id, day, PlanInput(status="final", items=[PlanItemInput(item_type="prayer")]))
+    slot = DutyAssignment(department_id=ministry.id, person_id=reader.id, label="Scripture reading",
+                          plan_item_kind="reading", service_series_id=series.id, service_original_date=day)
+    auto_accept(slot)
+    db.add(slot)
+    db.commit()
+
+    saved = events.save_plan(series.id, day, PlanInput(status="final", items=[
+        PlanItemInput(item_type="prayer"), PlanItemInput(item_type="reading", scripture_reference="John 1:1–14"),
+    ]))
+    assert saved.status == "final"
+    assert saved.items[1].person_id == reader.id
+    assert saved.items[1].roster_assignment_id == slot.id
+
+    slot.person_id = substitute.id
+    db.commit()
+    after = events.get_plan(series.id, day)
+    assert after.items[1].person_id == reader.id
+    assert after.roster_duties[0].person_id == substitute.id
+    keep = OccurrencePlanItemInput(item_type="reading", person_id=reader.id, roster_assignment_id=slot.id)
+    assert events.save_plan(series.id, day, PlanInput(status="final", items=[keep])).items[0].person_id == reader.id
+    switch = keep.model_copy(update={"person_id": substitute.id})
+    replaced = events.save_plan(series.id, day, PlanInput(status="final", items=[switch]))
+    assert replaced.status == "final"
+    assert replaced.items[0].person_id == substitute.id
+    assert replaced.items[0].roster_assignment_id == slot.id
+
+
 def test_roster_leader_can_publish_own_ministry_without_directory_access(events, db):
     from types import SimpleNamespace
     from fastapi import HTTPException
@@ -839,9 +880,13 @@ def test_roster_leader_can_publish_own_ministry_without_directory_access(events,
     draft = router.create_slot(ministry.id, request, actor, events)
     assert draft["state"] == "draft"
     assert not events.get_plan(series.id, scheduled).roster_duties
+    events.save_plan(series.id, scheduled, PlanInput(status="final", items=[PlanItemInput(item_type="reading")]))
     result = router.publish(ministry.id, router.Batch(slots=[{"id": draft["id"], "revision": draft["revision"]}]), actor, events)
     assert result[0]["response_source"] == "automatic"
     assert events.get_plan(series.id, scheduled).roster_duties[0].person_id == reader.id
+    occurrence = events.dao.get_occurrence(series.id, scheduled)
+    assert occurrence.plan_status == "final"
+    assert events.dao.occurrence_items(occurrence.id)[0].person_id == reader.id
     moved = D(2026, 11, 2)
     events.update_occurrence(series.id, scheduled, UpdateOccurrence(date=moved))
     assert events.get_plan(series.id, moved).roster_duties[0].id == draft["id"]
