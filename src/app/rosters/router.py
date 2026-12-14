@@ -201,7 +201,7 @@ def _service_reader_context(service, actor, series_id, original_date, item_id, s
     require_plan(db, actor, plan, "services.edit")
     if plan.status == "final":
         require_plan(db, actor, plan, "services.finalise")
-    linked = next((item for item in plan.items if item.id == item_id and item.item_type == "reading"
+    linked = next((item for item in plan.items if item.id == item_id and item.item_type == "corporate_reading"
                    and item.roster_assignment_id == slot.id and not item.assigned_group_id), None)
     if linked is None:
         raise HTTPException(409, "This reading is no longer linked to that roster slot. Reload the plan.")
