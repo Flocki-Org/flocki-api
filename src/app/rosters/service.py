@@ -20,11 +20,18 @@ def auto_accept(assignment):
     assignment.responded_at = datetime.now(UTC).replace(tzinfo=None)
 
 
+def reading_item_kind(item):
+    # A legacy row explicitly linked to Bible Readers is already a corporate reading.
+    if item.item_type == "reading" and getattr(item, "roster_assignment_id", None):
+        return "corporate_reading"
+    return item.item_type
+
+
 def reading_match(items, assignments):
     """A singleton match only. Never infer a match from row order or title text."""
     slots = [slot for slot in assignments if slot.plan_item_kind == "reading" and slot.person_id
              and slot.response == "accepted"]
-    readings = [item for item in items if item.item_type == "reading"]
+    readings = [item for item in items if reading_item_kind(item) == "corporate_reading"]
     if len(slots) != 1 or len(readings) != 1:
         return None
     item = readings[0]
