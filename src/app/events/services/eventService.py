@@ -38,7 +38,7 @@ from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.people.models.database.models import Address, Person
 from src.app.people.models.people import ViewAddress
 from src.app.rosters.models import DutyAssignment
-from src.app.rosters.service import published_for_service, reading_match
+from src.app.rosters.service import published_for_service, reading_item_kind, reading_match
 from src.app.departments.models.database.models import Department
 from src.app.sermons.service import lock_occurrence, sync_plan_sermons
 
@@ -553,18 +553,31 @@ class EventService:
         active = {slot.id: slot for slot in duties if slot.plan_item_kind == "reading" and slot.response == "accepted"}
         used = set()
         # A stale link can be kept unchanged, but cannot be newly chosen.
+        previous_rows = self.dao.occurrence_items(occurrence.id)
         previous_links = {
             (item.roster_assignment_id, item.person_id)
-            for item in self.dao.occurrence_items(occurrence.id)
-            if item.item_type == "reading" and item.roster_assignment_id and item.person_id
+            for item in previous_rows
+            if reading_item_kind(item) == "corporate_reading" and item.roster_assignment_id and item.person_id
         }
         for item in payload.items:
+            # An already-open older web client omits this field for the new item type.
+            # Preserve the link only when it uniquely matches the same saved reading.
+            if item.item_type == "corporate_reading" and "roster_assignment_id" not in item.model_fields_set and item.person_id:
+                matching = [row for row in previous_rows if row.roster_assignment_id
+                            and reading_item_kind(row) == "corporate_reading" and row.person_id == item.person_id
+                            and (row.scripture_reference or "") == (item.scripture_reference or "")
+                            and (row.title or "") == (item.title or "")]
+                candidates = [candidate for candidate in payload.items if candidate.item_type == "corporate_reading"
+                              and candidate.person_id == item.person_id and (candidate.title or "") == (item.title or "")
+                              and (candidate.scripture_reference or "") == (item.scripture_reference or "")]
+                if len(matching) == len(candidates) == 1:
+                    item.roster_assignment_id = matching[0].roster_assignment_id
             if not item.roster_assignment_id:
                 continue
             slot = active.get(item.roster_assignment_id)
-            if (not slot or item.item_type != "reading" or item.person_id != slot.person_id
+            if (not slot or reading_item_kind(item) != "corporate_reading" or item.person_id != slot.person_id
                     or item.assigned_group_id or item.roster_assignment_id in used):
-                if (item.item_type == "reading" and not item.assigned_group_id
+                if (reading_item_kind(item) == "corporate_reading" and not item.assigned_group_id
                         and item.roster_assignment_id not in used
                         and (item.roster_assignment_id, item.person_id) in previous_links):
                     used.add(item.roster_assignment_id)
@@ -806,7 +819,7 @@ class EventService:
         return PlanItemView(
             id=item.id,
             position=item.position,
-            item_type=item.item_type,
+            item_type=reading_item_kind(item),
             title=sermon.title if sermon else item.title,
             sermon_id=sermon.id if sermon else None,
             sermon_revision=sermon.revision if sermon else None,
@@ -1106,7 +1119,7 @@ class EventService:
 
     def _clone_item(self, item):
         return models.ServicePlanItem(
-            item_type=item.item_type,
+            item_type=reading_item_kind(item),
             title=item.title,
             song_id=item.song_id,
             song_key=item.song_key,
