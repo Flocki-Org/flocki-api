@@ -34,6 +34,7 @@ from src.app.worship.services import lyric_index
 from src.app.sermons import router as sermons
 from src.app.search import router as global_search
 from src.app.notifications import router as notifications
+from src.app.rosters import router as ministry_rosters
 from src.app.notifications.service import install as install_notifications
 
 install_notifications(SessionLocal)
@@ -138,6 +139,7 @@ app.include_router(customField.router)
 app.include_router(member_maps.router)
 app.include_router(group.router)
 app.include_router(department.router)
+app.include_router(ministry_rosters.router)
 app.include_router(importer.router)
 
 app.add_middleware(

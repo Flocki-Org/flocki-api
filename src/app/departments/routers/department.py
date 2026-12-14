@@ -32,6 +32,9 @@ def list_departments(include_inactive: bool = False, service: DepartmentService 
 def create_department(payload: DepartmentInput, service: DepartmentService = Depends(DepartmentService),
                       current_user: User = Depends(get_current_user)):
     try:
+        if payload.leader_person_id:
+            from src.app.access.service import require_global
+            require_global(service.department_dao.db, current_user.person_id, "departments.assign_leaders", user_id=current_user.user_id)
         return service.create(payload)
     except NoPersonException as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))

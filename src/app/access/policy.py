@@ -20,6 +20,7 @@ PUBLIC = {
     ("GET", "/browser-auth/status"), ("POST", "/browser-auth/login"), ("POST", "/browser-auth/refresh"), ("POST", "/browser-auth/logout"),
 }
 INDEPENDENT = {
+    "src.app.rosters.router",
     "src.app.events.routers.event",
     "src.app.events.routers.handover",
     "src.app.events.routers.named_template",
@@ -34,6 +35,8 @@ INDEPENDENT = {
     "src.app.users.routers.user",
 }
 ROUTE_OVERRIDES = {
+    ("POST", "/departments/{department_id}/leaders"): "departments.assign_leaders",
+    ("DELETE", "/departments/{department_id}/leaders/{person_id}"): "departments.assign_leaders",
     ("PUT", "/people/{person_id}/home-address"): "authenticated",
     ("GET", "/people/{person_id}/home-address"): "authenticated",
     ("POST", "/groups/{group_id}/administrators"): "roles.assign",

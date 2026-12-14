@@ -1,0 +1,59 @@
+from datetime import UTC, datetime
+
+from sqlalchemy import func, select, tuple_
+
+from src.app.rosters.models import DutyAssignment
+
+
+def published_for_service(db, series_id, original_date):
+    return list(db.scalars(select(DutyAssignment).where(
+        DutyAssignment.service_series_id == series_id,
+        DutyAssignment.service_original_date == original_date,
+        DutyAssignment.state == "published",
+    ).order_by(DutyAssignment.id)))
+
+
+def auto_accept(assignment):
+    assignment.state = "published"
+    assignment.response = "accepted"
+    assignment.response_source = "automatic"
+    assignment.responded_at = datetime.now(UTC).replace(tzinfo=None)
+
+
+def reading_match(items, assignments):
+    """A singleton match only. Never infer a match from row order or title text."""
+    slots = [slot for slot in assignments if slot.plan_item_kind == "reading" and slot.person_id
+             and slot.response == "accepted"]
+    readings = [item for item in items if item.item_type == "reading"]
+    if len(slots) != 1 or len(readings) != 1:
+        return None
+    item = readings[0]
+    if item.person_id or (item.person_name or "").strip() or item.assigned_group_id:
+        return None
+    return item, slots[0]
+
+
+def with_roster_counts(db, occurrences):
+    keys = {(row.series_id, row.original_date) for row in occurrences if row.status != "cancelled"}
+    if not keys:
+        return occurrences
+    series, day = DutyAssignment.service_series_id, DutyAssignment.service_original_date
+    counts = {(series_id, original_day): count for series_id, original_day, count in db.execute(
+        select(series, day, func.count(DutyAssignment.id)).where(
+            DutyAssignment.state == "published", tuple_(series, day).in_(sorted(keys)),
+        ).group_by(series, day)
+    )}
+    for row in occurrences:
+        if row.status != "cancelled":
+            row.roster_duty_count = counts.get((row.series_id, row.original_date), 0)
+    return occurrences
+
+
+def led_ministry_ids(db, person_id):
+    if person_id is None:
+        return []
+    from src.app.departments.models.database.models import AppRole, Department, RoleAssignment
+    return sorted(set(db.scalars(select(AppRole.department_id).join(RoleAssignment).join(
+        Department, Department.id == AppRole.department_id,
+    ).where(RoleAssignment.person_id == person_id, RoleAssignment.scope_key == "ministry",
+            AppRole.kind == "ministry_leader", Department.active.is_(True)))))

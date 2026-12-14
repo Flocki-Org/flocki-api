@@ -758,3 +758,131 @@ def test_assignment_response_never_copies_to_templates_or_duplicated_plan(db, ev
     later = events.get_plan(series.id, D(2026, 11, 8))
     assert later.items[0].assignment_response is None
     assert later.items[0].leader_cue == "Pause."
+
+
+def test_roster_published_months_ahead_autolinks_first_draft(events, db):
+    from src.app.departments.models.database.models import Department
+    from src.app.rosters.models import DutyAssignment
+    from src.app.rosters.service import auto_accept
+
+    series = _sunday_service(events, db)
+    day = D(2027, 2, 7)
+    ministry = Department(name="Bible Readers")
+    reader = Person(first_name="Anna", last_name="Reader")
+    db.add_all([ministry, reader])
+    db.flush()
+    slot = DutyAssignment(department_id=ministry.id, person_id=reader.id, label="Scripture reading",
+                          plan_item_kind="reading", service_series_id=series.id, service_original_date=day)
+    db.add(slot)
+    auto_accept(slot)
+    db.commit()
+    assert slot.response == "accepted" and slot.response_source == "automatic"
+    assert not events.get_plan(series.id, day).initialised
+    assert events.get_plan(series.id, day).roster_duties[0].id == slot.id
+    plan = events.save_plan(series.id, day, PlanInput(items=[PlanItemInput(item_type="reading")]))
+    assert plan.items[0].person_id == reader.id
+    assert plan.items[0].roster_assignment_id == slot.id
+
+    manual = events.save_plan(series.id, day, PlanInput(items=[PlanItemInput(item_type="reading", person_name="Guest")]))
+    assert manual.items[0].person_name == "Guest"
+    assert manual.items[0].roster_assignment_id is None
+
+    multi = events.save_plan(series.id, day, PlanInput(items=[
+        PlanItemInput(item_type="reading"), PlanItemInput(item_type="reading"),
+    ]))
+    assert all(item.person_id is None for item in multi.items)
+
+    from src.app.events.models.events import OccurrencePlanItemInput
+    linked = OccurrencePlanItemInput(item_type="reading", person_id=reader.id, roster_assignment_id=slot.id)
+    final = events.save_plan(series.id, day, PlanInput(status="final", items=[linked]))
+    assert final.items[0].roster_assignment_id == slot.id
+    slot.state = "cancelled"
+    db.commit()
+    after = events.get_plan(series.id, day)
+    assert after.items[0].person_id == reader.id
+    assert not after.roster_duties
+
+
+def test_roster_leader_can_publish_own_ministry_without_directory_access(events, db):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from src.app.departments.models.database.models import AppRole, Department, DepartmentPerson, RoleAssignment
+    from src.app.rosters import router
+
+    ministry = Department(name="Bible Readers")
+    other = Department(name="Hospitality")
+    leader = Person(first_name="Roster", last_name="Leader")
+    reader = Person(first_name="Rostered", last_name="Reader")
+    unlisted = Person(first_name="Other", last_name="Person")
+    db.add_all([ministry, other, leader, reader, unlisted])
+    db.flush()
+    role = AppRole(name="Reader Lead", kind="ministry_leader", department_id=ministry.id)
+    db.add(role)
+    db.flush()
+    db.add_all([
+        RoleAssignment(role_id=role.id, person_id=leader.id, scope_key="ministry"),
+        DepartmentPerson(department_id=ministry.id, person_id=reader.id),
+    ])
+    db.commit()
+    actor = SimpleNamespace(user_id=101, person_id=leader.id)
+    assert router.accessible_rosters(actor, events) == [{"id": ministry.id, "name": "Bible Readers"}]
+    series = _sunday_service(events, db, recurrence=None)
+    scheduled = D(2026, 11, 1)
+    request = router.DutyInput(label="Reading", service_series_id=series.id, service_original_date=scheduled,
+                               person_id=reader.id, plan_item_kind="reading")
+    with pytest.raises(HTTPException) as exc:
+        router.create_slot(other.id, request, actor, events)
+    assert exc.value.status_code == 403
+    with pytest.raises(HTTPException) as exc:
+        router.create_slot(ministry.id, request.model_copy(update={"person_id": unlisted.id}), actor, events)
+    assert exc.value.status_code == 422
+    draft = router.create_slot(ministry.id, request, actor, events)
+    assert draft["state"] == "draft"
+    assert not events.get_plan(series.id, scheduled).roster_duties
+    result = router.publish(ministry.id, router.Batch(slots=[{"id": draft["id"], "revision": draft["revision"]}]), actor, events)
+    assert result[0]["response_source"] == "automatic"
+    assert events.get_plan(series.id, scheduled).roster_duties[0].person_id == reader.id
+    moved = D(2026, 11, 2)
+    events.update_occurrence(series.id, scheduled, UpdateOccurrence(date=moved))
+    assert events.get_plan(series.id, moved).roster_duties[0].id == draft["id"]
+
+
+def test_quick_reading_entry_saves_only_complete_batches_and_preserves_existing_rosters(events, db):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from sqlalchemy import select
+    from src.app.departments.models.database.models import AppRole, Department, DepartmentPerson, RoleAssignment
+    from src.app.rosters import router
+    from src.app.rosters.models import DutyAssignment
+
+    ministry = Department(name="Bible Readers")
+    leader = Person(first_name="Roster", last_name="Leader")
+    reader = Person(first_name="Rostered", last_name="Reader")
+    outsider = Person(first_name="Not", last_name="Rostered")
+    db.add_all([ministry, leader, reader, outsider])
+    db.flush()
+    role = AppRole(name="Readings Coordinator", kind="ministry_leader", department_id=ministry.id)
+    db.add(role)
+    db.flush()
+    db.add_all([
+        RoleAssignment(role_id=role.id, person_id=leader.id, scope_key="ministry"),
+        DepartmentPerson(department_id=ministry.id, person_id=reader.id),
+    ])
+    db.commit()
+    actor = SimpleNamespace(user_id=102, person_id=leader.id)
+    series = _sunday_service(events, db)
+    def reading(day, person_id=reader.id):
+        return {"service_series_id": series.id, "service_original_date": day, "person_id": person_id}
+    invalid = router.QuickReadings(readings=[reading(D(2026, 11, 1)), reading(D(2026, 11, 8), outsider.id)])
+    with pytest.raises(HTTPException) as exc:
+        router.create_readings(ministry.id, invalid, actor, events)
+    assert exc.value.status_code == 422
+    assert not list(db.scalars(select(DutyAssignment)))
+    valid = router.QuickReadings(readings=[reading(D(2026, 11, 1)), reading(D(2027, 2, 7))])
+    saved = router.create_readings(ministry.id, valid, actor, events)
+    assert [row["state"] for row in saved] == ["draft", "draft"]
+    overlap = router.QuickReadings(readings=[reading(D(2026, 11, 8)), reading(D(2027, 2, 7))])
+    with pytest.raises(HTTPException) as exc:
+        router.create_readings(ministry.id, overlap, actor, events)
+    assert exc.value.status_code == 409
+    assert len(list(db.scalars(select(DutyAssignment)))) == 2

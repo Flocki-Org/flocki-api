@@ -1,7 +1,7 @@
 import datetime
 
 from fastapi import Depends
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.exc import IntegrityError
 
 from src.app.events import recurrence
@@ -26,6 +26,7 @@ from src.app.events.models.events import (
     PlanItemView,
     ServiceItemAssignee,
     PlanView,
+    RosterDutyView,
     RecurrenceInput,
     RecurrenceView,
     SeriesView,
@@ -36,6 +37,9 @@ from src.app.events.models.events import (
 from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.people.models.database.models import Address, Person
 from src.app.people.models.people import ViewAddress
+from src.app.rosters.models import DutyAssignment
+from src.app.rosters.service import published_for_service, reading_match
+from src.app.departments.models.database.models import Department
 from src.app.sermons.service import lock_occurrence, sync_plan_sermons
 
 MAX_WINDOW_DAYS = 400
@@ -191,9 +195,11 @@ class EventService:
         before = schedule_snapshot(self, series) if set(changes) & {"start_date", "start_time", "end_time", "all_day"} else {}
         if not series.frequency and "start_date" in changes:
             saved = self.dao.get_occurrence(series.id, series.start_date)
-            if saved is not None and changes["start_date"]:
-                saved.original_date = changes["start_date"]
-                saved.moved_to_date = None
+            if changes["start_date"] and changes["start_date"] != series.start_date:
+                self._move_rostered_date(series.id, series.start_date, changes["start_date"])
+                if saved is not None:
+                    saved.original_date = changes["start_date"]
+                    saved.moved_to_date = None
         self._apply_series_changes(series, changes)
         self.dao.flush()
         self._clear_overrides(self.dao.occurrences_for_series(series.id), changes)
@@ -516,6 +522,27 @@ class EventService:
                 if payload.worship_team_group_id and (team is None or team.status != "active"):
                     raise InvalidEventException("Choose an active group for the worship team")
                 occurrence.worship_team_group_id = payload.worship_team_group_id
+        duties = published_for_service(self.dao.db, series.id, original_date)
+        active = {slot.id: slot for slot in duties if slot.plan_item_kind == "reading" and slot.response == "accepted"}
+        used = set()
+        for item in payload.items:
+            if not item.roster_assignment_id:
+                continue
+            slot = active.get(item.roster_assignment_id)
+            if (not slot or item.item_type != "reading" or item.person_id != slot.person_id
+                    or item.assigned_group_id or item.roster_assignment_id in used):
+                if payload.status == "final":
+                    raise InvalidEventException("A roster assignment changed. Reopen the draft and check the reader before finalising.")
+                if not slot or item.person_id != slot.person_id:
+                    item.person_id = None
+                item.roster_assignment_id = None
+                continue
+            used.add(slot.id)
+        if payload.status == "draft" and occurrence.status != "cancelled" and full_editor:
+            matched = reading_match(payload.items, duties)
+            if matched:
+                item, slot = matched
+                item.person_id, item.roster_assignment_id = slot.person_id, slot.id
         new_items = [self._new_item(item) for item in payload.items]
         sync_plan_sermons(self.dao.db, occurrence, payload.items, new_items, actor, full_editor=full_editor)
         for incoming, item in zip(payload.items, new_items):
@@ -692,7 +719,28 @@ class EventService:
                 cursor += datetime.timedelta(minutes=minutes)
             item_views.append(item_view)
         leader = self.dao.db.get(Person, occurrence.service_leader_id) if occurrence and occurrence.service_leader_id else None
+        duties = published_for_service(self.dao.db, series.id, original_date) if view.status != "cancelled" else []
+        if status == "draft":
+            available = {slot.id: slot for slot in duties if slot.plan_item_kind == "reading" and slot.response == "accepted"}
+            for item in item_views:
+                if item.roster_assignment_id:
+                    slot = available.get(item.roster_assignment_id)
+                    if slot is None or slot.person_id != item.person_id:
+                        item.roster_assignment_id = item.person_id = item.person_display_name = item.assignment_response = None
+            matched = reading_match(item_views, duties)
+            if matched:
+                item, slot = matched
+                item.person_id, item.roster_assignment_id = slot.person_id, slot.id
+                item.person_display_name = _person_name(self.dao.db.get(Person, slot.person_id))
+        roster_views = [RosterDutyView(
+            id=slot.id, label=slot.label, ministry=self.dao.db.get(Department, slot.department_id).name,
+            person_id=slot.person_id,
+            person_name=(_person_name(self.dao.db.get(Person, slot.person_id)) or "Reader") if slot.person_id
+                else self.dao.db.get(Group, slot.group_id).name,
+            plan_item_kind=slot.plan_item_kind,
+        ) for slot in duties]
         return PlanView(occurrence=view, initialised=initialised, service_leader=self._service_leader_person(leader),
+                        roster_duties=roster_views,
                         service_theme=occurrence.service_theme if occurrence else None,
                         worship_team_group_id=team.id if team else None,
                         worship_team_group_name=team.name if team else None,
@@ -750,6 +798,7 @@ class EventService:
             notes=sermon.service_notes if sermon else item.notes,
             leader_cue=item.leader_cue,
             assignment_response=response,
+            roster_assignment_id=item.roster_assignment_id,
             song_name=song.name if song else None,
             song_ccli_number=song.ccli_number if song else None,
             song_default_key=song.song_key if song else None,
@@ -757,6 +806,12 @@ class EventService:
         )
 
     # Internals
+
+    def _move_rostered_date(self, series_id, source, target):
+        self.dao.db.execute(update(DutyAssignment).where(
+            DutyAssignment.service_series_id == series_id,
+            DutyAssignment.service_original_date == source,
+        ).values(service_original_date=target, revision=DutyAssignment.revision + 1))
 
     def _update_once_off(self, series, changes):
         if "date" in changes:
@@ -766,6 +821,7 @@ class EventService:
         before = schedule_snapshot(self, series) if set(changes) & {"start_date", "start_time", "end_time", "all_day"} else {}
         self._apply_series_changes(series, changes)
         if series.start_date != previous_start and not series.frequency:
+            self._move_rostered_date(series.id, previous_start, series.start_date)
             saved = self.dao.get_occurrence(series.id, previous_start)
             if saved is not None:
                 saved.original_date = series.start_date
@@ -832,6 +888,10 @@ class EventService:
         self._copy_template(series.id, created.id)
         for occurrence in self.dao.occurrences_for_series(series.id, from_date=original_date):
             occurrence.series_id = created.id
+        self.dao.db.execute(update(DutyAssignment).where(
+            DutyAssignment.service_series_id == series.id,
+            DutyAssignment.service_original_date >= original_date,
+        ).values(service_series_id=created.id, revision=DutyAssignment.revision + 1))
         self.dao.flush()
         self._clear_overrides(self.dao.occurrences_for_series(created.id), changes)
         self._drop_unscheduled(created)
