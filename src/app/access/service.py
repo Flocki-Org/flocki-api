@@ -181,6 +181,13 @@ def bootstrap_superadmin(db: Session, user_id: int | None = None):
         # Select one role at a time and reconcile managed grants as defaults evolve.
         role = db.scalar(select(Role).where(Role.key == key))
         if role is None:
+            # A locally created office role keeps its name, assignments and grants.
+            # Allocate a distinct display name for the built-in designation.
+            if key in {"elder", "deacon"}:
+                suffix = 1
+                while db.scalar(select(Role.id).where(Role.name_key == name.casefold())) is not None:
+                    suffix += 1
+                    name = f"{STARTER_ROLES[key][0]} (office {suffix})"
             role = Role(key=key, name=name, name_key=name.casefold(), description=description, system=True)
             db.add(role)
         if key == SUPERADMIN:
@@ -319,6 +326,8 @@ def set_person_roles(db, actor, person_id, ids) -> PersonAccessView:
     superadmin_actor = is_superadmin(db, actor.person_id)
     removed, added = before.keys() - after.keys(), after.keys() - before.keys()
     for role in [*(before[i] for i in removed), *(after[i] for i in added)]:
+        if role.key in {"elder", "deacon"} and not superadmin_actor:
+            raise HTTPException(403, "Only a Superadmin may designate an elder or deacon")
         if role.key == SUPERADMIN and not superadmin_actor:
             raise HTTPException(403, "Only a Superadmin may change Superadmin grants")
         _has_ceiling(db, actor.person_id, role.grants, actor_user_id=actor.user_id)
@@ -370,6 +379,8 @@ def set_standalone_roles(db, actor, user_id: int, ids: list[int]) -> StandaloneA
     roles = list(db.scalars(select(Role).where(Role.id.in_(ids))))
     if len(roles) != len(ids):
         raise HTTPException(422, "Unknown role")
+    if any(role.key in {"elder", "deacon"} for role in roles):
+        raise HTTPException(409, "Designate elders and deacons on their People record.")
     if any(role.key == SUPERADMIN for role in roles):
         raise HTTPException(409, "Superadmin requires a linked People record.")
     if any(not any(g.scope == "global" for g in role.grants) for role in roles):

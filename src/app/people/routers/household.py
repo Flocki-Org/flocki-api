@@ -13,7 +13,10 @@ from ...media.services.mediaService import NoMediaItemException
 from ...users.models.user import User
 from ...users.routers.login import get_current_user
 
-router = APIRouter(tags=['Household'])
+from src.app.access.people_privacy import DirectoryRoute
+from src.app.access.service import require_global
+
+router = APIRouter(tags=['Household'], route_class=DirectoryRoute)
 
 @router.get('/households', response_model=Page[ViewHousehold])
 def get_households(page: int = 1, page_size:int = 10, household_service: HouseholdService = Depends(HouseholdService), current_user: User = Depends(get_current_user)):
@@ -47,6 +50,8 @@ def get_household(id: int, household_service: HouseholdService = Depends(Househo
 def add_household(household: CreateHousehold, household_service: HouseholdService = Depends(HouseholdService), current_user: User = Depends(get_current_user)):
     #add household entity to database
     try:
+        if "address_id" in household.model_fields_set:
+            require_global(household_service.household_DAO.db, current_user.person_id, "addresses.edit", user_id=current_user.user_id)
         return household_service.add_household(household)
     except NoPersonException as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=e.args[0])
@@ -56,6 +61,8 @@ def add_household(household: CreateHousehold, household_service: HouseholdServic
 @router.put('/households', response_model=ViewHousehold)
 def update_household(id: int, household: UpdateHousehold, household_service: HouseholdService = Depends(HouseholdService), current_user: User = Depends(get_current_user)):
     try:
+        if "address_id" in household.model_fields_set:
+            require_global(household_service.household_DAO.db, current_user.person_id, "addresses.edit", user_id=current_user.user_id)
         return household_service.update_household(id, household)
     except NoHouseholdException as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Household with that id does not exist")

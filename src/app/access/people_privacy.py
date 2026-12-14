@@ -2,8 +2,8 @@
 import json
 
 from fastapi.routing import APIRoute
-from starlette.responses import JSONResponse
 
+from src.app.people.models.people import UpdatePerson
 from src.app.access.service import require_global
 
 SENSITIVE_FIELDS = {
@@ -13,6 +13,8 @@ SENSITIVE_FIELDS = {
 
 
 def check_private_write(db, actor, profile):
+    if "addresses" in profile.model_fields_set and (profile.addresses or isinstance(profile, UpdatePerson)):
+        require_global(db, actor.person_id, "addresses.edit", user_id=actor.user_id)
     if SENSITIVE_FIELDS.intersection(profile.model_fields_set):
         require_global(db, actor.person_id, "people.sensitive_edit", user_id=actor.user_id)
 
@@ -25,6 +27,25 @@ def _redact(value):
     return value
 
 
+def redact_addresses(value, allowed_people):
+    if isinstance(value, list):
+        return [redact_addresses(item, allowed_people) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = dict(value)
+    if "addresses" in result:
+        if result.get("id") in allowed_people:
+            result["addresses"] = [address for address in result["addresses"] if address.get("type") == "home"]
+            result["can_edit_home_address"] = True
+        else:
+            result["addresses"] = []
+            result["can_edit_home_address"] = False
+    if "leader" in result and "people" in result:
+        # A household has its own access boundary. Scoped leaders use the member endpoint.
+        result["address"] = None
+    return {key: redact_addresses(item, allowed_people) for key, item in result.items()}
+
+
 class DirectoryRoute(APIRoute):
     def get_route_handler(self):
         handle = super().get_route_handler()
@@ -32,12 +53,16 @@ class DirectoryRoute(APIRoute):
         async def handler(request):
             response = await handle(request)
             actor = getattr(request.state, "access_actor", None)
-            if actor is None or not isinstance(response, JSONResponse) or response.status_code >= 400 or not response.body:
+            if actor is None or response.headers.get("content-type", "").split(";")[0] != "application/json" or response.status_code >= 400 or not response.body:
                 return response
             # Authorization result was computed in the sync request dependency.
+            data = json.loads(response.body)
             if not getattr(request.state, "directory_private_view", False):
-                response.body = response.render(_redact(json.loads(response.body)))
-                response.headers["Content-Length"] = str(len(response.body))
+                data = _redact(data)
+            if not getattr(request.state, "address_view", False):
+                data = redact_addresses(data, getattr(request.state, "study_people", set()))
+            response.body = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+            response.headers["Content-Length"] = str(len(response.body))
             response.headers["Cache-Control"] = "private, no-store"
             return response
 

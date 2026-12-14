@@ -32,7 +32,7 @@ class TestPortal:
     def __init__(self, app):
         self.app = app
 
-    def request(self, method, path, *, headers=None, json=None, data=None):
+    def request(self, method, path, *, headers=None, json=None, data=None, params=None):
         body = b""
         request_headers = dict(headers or {})
         if json is not None:
@@ -55,7 +55,7 @@ class TestPortal:
             result.append(message)
 
         asyncio.run(self.app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
-                              "scheme": "http", "path": path, "root_path": "", "query_string": b"",
+                              "scheme": "http", "path": path, "root_path": "", "query_string": urlencode(params or {}).encode(),
                               "headers": [(key.lower().encode(), value.encode()) for key, value in request_headers.items()],
                               "method": method, "server": ("localhost", 80), "client": ("localhost", 0)}, receive, send))
         raw = b"".join(segment.get("body", b"") for segment in result)

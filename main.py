@@ -19,6 +19,7 @@ from src.app.customfields.routers import customField
 from src.app.dashboard.routers import dashboard
 from src.app.departments.routers import department
 from src.app.events.routers import event, handover, named_template, planning_reference, planning_songs
+from src.app.groups import member_maps
 from src.app.groups.routers import group
 from src.app.imports.routers import importer
 from src.app.people.routers import address, catalogue, household, person
@@ -134,6 +135,7 @@ app.include_router(song.router)
 app.include_router(booklet.router)
 app.include_router(dashboard.router)
 app.include_router(customField.router)
+app.include_router(member_maps.router)
 app.include_router(group.router)
 app.include_router(department.router)
 app.include_router(importer.router)

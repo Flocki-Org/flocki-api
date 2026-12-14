@@ -27,10 +27,12 @@ class GroupDAO:
         return options
 
     def search(self, params, name=None, category_id=None, status=None, include_members=False,
-               department_id=None, unassigned=False):
+               department_id=None, unassigned=False, allowed_ids=None):
         from fastapi_pagination.ext.sqlalchemy import paginate
 
         query = self.db.query(models.Group).options(*self._group_options(include_members))
+        if allowed_ids is not None:
+            query = query.filter(models.Group.id.in_(allowed_ids))
         if name:
             query = query.filter(models.Group.name.ilike(f"%{name}%"))
         if category_id:

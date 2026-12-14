@@ -3,6 +3,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from src.app.access.group_scope import administered_groups, study_groups, study_people
 from src.app.access.service import is_superadmin, require_global, scopes_for
 from src.app.database import get_db
 from src.app.events.models.database.models import EventOccurrence, EventSeries
@@ -27,11 +28,22 @@ INDEPENDENT = {
     "src.app.sermons.router",
     "src.app.notifications.router",
     "src.app.access.router",
+    "src.app.groups.member_maps",
     "src.app.users.routers.account",
     "src.app.users.routers.profile",
     "src.app.users.routers.user",
 }
 ROUTE_OVERRIDES = {
+    ("PUT", "/people/{person_id}/home-address"): "authenticated",
+    ("GET", "/people/{person_id}/home-address"): "authenticated",
+    ("POST", "/groups/{group_id}/administrators"): "roles.assign",
+    ("DELETE", "/groups/{group_id}/administrators/{person_id}"): "roles.assign",
+    ("POST", "/groups/roles"): "roles.assign",
+    ("PUT", "/groups/roles/{role_id}"): "roles.assign",
+    ("DELETE", "/groups/roles/{role_id}"): "roles.assign",
+    ("POST", "/groups/{group_id}/members"): "member_change",
+    ("PUT", "/groups/{group_id}/members/{person_id}"): "member_change",
+    ("DELETE", "/groups/{group_id}/members/{person_id}"): "member_change",
     ("POST", "/songs/service-suggestions"): "songs.view",
     ("POST", "/song-booklets"): "song_sheets.view",
     ("GET", "/export_songs"): "song_usage.export",
@@ -119,6 +131,9 @@ def enforce_access(request: Request, db: Session = Depends(get_db), auth: AuthSe
     if request.method == "POST":
         db.info["notification_endpoint"] = getattr(route.endpoint, "__name__", None)
     if module.startswith("src.app.people.routers."):
+        request.state.address_view = "global" in scopes_for(db, actor.person_id, "addresses.view", user_id=actor.user_id)
+        request.state.study_people = study_people(db, actor.person_id) if not request.state.address_view else set()
+
         request.state.directory_private_view = "global" in scopes_for(db, actor.person_id, "people.sensitive_view", user_id=actor.user_id)
     if permission in {"authenticated", "independent"}:
         return
@@ -126,8 +141,24 @@ def enforce_access(request: Request, db: Session = Depends(get_db), auth: AuthSe
         raise HTTPException(403, "Access is not configured for this action")
     if is_superadmin(db, actor.person_id):
         return
+    if permission == "groups.view" and request.method == "GET" and "global" not in scopes_for(db, actor.person_id, permission, user_id=actor.user_id):
+        visible = study_groups(db, actor.person_id) | administered_groups(db, actor.person_id)
+        group_id = request.path_params.get("group_id")
+        if visible and (path in {"/groups", "/groups/roles"} or group_id and str(group_id).isdigit() and int(group_id) in visible):
+            return
+    if path == "/addresses/suggest" and study_groups(db, actor.person_id):
+        return
+    if permission == "roles.assign" and path.startswith("/groups/"):
+        require_global(db, actor.person_id, "groups.assign_leaders", user_id=actor.user_id)
+    if path.startswith("/addresses") and request.method in {"PUT", "POST"}:
+        require_global(db, actor.person_id, "addresses.view", user_id=actor.user_id)
+    if permission == "member_change":
+        # The handler checks the old and requested membership roles.
+        return
+    if permission == "people.lookup" and administered_groups(db, actor.person_id):
+        return
     if permission == "people.lookup" and any("global" in scopes_for(db, actor.person_id, grant, user_id=actor.user_id) for grant in
-        ("people.view", "users.invite", "roles.view", "roles.assign")):
+        ("people.lookup", "people.view", "users.invite", "roles.view", "roles.assign")):
         return
     if permission == "groups.lookup" and "global" in scopes_for(db, actor.person_id, "groups.view", user_id=actor.user_id):
         return

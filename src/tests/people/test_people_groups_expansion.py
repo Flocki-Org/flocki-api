@@ -389,3 +389,17 @@ def test_elvanto_household_address_imports_and_updates(services):
     assert db.query(Address).count() == 1
     assert address.street_number == "14"
     assert float(address.latitude) == pytest.approx(-33.92)
+
+
+def test_ministry_members_are_unique_across_active_groups(services):
+    person = services["people"].create_person(CreatePerson(first_name="Alex", last_name="Member"))
+    groups, departments = services["groups"], services["departments"]
+    ministry = departments.create(DepartmentInput(name="Studies", group_names=["Tuesday", "Thursday"]))
+    first, second = ministry.groups
+    for study in (first, second):
+        groups.add_member(study.id, AddGroupMember(person_id=person.id, role_name="Member"))
+    assert [member.person_id for member in departments.get(ministry.id).members] == [person.id]
+    groups.remove_member(first.id, person.id)
+    assert [member.person_id for member in departments.get(ministry.id).members] == [person.id]
+    groups.archive(second.id)
+    assert departments.get(ministry.id).members == []

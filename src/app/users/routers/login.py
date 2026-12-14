@@ -154,6 +154,8 @@ class CurrentAccount(BaseModel):
     grants: list[dict]
     roles: list[dict]
     superadmin: bool
+    led_study_ids: list[int] = []
+    administered_group_ids: list[int] = []
     avatar_version: str | None = None
 
 
@@ -166,11 +168,14 @@ def auth_me(response: Response, actor: TokenData = Depends(get_current_user), au
     if not user or not user.enabled:
         raise invalid_credentials()
     db = auth_service.user_DAO.db
+    from src.app.access.group_scope import administered_groups, study_groups
     return CurrentAccount(
         user=auth_service.user_factory.create_display_user_from_user_entity(user),
         person=auth_service.linked_person(user),
         grants=[grant.model_dump() for grant in load_grants(db, user.person_id, user_id=user.id)],
         roles=[role.model_dump() for role in load_roles(db, user.person_id, user_id=user.id)],
         superadmin=is_superadmin(db, user.person_id),
+        led_study_ids=sorted(study_groups(db, user.person_id)),
+        administered_group_ids=sorted(administered_groups(db, user.person_id)),
         avatar_version=db.scalar(select(ProfileAvatar.version).where(ProfileAvatar.user_id == user.id)),
     )

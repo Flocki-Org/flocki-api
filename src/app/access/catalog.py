@@ -25,6 +25,7 @@ EXTRAS = {
     "people.sensitive_view": "View pastoral and sensitive personal information",
     "people.sensitive_edit": "Edit pastoral and sensitive personal information",
     "people.lookup": "Look up a person by name for planning",
+    "groups.assign_leaders": "Assign and remove group leaders",
     "groups.lookup": "Look up a group by name for planning",
     "services.finalise": "Mark a service plan final",
     "service_templates.use": "Use a template in an editable service plan",
@@ -69,10 +70,11 @@ def grant(*keys, scope="global"):
 
 STARTER_ROLES = {
     "superadmin": ("Superadmin", "Full access, including administration and private material.", ()),
+    "elder": ("Elder", "Appoint leaders across groups.", grant("groups.view", "people.lookup", "groups.assign_leaders")),
+    "deacon": ("Deacon", "Appoint leaders across groups.", grant("groups.view", "people.lookup", "groups.assign_leaders")),
     "church-office": ("Church Office", "Manage the directory, groups and calendar.", grant(
         "people.view", "people.create", "people.edit",
         "households.view", "households.create", "households.edit",
-        "addresses.view", "addresses.create", "addresses.edit",
         "groups.view", "groups.create", "groups.edit",
         "departments.view", "departments.create", "departments.edit", "events.view", "events.create", "events.edit",
         "custom_fields.view", "church.view", "dashboard.view",

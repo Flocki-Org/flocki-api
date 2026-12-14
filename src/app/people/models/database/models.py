@@ -41,6 +41,7 @@ Index("ix_household_people_person", HouseholdPerson.c.person_id)
 class Person(Base):
     __tablename__ = "people"
     id = Column(Integer, primary_key=True, index=True)
+    exclude_from_member_maps = Column(Boolean, default=False)
     first_name = Column(String)
     last_name = Column(String)
     preferred_name = Column(String)

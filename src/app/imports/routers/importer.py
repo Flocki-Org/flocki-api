@@ -19,6 +19,11 @@ def import_elvanto(bundle: ImportBundle, service: ImportService = Depends(Import
     The same external ids can be submitted again. Existing rows are updated and
     unknown source fields are stored with the external reference.
     """
+    from src.app.access.service import require_global
+    if any(row.address for row in bundle.households):
+        require_global(service.db, current_user.person_id, "addresses.edit", user_id=current_user.user_id)
+    if bundle.memberships:
+        require_global(service.db, current_user.person_id, "groups.assign_leaders", user_id=current_user.user_id)
     return service.import_bundle(bundle)
 
 

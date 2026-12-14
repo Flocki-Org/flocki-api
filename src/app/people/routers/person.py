@@ -1,3 +1,8 @@
+from src.app.database import get_db
+from src.app.people.models.people import CreateAddress, ViewAddress
+from src.app.people.models.database.models import Address, PeopleAddress
+from src.app.people.factories.addressFactory import AddressFactory
+
 from src.app.access.people_privacy import DirectoryRoute, check_private_write
 from src.app.access.service import lock_access_changes, protect_last_superadmin_person
 import datetime
@@ -241,3 +246,53 @@ def find_people_with_anniversary_before_given_date(date: datetime.date,
                                                    people_service: PeopleService = Depends(PeopleService),
                                                    current_user: User = Depends(get_current_user)):
     return people_service.find_people_with_anniversary_before_given_date(date)
+
+
+def _home_address_subject(db, actor, person_id, permission, *, lock=False):
+    from sqlalchemy import select
+    from src.app.access.group_scope import study_people
+    from src.app.access.service import scopes_for
+    from src.app.people.models.database.models import Person
+
+    if ("global" not in scopes_for(db, actor.person_id, permission, user_id=actor.user_id)
+            and person_id not in study_people(db, actor.person_id)):
+        raise HTTPException(403, "Address permission required for this person")
+    query = select(Person).where(Person.id == person_id)
+    person = db.scalar(query.with_for_update() if lock else query)
+    if person is None:
+        raise HTTPException(404, "Person not found")
+    return person
+
+
+def _personal_home(db, person_id):
+    return db.query(PeopleAddress).join(Address).filter(
+        PeopleAddress.person_id == person_id, Address.type == "home"
+    ).order_by(PeopleAddress.id).first()
+
+
+@router.get("/people/{person_id}/home-address", response_model=ViewAddress | None)
+def home_address(person_id: int, db=Depends(get_db), actor=Depends(get_current_user)):
+    person = _home_address_subject(db, actor, person_id, "addresses.view")
+    link = _personal_home(db, person.id)
+    if link:
+        return AddressFactory().create_address_from_address_entity(link.address)
+    for household in sorted(person.households, key=lambda row: row.id):
+        if household.address:
+            return AddressFactory().create_address_from_address_entity(household.address)
+    return None
+
+
+@router.put("/people/{person_id}/home-address", status_code=204)
+def set_home_address(person_id: int, payload: CreateAddress, db=Depends(get_db), actor=Depends(get_current_user)):
+    person = _home_address_subject(db, actor, person_id, "addresses.edit", lock=True)
+    if not payload.country.strip() or not any(field.strip() for field in (payload.street, payload.suburb, payload.city)):
+        raise HTTPException(422, "Enter a country and a street, suburb or city")
+    # Replace this person's link atomically. A shared address may belong to another household.
+    address = AddressFactory().create_address_entity_from_address(payload)
+    address.type = "home"
+    link = _personal_home(db, person.id)
+    if link is None:
+        link = PeopleAddress(person_id=person.id)
+        db.add(link)
+    link.address = address
+    db.commit()
