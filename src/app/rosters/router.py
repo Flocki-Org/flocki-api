@@ -7,12 +7,15 @@ from sqlalchemy import or_, select
 
 from src.app.access.service import is_superadmin, scopes_for
 from src.app.departments.models.database.models import AppRole, Department, DepartmentPerson, RoleAssignment
+from src.app.events.models.events import PlanView
+from src.app.events.permissions import plan_capabilities, require_plan
 from src.app.events.routers.event import _handle
 from src.app.events.services.eventService import EventService
 from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.people.models.database.models import Person
 from src.app.rosters.models import DutyAssignment
 from src.app.rosters.service import auto_accept
+from src.app.sermons.service import lock_occurrence
 from src.app.users.routers.login import get_current_user
 
 router = APIRouter(prefix="/ministry-rosters", tags=["Ministry rosters"])
@@ -155,6 +158,98 @@ def roster(department_id: int, start: date, end: date, actor=Depends(get_current
             select(Group).where(Group.id.in_(ministry_groups(department_id))).order_by(Group.name))] if editor else [],
         "slots": [view(db, row) for row in slots if editor or row.state == "published"],
     }
+
+
+class ReaderReplacement(BaseModel):
+    revision: int = Field(gt=0)
+    person_id: int = Field(gt=0)
+
+
+def _service_reader_context(service, actor, series_id, original_date, item_id, slot_id, *, lock=False):
+    """Service editors may change this linked reading, not the wider ministry roster."""
+    db = service.dao.db
+    plan = _handle(service.get_plan, series_id, original_date)
+    require_plan(db, actor, plan)
+    require_plan(db, actor, plan, "services.edit")
+    if plan.status == "final":
+        require_plan(db, actor, plan, "services.finalise")
+    if not plan.initialised or plan.occurrence.status == "cancelled":
+        raise HTTPException(409, "Choose a saved reading on an active service")
+
+    slot_query = select(DutyAssignment).join(Department).where(
+        DutyAssignment.id == slot_id, DutyAssignment.service_series_id == series_id,
+        DutyAssignment.service_original_date == original_date, DutyAssignment.plan_item_kind == "reading",
+        DutyAssignment.state == "published", DutyAssignment.response == "accepted",
+        Department.active.is_(True),
+    )
+    if lock:
+        # Match roster publishing's lock order: assignment, then occurrence.
+        slot_query = slot_query.with_for_update(of=DutyAssignment).execution_options(populate_existing=True)
+    slot = db.scalar(slot_query)
+    if not slot or not slot.person_id:
+        raise HTTPException(409, "This rostered reading is no longer available")
+    occurrence = service.dao.get_occurrence(series_id, original_date)
+    if occurrence is None:
+        raise HTTPException(409, "The service changed. Reload and try again.")
+    if lock:
+        occurrence = lock_occurrence(db, occurrence)
+    series = service.dao.get_series(series_id)
+    if not occurrence or not occurrence.plan_initialised or occurrence.status == "cancelled" or series.archived_at:
+        raise HTTPException(409, "The service changed. Reload and try again.")
+    plan = service._plan_view(series, original_date, occurrence)
+    require_plan(db, actor, plan)
+    require_plan(db, actor, plan, "services.edit")
+    if plan.status == "final":
+        require_plan(db, actor, plan, "services.finalise")
+    linked = next((item for item in plan.items if item.id == item_id and item.item_type == "reading"
+                   and item.roster_assignment_id == slot.id and not item.assigned_group_id), None)
+    if linked is None:
+        raise HTTPException(409, "This reading is no longer linked to that roster slot. Reload the plan.")
+    return series, occurrence, plan, slot
+
+
+@router.get("/service-reading/{series_id}/{original_date}/{item_id}/{slot_id}/readers")
+def service_reader_options(series_id: int, original_date: date, item_id: int, slot_id: int,
+                           actor=Depends(get_current_user), service: EventService = Depends(EventService)):
+    _, _, _, slot = _service_reader_context(service, actor, series_id, original_date, item_id, slot_id)
+    members = service.dao.db.scalars(ministry_people(slot.department_id))
+    return {"revision": slot.revision, "people": [{"id": member.id, "name": display(member)} for member in members]}
+
+
+@router.put("/service-reading/{series_id}/{original_date}/{item_id}/{slot_id}/reader", response_model=PlanView)
+def replace_service_reader(series_id: int, original_date: date, item_id: int, slot_id: int, payload: ReaderReplacement,
+                           actor=Depends(get_current_user), service: EventService = Depends(EventService)):
+    series, occurrence, current, slot = _service_reader_context(
+        service, actor, series_id, original_date, item_id, slot_id, lock=True,
+    )
+    db = service.dao.db
+    if slot.revision != payload.revision:
+        raise HTTPException(409, "The roster changed. Reload and try again.")
+    member = db.scalar(ministry_people(slot.department_id).where(Person.id == payload.person_id))
+    if not member:
+        raise HTTPException(422, "Choose an active reader from this ministry")
+
+    from src.app.notifications.service import final_digest, final_notice
+    previous = occurrence.notification_final_digest or final_digest(
+        service._plan_view(series, original_date, occurrence, fill_reader=False)
+    ) if current.status == "final" else None
+    item = next(item for item in service.dao.occurrence_items(occurrence.id) if item.id == item_id)
+    if slot.person_id != member.id:
+        slot.person_id = member.id
+        slot.revision += 1
+        auto_accept(slot)
+    if item.person_id != member.id:
+        item.assignment_response = None
+    item.person_id = member.id
+    item.person = member
+    item.person_name = None
+    item.roster_assignment_id = slot.id
+    db.flush()
+    result = service._plan_view(series, original_date, occurrence)
+    if current.status == "final":
+        final_notice(db, occurrence, previous, result)
+    db.commit()
+    return plan_capabilities(db, actor, result)
 
 
 @router.post("/{department_id}/assignments", status_code=201)
