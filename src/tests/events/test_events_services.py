@@ -779,23 +779,33 @@ def test_roster_published_months_ahead_autolinks_first_draft(events, db):
     assert slot.response == "accepted" and slot.response_source == "automatic"
     assert not events.get_plan(series.id, day).initialised
     assert events.get_plan(series.id, day).roster_duties[0].id == slot.id
-    plan = events.save_plan(series.id, day, PlanInput(items=[PlanItemInput(item_type="reading")]))
-    assert plan.items[0].person_id == reader.id
-    assert plan.items[0].roster_assignment_id == slot.id
+    plan = events.save_plan(series.id, day, PlanInput(items=[
+        PlanItemInput(item_type="reading", title="Call to worship"),
+        PlanItemInput(item_type="corporate_reading"),
+    ]))
+    assert plan.items[0].item_type == "reading" and plan.items[0].person_id is None
+    assert plan.items[0].roster_assignment_id is None
+    assert plan.items[1].person_id == reader.id and plan.items[1].roster_assignment_id == slot.id
 
-    manual = events.save_plan(series.id, day, PlanInput(items=[PlanItemInput(item_type="reading", person_name="Guest")]))
+    manual = events.save_plan(series.id, day, PlanInput(items=[PlanItemInput(item_type="corporate_reading", person_name="Guest")]))
     assert manual.items[0].person_name == "Guest"
     assert manual.items[0].roster_assignment_id is None
 
     multi = events.save_plan(series.id, day, PlanInput(items=[
-        PlanItemInput(item_type="reading"), PlanItemInput(item_type="reading"),
+        PlanItemInput(item_type="corporate_reading"), PlanItemInput(item_type="corporate_reading"),
     ]))
     assert all(item.person_id is None for item in multi.items)
 
     from src.app.events.models.events import OccurrencePlanItemInput
+    # Old clients and existing linked rows remain compatible.
     linked = OccurrencePlanItemInput(item_type="reading", person_id=reader.id, roster_assignment_id=slot.id)
     final = events.save_plan(series.id, day, PlanInput(status="final", items=[linked]))
     assert final.items[0].roster_assignment_id == slot.id
+    assert final.items[0].item_type == "corporate_reading"
+    legacy_save = events.save_plan(series.id, day, PlanInput(status="final", items=[
+        OccurrencePlanItemInput(item_type="corporate_reading", person_id=reader.id),
+    ]))
+    assert legacy_save.items[0].roster_assignment_id == slot.id
     slot.state = "cancelled"
     db.commit()
     after = events.get_plan(series.id, day)
@@ -824,7 +834,7 @@ def test_final_plan_new_reading_uses_roster_and_reassignment_is_explicit(events,
     db.commit()
 
     saved = events.save_plan(series.id, day, PlanInput(status="final", items=[
-        PlanItemInput(item_type="prayer"), PlanItemInput(item_type="reading", scripture_reference="John 1:1–14"),
+        PlanItemInput(item_type="prayer"), PlanItemInput(item_type="corporate_reading", scripture_reference="John 1:1–14"),
     ]))
     assert saved.status == "final"
     assert saved.items[1].person_id == reader.id
@@ -835,7 +845,7 @@ def test_final_plan_new_reading_uses_roster_and_reassignment_is_explicit(events,
     after = events.get_plan(series.id, day)
     assert after.items[1].person_id == reader.id
     assert after.roster_duties[0].person_id == substitute.id
-    keep = OccurrencePlanItemInput(item_type="reading", person_id=reader.id, roster_assignment_id=slot.id)
+    keep = OccurrencePlanItemInput(item_type="corporate_reading", person_id=reader.id, roster_assignment_id=slot.id)
     assert events.save_plan(series.id, day, PlanInput(status="final", items=[keep])).items[0].person_id == reader.id
     switch = keep.model_copy(update={"person_id": substitute.id})
     replaced = events.save_plan(series.id, day, PlanInput(status="final", items=[switch]))
@@ -880,7 +890,7 @@ def test_roster_leader_can_publish_own_ministry_without_directory_access(events,
     draft = router.create_slot(ministry.id, request, actor, events)
     assert draft["state"] == "draft"
     assert not events.get_plan(series.id, scheduled).roster_duties
-    events.save_plan(series.id, scheduled, PlanInput(status="final", items=[PlanItemInput(item_type="reading")]))
+    events.save_plan(series.id, scheduled, PlanInput(status="final", items=[PlanItemInput(item_type="corporate_reading")]))
     result = router.publish(ministry.id, router.Batch(slots=[{"id": draft["id"], "revision": draft["revision"]}]), actor, events)
     assert result[0]["response_source"] == "automatic"
     assert events.get_plan(series.id, scheduled).roster_duties[0].person_id == reader.id
@@ -969,7 +979,7 @@ def test_service_leader_replaces_linked_final_reader_without_ministry_write_scop
         router.require_roster(db, actor, ministry.id, write=True)
     assert e.value.status_code == 403
     plan = events.save_plan(series.id, day, PlanInput(status="final", items=[
-        PlanItemInput(item_type="reading", scripture_reference="John 1:1–14"),
+        PlanItemInput(item_type="corporate_reading", scripture_reference="John 1:1–14"),
         PlanItemInput(item_type="prayer", title="Prayer for the congregation"),
     ]))
     item_id = plan.items[0].id
@@ -999,7 +1009,7 @@ def test_service_leader_replaces_linked_final_reader_without_ministry_write_scop
 
     # A one-service substitute needs neither membership nor a roster update.
     saved = events.save_plan(series.id, day, PlanInput(status="final", items=[
-        OccurrencePlanItemInput(item_type="reading", person_id=guest.id),
+        OccurrencePlanItemInput(item_type="corporate_reading", person_id=guest.id),
     ]), actor=actor, authorize=True)
     assert saved.items[0].person_id == guest.id and saved.items[0].roster_assignment_id is None
     assert events.get_plan(series.id, day).items[0].person_id == guest.id
