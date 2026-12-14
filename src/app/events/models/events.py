@@ -353,6 +353,7 @@ class RosterDutyView(BaseModel):
     person_id: Optional[int] = None
     person_name: str
     plan_item_kind: Optional[str] = None
+    response: Optional[str] = None
 
 
 class PlanView(BaseModel):

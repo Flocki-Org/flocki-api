@@ -498,6 +498,33 @@ class EventService:
         occurrence = self._existing_or_scheduled(series, original_date)
         return self._plan_view(series, original_date, occurrence)
 
+    def fill_published_reader(self, series_id, original_date):
+        """Persist a safe singleton match when publishing a roster, without rewriting the plan."""
+        occurrence = self.dao.get_occurrence(series_id, original_date)
+        if occurrence is None:
+            return
+        occurrence = lock_occurrence(self.dao.db, occurrence)
+        if not occurrence.plan_initialised or occurrence.status == "cancelled":
+            return
+        items = self.dao.occurrence_items(occurrence.id)
+        matched = reading_match(items, published_for_service(self.dao.db, series_id, original_date))
+        if not matched:
+            return
+        series = self._require_series(series_id)
+        if series.archived_at:
+            return
+        final = occurrence.plan_status == "final"
+        if final:
+            from src.app.notifications.service import final_digest, final_notice
+            previous = occurrence.notification_final_digest or final_digest(
+                self._plan_view(series, original_date, occurrence, fill_reader=False)
+            )
+        item, slot = matched
+        item.person_id, item.roster_assignment_id = slot.person_id, slot.id
+        self.dao.db.flush()
+        if final:
+            final_notice(self.dao.db, occurrence, previous, self._plan_view(series, original_date, occurrence))
+
     def save_plan(self, series_id, original_date, payload: PlanInput, actor=None, *, authorize=False):
         series = self._require_series(series_id)
         self._require_order_of_service(series)
@@ -507,7 +534,7 @@ class EventService:
         previous_digest = occurrence.notification_final_digest
         if occurrence.plan_status == "final" and previous_digest is None:
             from src.app.notifications.service import final_digest
-            previous_digest = final_digest(self._plan_view(series, original_date, occurrence))
+            previous_digest = final_digest(self._plan_view(series, original_date, occurrence, fill_reader=False))
             occurrence.notification_final_digest = previous_digest
         full_editor = False
         if authorize:
@@ -525,20 +552,26 @@ class EventService:
         duties = published_for_service(self.dao.db, series.id, original_date)
         active = {slot.id: slot for slot in duties if slot.plan_item_kind == "reading" and slot.response == "accepted"}
         used = set()
+        # A stale link can be kept unchanged, but cannot be newly chosen.
+        previous_links = {
+            (item.roster_assignment_id, item.person_id)
+            for item in self.dao.occurrence_items(occurrence.id)
+            if item.item_type == "reading" and item.roster_assignment_id and item.person_id
+        }
         for item in payload.items:
             if not item.roster_assignment_id:
                 continue
             slot = active.get(item.roster_assignment_id)
             if (not slot or item.item_type != "reading" or item.person_id != slot.person_id
                     or item.assigned_group_id or item.roster_assignment_id in used):
-                if payload.status == "final":
-                    raise InvalidEventException("A roster assignment changed. Reopen the draft and check the reader before finalising.")
-                if not slot or item.person_id != slot.person_id:
-                    item.person_id = None
-                item.roster_assignment_id = None
-                continue
+                if (item.item_type == "reading" and not item.assigned_group_id
+                        and item.roster_assignment_id not in used
+                        and (item.roster_assignment_id, item.person_id) in previous_links):
+                    used.add(item.roster_assignment_id)
+                    continue
+                raise InvalidEventException("A roster assignment changed. Reload the plan and check the reader before saving.")
             used.add(slot.id)
-        if payload.status == "draft" and occurrence.status != "cancelled" and full_editor:
+        if occurrence.status != "cancelled" and (full_editor or not authorize):
             matched = reading_match(payload.items, duties)
             if matched:
                 item, slot = matched
@@ -693,7 +726,7 @@ class EventService:
             plan_item_count=plan_item_count,
         )
 
-    def _plan_view(self, series, original_date, occurrence):
+    def _plan_view(self, series, original_date, occurrence, *, fill_reader=True):
         if occurrence is not None and occurrence.plan_initialised:
             items = self.dao.occurrence_items(occurrence.id)
             status = occurrence.plan_status or "draft"
@@ -720,13 +753,7 @@ class EventService:
             item_views.append(item_view)
         leader = self.dao.db.get(Person, occurrence.service_leader_id) if occurrence and occurrence.service_leader_id else None
         duties = published_for_service(self.dao.db, series.id, original_date) if view.status != "cancelled" else []
-        if status == "draft":
-            available = {slot.id: slot for slot in duties if slot.plan_item_kind == "reading" and slot.response == "accepted"}
-            for item in item_views:
-                if item.roster_assignment_id:
-                    slot = available.get(item.roster_assignment_id)
-                    if slot is None or slot.person_id != item.person_id:
-                        item.roster_assignment_id = item.person_id = item.person_display_name = item.assignment_response = None
+        if fill_reader:
             matched = reading_match(item_views, duties)
             if matched:
                 item, slot = matched
@@ -738,6 +765,7 @@ class EventService:
             person_name=(_person_name(self.dao.db.get(Person, slot.person_id)) or "Reader") if slot.person_id
                 else self.dao.db.get(Group, slot.group_id).name,
             plan_item_kind=slot.plan_item_kind,
+            response=slot.response,
         ) for slot in duties]
         return PlanView(occurrence=view, initialised=initialised, service_leader=self._service_leader_person(leader),
                         roster_duties=roster_views,
