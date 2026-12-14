@@ -5,8 +5,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.app.people.models.people import ViewAddress
 
-PLAN_ITEM_TYPES = ("song", "reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "ministry_slot", "testimony", "custom")
-PlanItemType = Literal["song", "reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "ministry_slot", "testimony", "custom"]
+PLAN_ITEM_TYPES = ("song", "reading", "corporate_reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "ministry_slot", "testimony", "custom")
+PlanItemType = Literal["song", "reading", "corporate_reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "ministry_slot", "testimony", "custom"]
 EditScope = Literal["this", "following", "all"]
 
 
