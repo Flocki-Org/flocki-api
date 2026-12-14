@@ -205,6 +205,11 @@ def publish(department_id: int, payload: Batch, actor=Depends(get_current_user),
         valid_choice(service, department, DutyInput(**{key: getattr(row, key) for key in DutyInput.model_fields}))
         auto_accept(row)
         row.revision += 1
+    db.flush()
+    services = {(row.service_series_id, row.service_original_date) for row in rows
+                if row.plan_item_kind == "reading" and row.service_series_id and row.service_original_date}
+    for series_id, original_date in sorted(services):
+        service.fill_published_reader(series_id, original_date)
     db.commit()
     return [view(db, row) for row in rows]
 
