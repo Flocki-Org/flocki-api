@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     )
 
     flocki_api_db_user_name: str = "postgres"
-    flocki_api_db_password: str = "password"
+    flocki_api_db_password: Optional[str] = None
     flocki_api_db_name: str = "flocki_api"
     flocki_api_db_port: int = 5432
     flocki_api_db_host: str = "localhost"

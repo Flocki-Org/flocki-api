@@ -1213,3 +1213,23 @@ def test_quick_entry_for_any_enabled_roster_supports_teams_and_standalone_dates(
     row = published[1]
     router.cancel_slot(ministry.id, row["id"], router.SlotVersion(id=row["id"], revision=row["revision"]), actor, events)
     assert post(weekly_duty)[0]["state"] == "draft"
+
+
+def test_ccli_report_keeps_editable_cells_as_spreadsheet_text(db, events):
+    import csv
+    import io
+
+    title, ccli = '  + Grace, "Refrain"\nSecond line', '\t＠123'
+    song = Song(id=1, name=title, code="GR1", ccli_number=ccli)
+    db.add(song)
+    db.commit()
+    service = _sunday_service(events, db)
+    day = D(2026, 11, 1)
+    events.save_plan(service.id, day, PlanInput(items=[PlanItemInput(item_type="song", song_id=song.id)]))
+    usage = SongUsageService(EventDAO(db))
+    rows = list(csv.reader(io.StringIO(usage.ccli_csv(day, day))))
+    assert rows == [
+        ["Song", "CCLI number", "Times used", "Last used"],
+        ["'" + title, "'" + ccli, "1", "2026-11-01"],
+    ]
+    assert usage.usage(day, day)[0].name == title
