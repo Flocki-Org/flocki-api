@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import or_, select
 
 from src.app.access.service import is_superadmin, scopes_for
+from src.app.departments.ministry_types import CORPORATE_READING
 from src.app.departments.models.database.models import AppRole, Department, DepartmentPerson, RoleAssignment
 from src.app.events.models.events import PlanView
 from src.app.events.permissions import plan_capabilities, require_plan
@@ -42,6 +43,8 @@ def require_roster(db, actor, department_id, *, write=False):
               or _leader(db, actor, department_id))
     if not editor and (write or not _global(db, actor, "departments.view")):
         raise HTTPException(403, "You do not have access to this ministry roster")
+    if not department.roster_enabled:
+        raise HTTPException(404, "Roster is disabled for this ministry")
     return department, editor
 
 
@@ -113,6 +116,8 @@ def view(db, row):
 
 def valid_choice(service, department, payload):
     db = service.dao.db
+    if payload.plan_item_kind == "reading" and department.ministry_key != CORPORATE_READING:
+        raise HTTPException(422, "Only the Corporate Bible Reading ministry can link reader assignments to a plan")
     if payload.person_id and not db.scalar(ministry_people(department.id).where(Person.id == payload.person_id)):
         raise HTTPException(422, "Choose an active member of this ministry")
     if payload.group_id and not db.scalar(ministry_groups(department.id).where(Group.id == payload.group_id)):
@@ -149,7 +154,7 @@ def roster(department_id: int, start: date, end: date, actor=Depends(get_current
         or_(DutyAssignment.duty_date.between(start, end), service_filter),
     ).order_by(DutyAssignment.id))
     return {
-        "ministry_name": department.name, "can_edit": editor,
+        "ministry_name": department.name, "ministry_type": department.ministry_key, "can_edit": editor,
         "services": [{"series_id": row.series_id, "original_date": row.original_date,
                       "date": row.date, "time": row.start_time, "title": row.title, "status": row.status}
                      for row in services],
@@ -180,7 +185,8 @@ def _service_reader_context(service, actor, series_id, original_date, item_id, s
         DutyAssignment.id == slot_id, DutyAssignment.service_series_id == series_id,
         DutyAssignment.service_original_date == original_date, DutyAssignment.plan_item_kind == "reading",
         DutyAssignment.state == "published", DutyAssignment.response == "accepted",
-        Department.active.is_(True),
+        Department.active.is_(True), Department.roster_enabled.is_(True),
+        Department.ministry_key == CORPORATE_READING,
     )
     if lock:
         # Match roster publishing's lock order: assignment, then occurrence.
@@ -334,6 +340,7 @@ def calendar_duties(start: date, end: date, actor=Depends(get_current_user),
         raise HTTPException(403, "Calendar access required")
     query = select(DutyAssignment, Department.name).join(Department).where(
         DutyAssignment.state == "published", DutyAssignment.duty_date.between(start, end), Department.active.is_(True),
+        Department.roster_enabled.is_(True),
     ).order_by(DutyAssignment.duty_date, DutyAssignment.start_time, DutyAssignment.id)
     if not allowed:
         active_teams = select(GroupMembership.group_id).where(
@@ -349,7 +356,7 @@ def accessible_rosters(actor=Depends(get_current_user), service: EventService = 
     db = service.dao.db
     all_visible = (is_superadmin(db, actor.person_id) or _global(db, actor, "departments.view")
                    or _global(db, actor, "departments.edit"))
-    query = select(Department).where(Department.active.is_(True)).order_by(Department.name, Department.id)
+    query = select(Department).where(Department.active.is_(True), Department.roster_enabled.is_(True)).order_by(Department.name, Department.id)
     if not all_visible:
         if not actor.person_id:
             return []
@@ -357,7 +364,7 @@ def accessible_rosters(actor=Depends(get_current_user), service: EventService = 
             RoleAssignment.person_id == actor.person_id, RoleAssignment.scope_key == "ministry", AppRole.kind == "ministry_leader"
         )
         query = query.where(Department.id.in_(managed_ids))
-    return [{"id": row.id, "name": row.name} for row in db.scalars(query)]
+    return [{"id": row.id, "name": row.name, "ministry_type": row.ministry_key} for row in db.scalars(query)]
 
 
 class QuickReading(BaseModel):
@@ -376,6 +383,8 @@ def create_readings(department_id: int, payload: QuickReadings, actor=Depends(ge
     """Save a term's single-reader assignments as drafts, all or none."""
     db = service.dao.db
     department, _ = require_roster(db, actor, department_id, write=True)
+    if department.ministry_key != CORPORATE_READING:
+        raise HTTPException(422, "Quick entry for readers belongs to the Corporate Bible Reading ministry")
     db.scalar(select(Department).where(Department.id == department_id).with_for_update())
     from sqlalchemy import tuple_
     keys = [(row.service_series_id, row.service_original_date) for row in payload.readings]

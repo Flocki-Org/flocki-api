@@ -767,7 +767,7 @@ def test_roster_published_months_ahead_autolinks_first_draft(events, db):
 
     series = _sunday_service(events, db)
     day = D(2027, 2, 7)
-    ministry = Department(name="Bible Readers")
+    ministry = Department(name="Scripture team", ministry_key="corporate-bible-reading", roster_enabled=True)
     reader = Person(first_name="Anna", last_name="Reader")
     db.add_all([ministry, reader])
     db.flush()
@@ -806,6 +806,14 @@ def test_roster_published_months_ahead_autolinks_first_draft(events, db):
         OccurrencePlanItemInput(item_type="corporate_reading", person_id=reader.id),
     ]))
     assert legacy_save.items[0].roster_assignment_id == slot.id
+    ministry.roster_enabled = False
+    db.commit()
+    disabled = events.get_plan(series.id, day)
+    assert disabled.items[0].person_id == reader.id and disabled.items[0].roster_assignment_id == slot.id
+    assert not disabled.roster_duties and slot.state == "published"
+    ministry.roster_enabled = True
+    db.commit()
+    assert events.get_plan(series.id, day).roster_duties[0].id == slot.id
     slot.state = "cancelled"
     db.commit()
     after = events.get_plan(series.id, day)
@@ -821,7 +829,7 @@ def test_final_plan_new_reading_uses_roster_and_reassignment_is_explicit(events,
 
     series = _sunday_service(events, db)
     day = D(2027, 2, 7)
-    ministry = Department(name="Bible Readers")
+    ministry = Department(name="Scripture team", ministry_key="corporate-bible-reading", roster_enabled=True)
     reader = Person(first_name="Anna", last_name="Reader")
     substitute = Person(first_name="Daniel", last_name="Reader")
     db.add_all([ministry, reader, substitute])
@@ -860,8 +868,8 @@ def test_roster_leader_can_publish_own_ministry_without_directory_access(events,
     from src.app.departments.models.database.models import AppRole, Department, DepartmentPerson, RoleAssignment
     from src.app.rosters import router
 
-    ministry = Department(name="Bible Readers")
-    other = Department(name="Hospitality")
+    ministry = Department(name="Scripture team", ministry_key="corporate-bible-reading", roster_enabled=True)
+    other = Department(name="Hospitality", ministry_key="hospitality", roster_enabled=True)
     leader = Person(first_name="Roster", last_name="Leader")
     reader = Person(first_name="Rostered", last_name="Reader")
     unlisted = Person(first_name="Other", last_name="Person")
@@ -876,7 +884,7 @@ def test_roster_leader_can_publish_own_ministry_without_directory_access(events,
     ])
     db.commit()
     actor = SimpleNamespace(user_id=101, person_id=leader.id)
-    assert router.accessible_rosters(actor, events) == [{"id": ministry.id, "name": "Bible Readers"}]
+    assert router.accessible_rosters(actor, events) == [{"id": ministry.id, "name": "Scripture team", "ministry_type": "corporate-bible-reading"}]
     series = _sunday_service(events, db, recurrence=None)
     scheduled = D(2026, 11, 1)
     request = router.DutyInput(label="Reading", service_series_id=series.id, service_original_date=scheduled,
@@ -884,6 +892,9 @@ def test_roster_leader_can_publish_own_ministry_without_directory_access(events,
     with pytest.raises(HTTPException) as exc:
         router.create_slot(other.id, request, actor, events)
     assert exc.value.status_code == 403
+    with pytest.raises(HTTPException) as exc:
+        router.valid_choice(events, other, request)
+    assert exc.value.status_code == 422
     with pytest.raises(HTTPException) as exc:
         router.create_slot(ministry.id, request.model_copy(update={"person_id": unlisted.id}), actor, events)
     assert exc.value.status_code == 422
@@ -910,7 +921,7 @@ def test_quick_reading_entry_saves_only_complete_batches_and_preserves_existing_
     from src.app.rosters import router
     from src.app.rosters.models import DutyAssignment
 
-    ministry = Department(name="Bible Readers")
+    ministry = Department(name="Scripture team", ministry_key="corporate-bible-reading", roster_enabled=True)
     leader = Person(first_name="Roster", last_name="Leader")
     reader = Person(first_name="Rostered", last_name="Reader")
     outsider = Person(first_name="Not", last_name="Rostered")
@@ -956,7 +967,7 @@ def test_service_leader_replaces_linked_final_reader_without_ministry_write_scop
 
     series = _sunday_service(events, db)
     day = D(2027, 2, 7)
-    ministry = Department(name="Bible Readers")
+    ministry = Department(name="Scripture team", ministry_key="corporate-bible-reading", roster_enabled=True)
     leader = Person(first_name="Service", last_name="Leader")
     reader = Person(first_name="Anna", last_name="Reader")
     other = Person(first_name="Daniel", last_name="Reader")

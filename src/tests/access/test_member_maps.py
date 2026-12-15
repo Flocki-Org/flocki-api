@@ -114,7 +114,7 @@ def test_pin_filters_multi_group_choices_and_worship_link(portal):
         ReferenceSeed(db).seed()
         study = db.scalar(select(Department).where(Department.ministry_key == "bible-study"))
         from src.app.events.models.database.models import MinistryRosterSettings
-        worship = Department(name="Music teams", show_in_main_menu=True)
+        worship = Department(name="Music teams", ministry_key="worship", show_in_main_menu=True, address_map_enabled=True)
         db.add(worship)
         db.flush()
         choir = Group(name="Choir", department_id=worship.id)
@@ -150,3 +150,48 @@ def test_pin_filters_multi_group_choices_and_worship_link(portal):
     assert [row["id"] for row in worship_choices["ministries"]] == [worship_id]
     admin_pins = client.get("/navigation/pinned-ministries", headers=admin_auth).json()
     assert [pin["name"] for pin in admin_pins if pin["worship"]] == ["Music teams"]
+
+
+def test_ministry_identity_and_settings_are_independent_of_name(portal):
+    from src.app.rosters import router as rosters
+
+    client, _, (_, _, _, _), _ = portal
+    for router in (member_maps.router, department.router, rosters.router):
+        client.app.include_router(router, dependencies=[Depends(enforce_access)])
+    admin, _ = sign_in(client, "admin@example.com")
+    scoped, _ = sign_in(client, "maya@example.com")
+    payload = dict(name="Sunday Readers", ministry_type="corporate-bible-reading", roster_enabled=True)
+    new = client.request("POST", "/departments", headers=admin, json=payload)
+    assert new.status_code == 201, new.text
+    first = new.json()
+    mid = first["id"]
+    assert first["roster_enabled"] and not first["address_map_enabled"] and not first["show_in_main_menu"]
+    assert client.request("POST", "/departments", headers=admin,
+                          json={**payload, "name": "Second reading team"}).status_code == 409
+    choices = client.get("/departments/types", headers=admin).json()
+    assert next(row for row in choices if row["key"] == payload["ministry_type"])["in_use"]
+    assert client.get(f"/member-maps/ministries/{mid}", headers=admin).status_code == 404
+    settings = dict(name="Reading on Sundays", address_map_enabled=True, show_in_main_menu=True)
+    assert client.request("PUT", f"/departments/{mid}", headers=scoped, json=settings).status_code == 403
+    changed = client.request("PUT", f"/departments/{mid}", headers=admin, json=settings)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["ministry_type"] == payload["ministry_type"]
+    pins = client.get("/navigation/pinned-ministries", headers=admin).json()
+    assert any(row["id"] == mid and row["roster"] and row["ministry_map"] for row in pins)
+    assert client.get(f"/member-maps/ministries/{mid}", headers=admin).status_code == 200
+    assert client.get(f"/member-maps/ministries/{mid}", headers=scoped).status_code == 403
+    assert client.get("/ministry-rosters", headers=admin).json() == [
+        {"id": mid, "name": settings["name"], "ministry_type": payload["ministry_type"]}
+    ]
+    custom = dict(name="Welcome ministry", ministry_type="custom", custom_type_label="Welcome  Team", roster_enabled=True)
+    created = client.request("POST", "/departments", headers=admin, json=custom)
+    assert created.status_code == 201, created.text
+    assert client.request("POST", "/departments", headers=admin,
+                          json={**custom, "name": "Another welcome ministry", "custom_type_label": " welcome team "}).status_code == 409
+    saved = client.request("PUT", f"/departments/{mid}", headers=admin, json={"roster_enabled": False, "address_map_enabled": False})
+    assert saved.status_code == 200
+    assert client.get(f"/member-maps/ministries/{mid}", headers=admin).status_code == 404
+    assert client.get(f"/ministry-rosters/{mid}", headers=admin,
+                      params={"start": "2026-12-13", "end": "2026-12-20"}).status_code == 404
+    pins = client.get("/navigation/pinned-ministries", headers=admin).json()
+    assert any(row["id"] == mid and not row["roster"] and not row["ministry_map"] for row in pins)
