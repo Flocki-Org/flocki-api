@@ -141,3 +141,5 @@ test_db.db-journal
 # Local pytest sqlite DBs
 test_*.db
 test_db.db
+
+/opengrep-results.sarif

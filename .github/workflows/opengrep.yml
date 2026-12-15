@@ -1,0 +1,68 @@
+name: Opengrep security scan
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Optional: PR number for a diff scan. Leave blank for a full scan of main.'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare the scan target
+        id: target
+        shell: bash
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          if [[ -z "$PR_NUMBER" ]]; then
+            printf 'root=%s\nref=%s\nsha=%s\nbaseline=\n' \
+              "$GITHUB_WORKSPACE" "$GITHUB_REF" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          else
+            if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+              echo 'Enter a numeric pull request number.' >&2
+              exit 2
+            fi
+            ref="refs/pull/$PR_NUMBER/merge"
+            git fetch --no-tags origin "$ref"
+            sha=$(git rev-parse FETCH_HEAD)
+            baseline=$(git rev-parse "$sha^1")
+            target="$RUNNER_TEMP/opengrep-pr"
+            git worktree add --detach "$target" "$sha"
+            printf 'root=%s\nref=%s\nsha=%s\nbaseline=%s\n' \
+              "$target" "$ref" "$sha" "$baseline" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Always execute the scan wrapper from main. Never run or build PR code.
+      - name: Run static analysis
+        shell: bash
+        env:
+          OPENGREP_SCAN_ROOT: ${{ steps.target.outputs.root }}
+          OPENGREP_REPORT: ${{ runner.temp }}/opengrep.sarif
+          BASELINE: ${{ steps.target.outputs.baseline }}
+        run: bash tools/opengrep-scan.sh "$BASELINE"
+
+      - name: Publish findings to GitHub Code scanning
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          sarif_file: ${{ runner.temp }}/opengrep.sarif
+          checkout_path: ${{ steps.target.outputs.root }}
+          ref: ${{ steps.target.outputs.ref }}
+          sha: ${{ steps.target.outputs.sha }}
+          category: opengrep
