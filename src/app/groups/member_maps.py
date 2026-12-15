@@ -56,7 +56,7 @@ def pinned_ministries(db: Session = Depends(get_db), actor=Depends(get_current_u
         ministry_map = bool(ministry.address_map_enabled and all_maps)
         study_maps = bool(ministry.address_map_enabled and ministry.id in led_ministries)
         if overview or groups or ministry_map or study_maps or roster:
-            rows.append(dict(id=ministry.id, name=ministry.name, overview=overview, groups=groups,
+            rows.append(dict(id=ministry.id, name=ministry.name, icon=ministry.icon, overview=overview, groups=groups,
                 worship=ministry.ministry_key == WORSHIP, roster=roster,
                 has_study_maps=study_maps, ministry_map=ministry_map))
     return rows

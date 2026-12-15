@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from src.app.departments.icons import MinistryIcon
 from src.app.departments.ministry_types import BIBLE_STUDY, BUILTIN_TYPES, clean_label, custom_key
 from src.app.departments.daos.departmentDAO import DepartmentDAO
 from src.app.departments.daos.roleDAO import RoleDAO
@@ -49,6 +50,7 @@ class MinistryTypeInput(BaseModel):
 
 
 class DepartmentInput(MinistryTypeInput):
+    icon: MinistryIcon | None = None
     show_in_main_menu: bool = False
     address_map_enabled: bool = False
     roster_enabled: bool = False
@@ -65,6 +67,7 @@ class DepartmentInput(MinistryTypeInput):
 
 
 class DepartmentUpdate(MinistryTypeInput):
+    icon: MinistryIcon | None = None
     address_map_enabled: bool = False
     roster_enabled: bool = False
     show_in_main_menu: Optional[bool] = None
@@ -124,6 +127,7 @@ class MinistryGroupView(BaseModel):
 
 
 class DepartmentView(BaseModel):
+    icon: MinistryIcon | None = None
     ministry_type: Optional[str] = None
     ministry_type_label: Optional[str] = None
     address_map_enabled: bool = False
@@ -210,6 +214,7 @@ class DepartmentService:
                  clean_label(payload.name)[:100] if payload.ministry_type is None else None)
         department = models.Department(
             name=payload.name.strip(),
+            icon=payload.icon,
             ministry_key=custom_key(label) if label is not None else payload.ministry_type,
             custom_type_label=label,
             show_in_main_menu=payload.show_in_main_menu,
@@ -472,6 +477,7 @@ class DepartmentService:
         return DepartmentView(
             id=department.id,
             name=department.name,
+            icon=department.icon,
             description=department.description,
             parent_id=department.parent_id,
             active=department.active,

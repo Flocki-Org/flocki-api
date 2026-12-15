@@ -195,3 +195,22 @@ def test_ministry_identity_and_settings_are_independent_of_name(portal):
                       params={"start": "2026-12-13", "end": "2026-12-20"}).status_code == 404
     pins = client.get("/navigation/pinned-ministries", headers=admin).json()
     assert any(row["id"] == mid and not row["roster"] and not row["ministry_map"] for row in pins)
+
+
+def test_ministry_icon_is_an_optional_validated_setting_used_by_pins(portal):
+    client, _, _, _ = portal
+    for router in (member_maps.router, department.router):
+        client.app.include_router(router, dependencies=[Depends(enforce_access)])
+    admin, _ = sign_in(client, "admin@example.com")
+    payload = dict(name="Bible Study", ministry_type="bible-study", icon="book-open", show_in_main_menu=True)
+    created = client.request("POST", "/departments", headers=admin, json=payload)
+    assert created.status_code == 201, created.text
+    mid = created.json()["id"]
+    assert created.json()["icon"] == "book-open"
+    assert [m["icon"] for m in client.get("/navigation/pinned-ministries", headers=admin).json()] == ["book-open"]
+    renamed = client.request("PUT", f"/departments/{mid}", headers=admin, json={"name": "Study groups"})
+    assert renamed.json()["icon"] == "book-open"
+    assert client.request("PUT", f"/departments/{mid}", headers=admin, json={"icon": "<svg>"}).status_code == 422
+    cleared = client.request("PUT", f"/departments/{mid}", headers=admin, json={"icon": None})
+    assert cleared.status_code == 200 and cleared.json()["icon"] is None
+    assert [m["icon"] for m in client.get("/navigation/pinned-ministries", headers=admin).json()] == [None]

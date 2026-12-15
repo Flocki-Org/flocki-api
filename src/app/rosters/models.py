@@ -7,7 +7,7 @@ from src.app.database import Base
 class DutyAssignment(Base):
     __tablename__ = "ministry_duty_assignments"
     id = Column(Integer, primary_key=True)
-    department_id = Column(Integer, ForeignKey("departments.id"), nullable=False)
+    department_id = Column(Integer, ForeignKey("ministries.id"), nullable=False)
     service_series_id = Column(Integer, ForeignKey("event_series.id", ondelete="CASCADE"))
     service_original_date = Column(Date)
     duty_date = Column(Date)
