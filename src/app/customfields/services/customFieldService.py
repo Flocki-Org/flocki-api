@@ -73,9 +73,16 @@ class CustomFieldService:
         for key, value in data.items():
             setattr(field, key, value)
         if options is not None:
-            field.options.clear()
-            for option in payload.options:
-                field.options.append(self._option(option))
+            requested = {option.value: option for option in map(self._option, payload.options)}
+            for existing in list(field.options):
+                option = requested.pop(existing.value, None)
+                if option is None:
+                    field.options.remove(existing)
+                else:
+                    existing.label = option.label
+                    existing.display_order = option.display_order
+                    existing.active = option.active
+            field.options.extend(requested.values())
         return self._definition(self.dao.save(field))
 
     def delete(self, field_id):
@@ -123,6 +130,8 @@ class CustomFieldService:
         if field_type not in FIELD_TYPES:
             raise CustomFieldValidationError(f"Unsupported custom field type '{field_type}'")
         option_values = [option.value for option in options] if options else []
+        if len(set(option_values)) != len(option_values):
+            raise CustomFieldValidationError("Option values must be unique")
         if field_type in SELECT_TYPES and not option_values:
             raise CustomFieldValidationError("Select fields need at least one option")
         if default_value not in (None, ""):
