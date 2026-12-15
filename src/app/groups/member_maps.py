@@ -6,7 +6,7 @@ from typing import Literal
 import requests
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, load_only, selectinload
 
 from src.app.access.group_scope import administered_groups, study_groups
@@ -32,6 +32,9 @@ def global_access(db, actor, permission):
     return "global" in scopes_for(db, actor.person_id, permission, user_id=actor.user_id)
 
 
+_WORSHIP_PAGE_PERMISSIONS = ("songs.view", "song_sheets.view", "song_usage.export", "groups.view")
+
+
 @router.get("/navigation/pinned-ministries")
 def pinned_ministries(db: Session = Depends(get_db), actor=Depends(get_current_user)):
     overview = global_access(db, actor, "departments.view")
@@ -40,8 +43,11 @@ def pinned_ministries(db: Session = Depends(get_db), actor=Depends(get_current_u
     led = study_groups(db, actor.person_id)
     scoped = led | administered_groups(db, actor.person_id)
     led_ministries = set(db.scalars(select(Group.department_id).where(Group.id.in_(led)))) if led else set()
-    ministries = db.scalars(select(Department).where(Department.show_in_main_menu.is_(True),
-        Department.active.is_(True)).order_by(Department.name, Department.id)).all()
+    ministries = db.scalars(select(Department).where(
+        Department.active.is_(True),
+        or_(Department.show_in_main_menu.is_(True),
+            and_(Department.ministry_key == WORSHIP, Department.show_in_main_menu.is_(None))),
+    ).order_by(Department.name, Department.id)).all()
     led_rosters = set(led_ministry_ids(db, actor.person_id))
     global_rosters = overview or global_access(db, actor, "departments.edit")
     rows = []
@@ -55,9 +61,13 @@ def pinned_ministries(db: Session = Depends(get_db), actor=Depends(get_current_u
         roster = bool(ministry.roster_enabled and (global_rosters or ministry.id in led_rosters))
         ministry_map = bool(ministry.address_map_enabled and all_maps)
         study_maps = bool(ministry.address_map_enabled and ministry.id in led_ministries)
-        if overview or groups or ministry_map or study_maps or roster:
+        worship = ministry.ministry_key == WORSHIP
+        worship_pages = worship and any(
+            scopes_for(db, actor.person_id, permission, user_id=actor.user_id) for permission in _WORSHIP_PAGE_PERMISSIONS
+        )
+        if overview or groups or ministry_map or study_maps or roster or worship_pages:
             rows.append(dict(id=ministry.id, name=ministry.name, icon=ministry.icon, overview=overview, groups=groups,
-                worship=ministry.ministry_key == WORSHIP, roster=roster,
+                worship=worship, roster=roster,
                 has_study_maps=study_maps, ministry_map=ministry_map))
     return rows
 

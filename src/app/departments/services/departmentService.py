@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from src.app.departments.icons import MinistryIcon
-from src.app.departments.ministry_types import BIBLE_STUDY, BUILTIN_TYPES, clean_label, custom_key
+from src.app.departments.ministry_types import BIBLE_STUDY, BUILTIN_TYPES, clean_label, custom_key, shown_in_main_menu
 from src.app.departments.daos.departmentDAO import DepartmentDAO
 from src.app.departments.daos.roleDAO import RoleDAO
 from src.app.departments.models.database import models
@@ -51,7 +51,7 @@ class MinistryTypeInput(BaseModel):
 
 class DepartmentInput(MinistryTypeInput):
     icon: MinistryIcon | None = None
-    show_in_main_menu: bool = False
+    show_in_main_menu: bool | None = None
     address_map_enabled: bool = False
     roster_enabled: bool = False
     name: str
@@ -481,7 +481,7 @@ class DepartmentService:
             description=department.description,
             parent_id=department.parent_id,
             active=department.active,
-            show_in_main_menu=department.show_in_main_menu is True,
+            show_in_main_menu=shown_in_main_menu(department),
             ministry_type=department.ministry_key,
             ministry_type_label=BUILTIN_TYPES.get(department.ministry_key, department.custom_type_label),
             address_map_enabled=department.address_map_enabled is True,
