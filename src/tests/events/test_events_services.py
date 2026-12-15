@@ -1138,3 +1138,69 @@ def test_preaching_roster_does_not_guess_when_multiple_are_published(db, events)
     db.commit()
     result = events.save_plan(service.id, day, PlanInput(items=[PlanItemInput(item_type="sermon", title="Grace")]))
     assert result.rostered_preacher is None and result.items[0].person_id is None
+
+
+def test_quick_entry_for_any_enabled_roster_supports_teams_and_standalone_dates(events, db):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from sqlalchemy import select
+    from src.app.departments.models.database.models import AppRole, Department, DepartmentPerson, RoleAssignment
+    from src.app.groups.models.database.models import Group
+    from src.app.rosters import router
+    from src.app.rosters.models import DutyAssignment
+
+    ministry = Department(name="Welcome", ministry_key="hospitality", roster_enabled=True)
+    disabled = Department(name="Outreach", ministry_key="custom-outreach", roster_enabled=False)
+    leader = Person(first_name="Ministry", last_name="Leader")
+    volunteer = Person(first_name="Volunteer", last_name="One")
+    db.add_all([ministry, disabled, leader, volunteer])
+    db.flush()
+    team = Group(name="Welcome Team A", department_id=ministry.id)
+    outside = Group(name="Outside Team", department_id=disabled.id)
+    roles = [AppRole(name=m.name, kind="ministry_leader", department_id=m.id) for m in (ministry, disabled)]
+    db.add_all([team, outside, *roles, DepartmentPerson(department_id=ministry.id, person_id=volunteer.id)])
+    db.flush()
+    db.add_all([RoleAssignment(role_id=role.id, person_id=leader.id, scope_key="ministry") for role in roles])
+    db.commit()
+    actor = SimpleNamespace(user_id=102, person_id=leader.id)
+    series = _sunday_service(events, db)
+    service_duty = router.DutyInput(label="Welcome", service_series_id=series.id,
+                                   service_original_date=D(2026, 11, 1), group_id=team.id)
+    weekly_duty = router.DutyInput(label="Set up", duty_date=D(2026, 11, 5), start_time=T(18, 0),
+                                  person_id=volunteer.id)
+
+    def post(*rows, target=ministry.id, who=actor):
+        return router.create_quick_assignments(target, router.QuickAssignments(assignments=list(rows)), who, events)
+
+    for rows, target, who, expected in [
+        ([service_duty], disabled.id, actor, 404),
+        ([service_duty], ministry.id, SimpleNamespace(user_id=103, person_id=volunteer.id), 403),
+        ([service_duty, service_duty], ministry.id, actor, 422),
+        ([weekly_duty, service_duty.model_copy(update={"group_id": outside.id})], ministry.id, actor, 422),
+        ([weekly_duty, service_duty.model_copy(update={"service_original_date": D(2026, 11, 2)})],
+         ministry.id, actor, 404),
+    ]:
+        with pytest.raises(HTTPException) as exc:
+            post(*rows, target=target, who=who)
+        assert exc.value.status_code == expected
+        assert not list(db.scalars(select(DutyAssignment)))
+
+    saved = post(service_duty, weekly_duty)
+    assert [(r["assignee_name"], r["state"], r["plan_item_kind"]) for r in saved] == [
+        ("Welcome Team A", "draft", None), ("Volunteer One", "draft", None)
+    ]
+    assert saved[1]["start_time"] == T(18, 0)
+
+    for conflict in [service_duty, weekly_duty]:
+        with pytest.raises(HTTPException) as exc:
+            post(weekly_duty.model_copy(update={"duty_date": D(2026, 11, 12)}), conflict)
+        assert exc.value.status_code == 409
+        assert len(list(db.scalars(select(DutyAssignment)))) == 2
+
+    published = router.publish(ministry.id, router.Batch(slots=[
+        {"id": row["id"], "revision": row["revision"]} for row in saved
+    ]), actor, events)
+    assert all(row["state"] == "published" for row in published)
+    row = published[1]
+    router.cancel_slot(ministry.id, row["id"], router.SlotVersion(id=row["id"], revision=row["revision"]), actor, events)
+    assert post(weekly_duty)[0]["state"] == "draft"
