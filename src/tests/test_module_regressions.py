@@ -356,3 +356,42 @@ def test_church_setup_allows_null_optional_contacts_but_rejects_malformed_non_em
     assert created.status_code == 201, created.text
     assert all(created.json()[key] is None for key in ("website", "email", "phone"))
     assert client.get("/church/identity", headers=admin).json() == {"name": "Example chapel"}
+
+
+def test_import_responses_keep_validation_messages_but_not_internal_errors(db, monkeypatch):
+    dao = ImportDAO(db)
+    imports = ImportService(db, dao, PeopleFactory(), None, None)
+    bundle = ImportBundle(source="test", people=[{"external_id": "one"}])
+    result = imports.import_bundle(bundle)
+    assert result["people"]["errors"][0]["message"] == "A person import needs a name"
+
+    private_message = "internal diagnostic marker"
+
+    def fail(source, record):
+        raise RuntimeError(private_message)
+
+    monkeypatch.setattr(imports, "_upsert_person", fail)
+    result = imports.import_bundle(bundle)
+    expected = "Could not import this row. Check its data and try again."
+    assert result["people"]["errors"] == [{"external_id": "one", "message": expected}]
+    assert private_message not in str([r.message for r in dao.list_errors("test")])
+
+    # Simulate an error saved before the fix: the history response still hides it.
+    dao.add_error("test", "person", "old", private_message, {})
+    db.commit()
+    history = {row["external_id"]: row["message"] for row in imports.errors("test")}
+    assert history["old"] == expected
+
+
+@pytest.mark.parametrize(("value", "valid"), [
+    ("  Member+updates@example.org  ", True),
+    ("member@host", False),
+    ("member@two words.org", False),
+    ("member@" + "example" * 40 + ".org", False),
+])
+def test_custom_email_checks_shape_and_length(value, valid):
+    if valid:
+        assert normalise_custom_value("email", value)["value_text"] == value.strip()
+    else:
+        with pytest.raises(CustomFieldValidationError, match="email address"):
+            normalise_custom_value("email", value)

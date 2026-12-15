@@ -44,3 +44,18 @@ def test_get_file_extension_strips_leading_dot():
 
     assert not extension.startswith(".")
     assert extension in ("jpg", "jpeg", "jpe")
+
+
+def test_upload_names_use_unique_server_generated_stems():
+    from io import BytesIO
+    from uuid import UUID
+    from fastapi import UploadFile
+    from starlette.datastructures import Headers
+
+    file = UploadFile(BytesIO(b""), filename="Quarterly minutes.png", headers=Headers({"content-type": "image/png"}))
+    first, second = FileUtils.new_upload_name(file), FileUtils.new_upload_name(file)
+    assert first != second
+    for name in (first, second):
+        stem, ext = name.split(".")
+        assert UUID(hex=stem).version == 4 and ext == "png"
+        assert "Quarterly" not in name

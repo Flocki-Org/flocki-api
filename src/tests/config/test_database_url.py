@@ -129,3 +129,15 @@ def test_loopback_has_no_embedded_default_password(host):
 def test_remote_component_configuration_without_credentials_fails_closed(password):
     with pytest.raises(ValueError, match="Set FLOCKI_API_DB_PASSWORD"):
         build_database_url(host="db.example.test", password=password)
+
+
+@pytest.mark.parametrize(("host", "requires_tls"), [
+    ("dpg-example-a.oregon-postgres.render.com", True),
+    ("dpg-example-a.oregon-postgres.render.com.", True),
+    ("db.example.test", False),
+    ("render.com.example.test", False),
+    ("notrender.com", False),
+])
+def test_auto_tls_applies_only_to_render_hostname_boundary(host, requires_tls):
+    url = build_database_url(database_url=f"postgresql://{host}/flocki")
+    assert ("sslmode" in parse_qs(urlparse(url).query)) is requires_tls

@@ -1,6 +1,4 @@
 import logging
-import os
-import uuid
 
 from starlette.responses import FileResponse
 
@@ -34,10 +32,7 @@ def get_media_item_by_id(id: int, media_service: MediaService = Depends(MediaSer
 def upload_image(file: UploadFile, media_service: MediaService = Depends(MediaService),
                     current_user: User = Depends(get_current_user)):
     try:
-        #remove file extension
-        filename = os.path.splitext(file.filename)[0]
-        filename = (filename.strip() + '_' + str(uuid.uuid4()) + '.' + FileUtils.get_file_extension(file)).strip()
-        return media_service.create_media_item(file, filename)
+        return media_service.create_media_item(file, FileUtils.new_upload_name(file))
     except:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Something went wrong")
 
