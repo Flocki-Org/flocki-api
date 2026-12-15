@@ -15,7 +15,7 @@ from src.app.events.services.eventService import EventService
 from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.people.models.database.models import Person
 from src.app.rosters.models import DutyAssignment
-from src.app.rosters.service import auto_accept
+from src.app.rosters.service import auto_accept, ministry_groups
 from src.app.sermons.service import lock_occurrence
 from src.app.users.routers.login import get_current_user
 
@@ -46,14 +46,6 @@ def require_roster(db, actor, department_id, *, write=False):
     if not department.roster_enabled:
         raise HTTPException(404, "Roster is disabled for this ministry")
     return department, editor
-
-
-def ministry_groups(department_id):
-    from src.app.departments.models.database.models import DepartmentGroup
-    return select(Group.id).where(Group.status == "active", or_(
-        Group.department_id == department_id,
-        Group.id.in_(select(DepartmentGroup.group_id).where(DepartmentGroup.department_id == department_id)),
-    ))
 
 
 def ministry_people(department_id):

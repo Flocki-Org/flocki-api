@@ -387,6 +387,11 @@ class RosterDutyView(BaseModel):
     response: Optional[str] = None
 
 
+class WorshipTeamOption(BaseModel):
+    id: int
+    name: str
+
+
 class PlanView(BaseModel):
     rostered_preacher: Optional[RosteredPreacher] = None
     roster_duties: List[RosterDutyView] = Field(default_factory=list)
@@ -398,6 +403,10 @@ class PlanView(BaseModel):
     service_theme: Optional[str] = None
     worship_team_group_id: Optional[int] = None
     worship_team_group_name: Optional[str] = None
+    effective_worship_team_group_id: Optional[int] = None
+    effective_worship_team_group_name: Optional[str] = None
+    worship_team_options: List[WorshipTeamOption] = Field(default_factory=list)
+    rostered_worship_team: Optional[WorshipTeamOption] = None
     occurrence: OccurrenceView
     initialised: bool
     service_leader: Optional[ServiceLeaderPerson] = None

@@ -17,7 +17,7 @@ from src.app.users.routers.login import get_current_user
 from src.app.worship.daos.songDAO import SongDAO
 from src.app.worship.models.database.models import Sheet, Song
 
-from test_events_services import _sunday_service, db, events  # pytest fixtures
+from test_events_services import _sunday_service, db, events, worship_groups  # pytest fixtures
 from test_rbac_planning import actor_factory  # pytest fixture
 
 
@@ -146,9 +146,7 @@ def test_history_uses_service_date_and_filters_to_visible_occurrences(db, events
     series = _sunday_service(events, db)
     leader = actor_factory("service-leader")
     coordinator = actor_factory("worship-coordinator")
-    band = Group(name="Band", status="active")
-    db.add(band)
-    db.flush()
+    [band] = worship_groups(db, "Band")
     db.add(GroupMembership(group_id=band.id, person_id=coordinator.person_id, status="active"))
     db.commit()
     item = {"item_type": "song", "song_id": library}

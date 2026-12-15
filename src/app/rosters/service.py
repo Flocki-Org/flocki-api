@@ -2,10 +2,37 @@ from datetime import UTC, datetime
 
 from sqlalchemy import func, or_, select, tuple_
 
-from src.app.departments.ministry_types import CORPORATE_READING
-from src.app.departments.models.database.models import Department
+from src.app.departments.ministry_types import CORPORATE_READING, WORSHIP
+from src.app.departments.models.database.models import Department, DepartmentGroup
 
+from src.app.groups.models.database.models import Group
 from src.app.rosters.models import DutyAssignment
+
+
+def ministry_groups(department_id):
+    linked = select(DepartmentGroup.group_id).where(DepartmentGroup.department_id == department_id)
+    return select(Group.id).where(Group.status == "active", or_(
+        Group.department_id == department_id, Group.id.in_(linked),
+    ))
+
+
+def worship_plan_groups(db):
+    """Planner options do not require reading the full group directory."""
+    ministry = db.scalar(select(Department).where(Department.ministry_key == WORSHIP, Department.active.is_(True)))
+    if ministry is None:
+        return None, {}
+    groups = db.scalars(select(Group).where(Group.id.in_(ministry_groups(ministry.id)))
+                        .order_by(func.lower(Group.name), Group.id))
+    return ministry, {group.id: group for group in groups}
+
+
+def rostered_worship_team(ministry, groups, duties):
+    """Several duties may name the same team; different eligible teams are ambiguous."""
+    if ministry is None or not ministry.roster_enabled:
+        return None
+    candidates = {duty.group_id for duty in duties if duty.department_id == ministry.id
+                  and duty.plan_item_kind is None and duty.response == "accepted" and duty.group_id in groups}
+    return groups[next(iter(candidates))] if len(candidates) == 1 else None
 
 
 def enabled_duties():

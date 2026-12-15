@@ -15,7 +15,7 @@ from src.app.sermons.router import get as read_sermon, get_private, list_sermons
 from src.app.users.models.database.models import User
 from fastapi import Response
 
-from test_events_services import db, events, _sunday_service  # pytest fixtures
+from test_events_services import db, events, _sunday_service, worship_groups  # pytest fixtures
 
 
 @pytest.fixture
@@ -61,8 +61,7 @@ def test_service_leader_can_edit_and_finalise_without_being_assignable_to_event(
 def test_coordinator_can_edit_owned_song_but_not_other_rows_or_finalise(db, events, actor_factory):
     series = _sunday_service(events, db)
     coordinator = actor_factory("worship-coordinator")
-    team = Group(name="Band A", status="active")
-    other = Group(name="Band B", status="active")
+    team, other = worship_groups(db, "Band A", "Band B")
     db.add_all([team, other])
     db.flush()
     db.add(GroupMembership(group_id=team.id, person_id=coordinator.person_id, status="active"))
@@ -101,9 +100,7 @@ def test_team_calendar_and_plan_follow_actual_assignments(db, events, actor_fact
     member = actor_factory("team-member")
     day = date(2026, 11, 1)
     next_day = date(2026, 11, 8)
-    group = Group(name="Team A", status="active")
-    db.add(group)
-    db.flush()
+    [group] = worship_groups(db, "Team A")
     membership = GroupMembership(group_id=group.id, person_id=member.person_id, status="active")
     db.add(membership)
     db.commit()
