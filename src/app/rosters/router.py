@@ -3,7 +3,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, tuple_
 
 from src.app.access.service import is_superadmin, scopes_for
 from src.app.departments.ministry_types import CORPORATE_READING
@@ -147,7 +147,6 @@ def roster(department_id: int, start: date, end: date, actor=Depends(get_current
     services = _handle(service.list_occurrences, start, end, order_of_service_only=True)
     keys = {(row.series_id, row.original_date) for row in services}
     # Include moved services by their stable original dates; filter by the current calendar window.
-    from sqlalchemy import tuple_
     service_filter = tuple_(DutyAssignment.service_series_id, DutyAssignment.service_original_date).in_(sorted(keys))
     slots = db.scalars(select(DutyAssignment).where(
         DutyAssignment.department_id == department_id,
@@ -377,36 +376,73 @@ class QuickReadings(BaseModel):
     readings: list[QuickReading] = Field(min_length=1, max_length=100)
 
 
-@router.post("/{department_id}/quick-readings", status_code=201)
-def create_readings(department_id: int, payload: QuickReadings, actor=Depends(get_current_user),
-                    service: EventService = Depends(EventService)):
-    """Save a term's single-reader assignments as drafts, all or none."""
+class QuickAssignments(BaseModel):
+    assignments: list[DutyInput] = Field(min_length=1, max_length=100)
+
+
+def save_quick_assignments(service, department, assignments):
+    """Fill open roster dates only. Reject the whole batch if any row is invalid."""
     db = service.dao.db
-    department, _ = require_roster(db, actor, department_id, write=True)
-    if department.ministry_key != CORPORATE_READING:
-        raise HTTPException(422, "Quick entry for readers belongs to the Corporate Bible Reading ministry")
-    db.scalar(select(Department).where(Department.id == department_id).with_for_update())
-    from sqlalchemy import tuple_
-    keys = [(row.service_series_id, row.service_original_date) for row in payload.readings]
-    if len(set(keys)) != len(keys):
-        raise HTTPException(422, "Enter one reader per service in Quick entry")
-    existing = db.scalar(select(DutyAssignment.id).where(
-        DutyAssignment.department_id == department_id, DutyAssignment.plan_item_kind == "reading",
-        DutyAssignment.state != "cancelled",
-        tuple_(DutyAssignment.service_series_id, DutyAssignment.service_original_date).in_(keys),
-    ).limit(1))
-    if existing:
-        raise HTTPException(409, "At least one of these services already has a rostered reader. Nothing was saved. Reopen Quick entry to see the latest roster.")
-    member_ids = {person.id for person in db.scalars(ministry_people(department_id))}
+    # Share the ministry lock with manual creates/edits and legacy Quick Entry.
+    db.refresh(department, with_for_update=True)
+    if not department.active or not department.roster_enabled:
+        raise HTTPException(404, "Roster is disabled for this ministry")
+    reading = department.ministry_key == CORPORATE_READING
+    services = [(row.service_series_id, row.service_original_date) for row in assignments if row.service_series_id]
+    dates = [row.duty_date for row in assignments if row.duty_date]
+    if len(set(services)) != len(services) or len(set(dates)) != len(dates):
+        raise HTTPException(422, "Enter only one assignment per service or standalone date in Quick Entry")
+
+    linked = tuple_(DutyAssignment.service_series_id, DutyAssignment.service_original_date).in_(services)
+    if reading:
+        # A separate non-reading service duty should not block the corporate reader.
+        linked = linked & (DutyAssignment.plan_item_kind == "reading")
+    if db.scalar(select(DutyAssignment.id).where(
+        DutyAssignment.department_id == department.id, DutyAssignment.state != "cancelled",
+        or_(linked, DutyAssignment.duty_date.in_(dates)),
+    ).limit(1)):
+        raise HTTPException(409, "One of these dates already has an assignment. Nothing was saved. Reload the roster to see the latest assignments.")
+
+    member_ids = {person.id for person in db.scalars(ministry_people(department.id))}
+    group_ids = set(db.scalars(ministry_groups(department.id)))
     rows = []
-    for reading in payload.readings:
-        if reading.person_id not in member_ids:
+    for assignment in assignments:
+        data = assignment.model_dump()
+        # The ministry type, not the caller, controls service plan linking.
+        data["plan_item_kind"] = None
+        if assignment.person_id and assignment.person_id not in member_ids:
             raise HTTPException(422, "Choose active members of this ministry. Nothing was saved.")
-        scheduled = _handle(service.get_occurrence, reading.service_series_id, reading.service_original_date)
-        if scheduled.status == "cancelled" or not scheduled.event_type.has_order_of_service:
-            raise HTTPException(422, "One of these services is no longer available. Nothing was saved.")
-        rows.append(DutyAssignment(department_id=department.id, label="Corporate Scripture reading",
-                                   plan_item_kind="reading", **reading.model_dump()))
+        if assignment.group_id and assignment.group_id not in group_ids:
+            raise HTTPException(422, "Choose active teams in this ministry. Nothing was saved.")
+        if assignment.service_series_id:
+            if reading:
+                if not assignment.person_id:
+                    raise HTTPException(422, "Choose an individual for Corporate Bible Reading.")
+                data["plan_item_kind"] = "reading"
+                data["label"] = "Corporate Scripture reading"
+            scheduled = _handle(service.get_occurrence, assignment.service_series_id, assignment.service_original_date)
+            if scheduled.status == "cancelled" or not scheduled.event_type.has_order_of_service:
+                raise HTTPException(422, "One of these services is no longer available. Nothing was saved.")
+        rows.append(DutyAssignment(department_id=department.id, **data))
     db.add_all(rows)
     db.commit()
     return [view(db, row) for row in rows]
+
+
+@router.post("/{department_id}/quick-assignments", status_code=201)
+def create_quick_assignments(department_id: int, payload: QuickAssignments, actor=Depends(get_current_user),
+                             service: EventService = Depends(EventService)):
+    department, _ = require_roster(service.dao.db, actor, department_id, write=True)
+    return save_quick_assignments(service, department, payload.assignments)
+
+
+@router.post("/{department_id}/quick-readings", status_code=201)
+def create_readings(department_id: int, payload: QuickReadings, actor=Depends(get_current_user),
+                    service: EventService = Depends(EventService)):
+    """Keep older web clients working during rollout."""
+    department, _ = require_roster(service.dao.db, actor, department_id, write=True)
+    if department.ministry_key != CORPORATE_READING:
+        raise HTTPException(422, "Quick entry for readers belongs to the Corporate Bible Reading ministry")
+    return save_quick_assignments(service, department, [
+        DutyInput(label="Corporate Scripture reading", **reading.model_dump()) for reading in payload.readings
+    ])
