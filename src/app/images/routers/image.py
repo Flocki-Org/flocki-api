@@ -26,9 +26,10 @@ def get_image_by_id(id: int, media_service: MediaService = Depends(MediaService)
         return image
     except NoMediaItemException as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.get_message())
-    except Exception as e:
-        print(e)
-        logging.error(e)
+    except HTTPException:
+        raise
+    except Exception:
+        logging.exception("Could not fetch image %s", id)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Something went wrong")
 
 @router.post('/image', response_model=ViewMediaItem)

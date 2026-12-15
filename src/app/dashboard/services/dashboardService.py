@@ -3,7 +3,7 @@ from typing import List
 
 from fastapi import Depends
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import func, or_, select
 
 from src.app.dashboard.models.database.models import DashboardLayout
 from src.app.database import SessionLocal, get_db
@@ -127,7 +127,12 @@ class DashboardService:
         )
         has_email = select(PersonEmail.person_id)
         has_phone = select(PersonPhone.person_id)
-        in_group = select(GroupMembership.person_id).where(GroupMembership.status == "active")
+        active_memberships = (
+            select(GroupMembership.person_id)
+            .join(Group, Group.id == GroupMembership.group_id)
+            .join(Person, Person.id == GroupMembership.person_id)
+            .where(Group.status == "active", GroupMembership.status == "active", open_people, Person.archived_at.is_(None))
+        )
         return DashboardSummary(
             people_total=base.count(),
             people_new_last_30_days=base.filter(Person.registered_date >= today - datetime.timedelta(days=30)).count(),
@@ -141,14 +146,9 @@ class DashboardService:
             people_without_mobile=base.filter(
                 or_(Person.mobile_number.is_(None), Person.mobile_number == ""), Person.id.notin_(has_phone)
             ).count(),
-            people_without_group=base.filter(Person.id.notin_(in_group)).count(),
+            people_without_group=base.filter(Person.id.notin_(active_memberships)).count(),
             groups_active=self.db.query(Group).filter(Group.status == "active").count(),
-            group_memberships_active=(
-                self.db.query(GroupMembership)
-                .join(Group, and_(Group.id == GroupMembership.group_id, Group.status == "active"))
-                .filter(GroupMembership.status == "active")
-                .count()
-            ),
+            group_memberships_active=self.db.scalar(select(func.count()).select_from(active_memberships.subquery())),
         )
 
     def user_id_for(self, current_user):

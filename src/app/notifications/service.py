@@ -44,7 +44,7 @@ def emit(db, actor_id, section, kind, target_type, target_id, *, watched_only=Fa
         watches = select(Watch.user_id).where(Watch.occurrence_id == target_id)
         subscribers = watches if watched_only else union(subscribers, watches)
     ids = subscribers.subquery()
-    recipients = select(ids.c.user_id).join(User, User.id == ids.c.user_id).where(
+    recipients = select(ids.c.user_id).distinct().join(User, User.id == ids.c.user_id).where(
         User.enabled.is_(True), ids.c.user_id != actor_id
     )
     table = Notice.__table__

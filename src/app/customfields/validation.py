@@ -63,6 +63,8 @@ def normalise_custom_value(field_type: str, value: Any, option_values: Optional[
             decimal = Decimal(str(value))
         except (InvalidOperation, ValueError) as exc:
             raise CustomFieldValidationError("Decimal fields require a numeric value") from exc
+        if not decimal.is_finite():
+            raise CustomFieldValidationError("Decimal fields require a finite numeric value")
         columns["value_decimal"] = decimal
     elif field_type == "date":
         columns["value_date"] = _as_date(value)
