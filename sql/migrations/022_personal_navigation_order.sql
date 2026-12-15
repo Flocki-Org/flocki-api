@@ -1,0 +1,1 @@
+ALTER TABLE navigation_preferences ENABLE ROW LEVEL SECURITY;

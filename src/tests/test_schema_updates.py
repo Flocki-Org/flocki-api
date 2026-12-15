@@ -65,7 +65,7 @@ def test_events_revision_applies_on_top_of_revision_001():
 
     apply_schema_updates(engine)
     tables = set(inspect(engine).get_table_names())
-    assert {"event_types", "event_series", "event_occurrences", "service_plan_items", "dashboard_layouts"} <= tables
+    assert {"event_types", "event_series", "event_occurrences", "service_plan_items", "dashboard_layouts", "navigation_preferences"} <= tables
     assert _versions(engine) == list(REVISIONS)
 
 
