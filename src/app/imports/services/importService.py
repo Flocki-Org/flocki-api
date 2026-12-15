@@ -1,4 +1,5 @@
 import datetime
+import logging
 
 from fastapi import Depends
 
@@ -15,6 +16,29 @@ from src.app.people.models.database.models import Address, Household, PeopleCate
 from src.app.people.models.people import CreatePerson
 from src.app.people.personFields import PROFILE_PERSON_FIELDS
 from src.app.people.services.addressParts import normalize_address
+
+
+logger = logging.getLogger(__name__)
+_IMPORT_FAILED = "Could not import this row. Check its data and try again."
+_PUBLIC_IMPORT_ERRORS = {
+    _IMPORT_FAILED,
+    "A person import needs a name",
+    "Stored person reference no longer exists",
+    "A new household import needs an address",
+    "Unknown group category",
+    "Unknown group",
+    "Unknown custom field",
+    "Unknown person",
+}
+
+
+class ImportRowError(ValueError):
+    """A deliberately public input validation message."""
+
+
+def public_import_message(message: str) -> str:
+    # Historic rows may contain raw exception text. Never echo unlisted text.
+    return message if message in _PUBLIC_IMPORT_ERRORS else _IMPORT_FAILED
 
 
 class ImportService:
@@ -54,7 +78,7 @@ class ImportService:
                 "source": row.source,
                 "entity_type": row.entity_type,
                 "external_id": row.external_id,
-                "message": row.message,
+                "message": public_import_message(row.message),
                 "created_at": row.created_at.isoformat() if row.created_at else None,
             }
             for row in self.import_dao.list_errors(source)
@@ -74,19 +98,23 @@ class ImportService:
                     updated += 1
             except Exception as exc:
                 self.db.rollback()
-                message = str(exc)
+                if isinstance(exc, ImportRowError):
+                    message = public_import_message(str(exc))
+                else:
+                    message = _IMPORT_FAILED
+                    logger.warning("Import row failed (%s, %s)", entity_type, type(exc).__name__)
                 self.import_dao.add_error(source, entity_type, external_id, message, self._raw(record))
                 errors.append({"external_id": external_id, "message": message})
         return {"created": created, "updated": updated, "errors": errors}
 
     def _upsert_person(self, source, record):
         if not any([record.first_name, record.last_name, record.preferred_name]):
-            raise ValueError("A person import needs a name")
+            raise ImportRowError("A person import needs a name")
         ref = self.import_dao.get_reference(source, "person", record.external_id)
         if ref:
             person = self.db.get(Person, ref.entity_id)
             if person is None:
-                raise ValueError("Stored person reference no longer exists")
+                raise ImportRowError("Stored person reference no longer exists")
             self._assign_person(person, record)
             self.import_dao.save_reference(source, "person", person.id, record.external_id, self._raw(record))
             return "updated"
@@ -180,7 +208,7 @@ class ImportService:
             self.import_dao.save_reference(source, "household", household.id, record.external_id, self._raw(record))
             return "updated"
         if not record.address:
-            raise ValueError("A new household import needs an address")
+            raise ImportRowError("A new household import needs an address")
         address = self._address_from_import(record.address)
         self.db.add(address)
         self.db.flush()
@@ -211,7 +239,7 @@ class ImportService:
         if record.category_external_id:
             category_ref = self.import_dao.get_reference(source, "group_category", record.category_external_id)
             if category_ref is None:
-                raise ValueError(f"Unknown group category {record.category_external_id}")
+                raise ImportRowError("Unknown group category")
             category_id = category_ref.entity_id
         ref = self.import_dao.get_reference(source, "group", record.external_id)
         if ref:
@@ -237,7 +265,7 @@ class ImportService:
         person = self._require_person(source, record.person_external_id)
         group_ref = self.import_dao.get_reference(source, "group", record.group_external_id)
         if group_ref is None:
-            raise ValueError(f"Unknown group {record.group_external_id}")
+            raise ImportRowError("Unknown group")
         external_id = f"{record.group_external_id}:{record.person_external_id}"
         role = self.db.query(GroupRole).filter(GroupRole.name == (record.role_name or "Member")).first()
         if role is None:
@@ -277,7 +305,7 @@ class ImportService:
         person = self._require_person(source, record.person_external_id)
         field_ref = self.import_dao.get_reference(source, "custom_field", record.field_external_id)
         if field_ref is None:
-            raise ValueError(f"Unknown custom field {record.field_external_id}")
+            raise ImportRowError("Unknown custom field")
         external_id = f"{record.person_external_id}:{record.field_external_id}"
         existed = self.import_dao.get_reference(source, "custom_field_value", external_id) is not None
         self.custom_field_service.set_values("person", person.id, [CustomFieldValueInput(field_id=field_ref.entity_id, value=record.value)])
@@ -290,10 +318,10 @@ class ImportService:
     def _require_person(self, source, external_id):
         ref = self.import_dao.get_reference(source, "person", external_id)
         if ref is None:
-            raise ValueError(f"Unknown person {external_id}")
+            raise ImportRowError("Unknown person")
         person = self.db.get(Person, ref.entity_id)
         if person is None:
-            raise ValueError(f"Unknown person {external_id}")
+            raise ImportRowError("Unknown person")
         return person
 
     def _raw(self, record):

@@ -24,7 +24,8 @@ def _service():
         return MediaService(media_DAO=MediaDAO(), media_factory=MediaFactory())
 
 
-def test_get_media_item_by_id_local_attachment(tmp_path):
+def test_get_media_item_by_id_local_attachment(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.app.media.services.mediaService.settings.flocki_media_base_path", str(tmp_path))
     service = _service()
     media_path = tmp_path / "photo.jpg"
     media_path.write_bytes(b"img")
@@ -44,7 +45,8 @@ def test_get_media_item_by_id_local_attachment(tmp_path):
     assert "attachment" in response.headers["Content-Disposition"]
 
 
-def test_get_media_item_by_id_local_inline(tmp_path):
+def test_get_media_item_by_id_local_inline(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.app.media.services.mediaService.settings.flocki_media_base_path", str(tmp_path))
     service = _service()
     media_path = tmp_path / "photo.jpg"
     media_path.write_bytes(b"img")
@@ -134,11 +136,15 @@ def test_upload_media_item_local(tmp_path):
         result = service.upload_media_item(file, "photo.jpg", "desc")
 
     assert result.id == 1
-    assert (tmp_path / "media" / "photo.jpg").read_bytes() == b"bytes"
     mock_add_media.assert_called_once()
     create_arg = mock_create_entity.call_args[0][0]
     assert create_arg.store == "local"
-    assert create_arg.address.endswith("photo.jpg")
+    from pathlib import Path
+    stored_path = Path(create_arg.address)
+    assert stored_path.parent == tmp_path / "media"
+    assert len(stored_path.name) == 32 and stored_path.name != create_arg.filename
+    assert stored_path.read_bytes() == b"bytes"
+    assert create_arg.filename == "photo.jpg"
 
 
 def test_upload_media_item_s3():
@@ -223,3 +229,16 @@ def test_upload_image_normalizes_jpeg():
     assert result == entity
     mock_use_jpg.assert_called_once_with(file)
     mock_upload.assert_called_once_with(file, "photo.jpg", "profile")
+
+
+def test_local_media_record_cannot_point_outside_configured_store(tmp_path, monkeypatch):
+    store = tmp_path / "media"
+    store.mkdir()
+    sibling = tmp_path / "unrelated.txt"
+    sibling.write_text("Not managed media")
+    monkeypatch.setattr("src.app.media.services.mediaService.settings.flocki_media_base_path", str(store))
+    service = _service()
+    record = models.MediaItem(id=1, store="local", address=str(sibling), filename="unrelated.txt", created=datetime.now())
+    with mock.patch.object(MediaDAO, "get_media_item_by_id", return_value=record):
+        with pytest.raises(NoMediaItemException, match="No media item with that ID"):
+            service.get_media_item_by_id(1)

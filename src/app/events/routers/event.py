@@ -1,8 +1,6 @@
 from src.app.rosters.service import with_roster_counts
 from src.app.sermons.access import get_sermon_actor
 import datetime
-import os
-import uuid
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, status
@@ -70,9 +68,7 @@ def _handle(callable_, *args, **kwargs):
 def _store_image(file: UploadFile, media_service: MediaService, description: str):
     if not (file.content_type or "").startswith("image/"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Upload an image file")
-    base = os.path.splitext(file.filename or "event")[0].strip() or "event"
-    filename = f"{base}_{uuid.uuid4()}.{FileUtils.get_file_extension(file)}"
-    return media_service.upload_image(file, filename, description)
+    return media_service.upload_image(file, FileUtils.new_upload_name(file), description)
 
 
 # Event types

@@ -1,5 +1,7 @@
-import io
 from datetime import datetime
+from pathlib import Path
+from shutil import copyfileobj
+from uuid import uuid4
 
 from fastapi import Depends
 from starlette.responses import FileResponse, StreamingResponse
@@ -7,7 +9,6 @@ from starlette.responses import FileResponse, StreamingResponse
 from src.app.config import settings
 from src.app.media.daos.mediaDAO import MediaDAO
 
-import os.path
 
 from src.app.media.factories.mediaFactory import MediaFactory
 from src.app.media.models.database import models
@@ -61,13 +62,17 @@ class MediaService:
         if private and not allow_private:
             raise NoMediaItemException("No media item with that ID")
         if media_item.store == 'local':
-            if not os.path.isfile(media_item.address):
-                raise NoMediaItemException(f"No media item the filename stored for the provided ID: {id}")
-            file_rsp = FileResponse(media_item.address, media_type=display_media_type(media_item.content_type), filename=media_item.filename)
-            if as_attachment:
-                file_rsp.headers['Content-Disposition'] = f'attachment; filename="{media_item.filename}"'
-            else:
-                file_rsp.headers['Content-Disposition'] = f'inline; filename="{media_item.filename}"'
+            store = Path(settings.flocki_media_base_path).resolve()
+            try:
+                path = Path(media_item.address).resolve()
+                if not path.is_relative_to(store) or not path.is_file():
+                    raise NoMediaItemException("No media item with that ID")
+            except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                raise NoMediaItemException("No media item with that ID") from exc
+            file_rsp = FileResponse(
+                str(path), media_type=display_media_type(media_item.content_type), filename=media_item.filename,
+                content_disposition_type="attachment" if as_attachment else "inline",
+            )
             if private or allow_private:
                 file_rsp.headers["Cache-Control"] = "private, no-store"
             return file_rsp
@@ -101,17 +106,17 @@ class MediaService:
     def upload_media_item(self, file, filename, description=None) -> models.MediaItem:
         file.file.seek(0)
         if settings.flocki_media_store == 'local':
-            # Create the store itself. dirname() only created the parent, so
-            # the default ./media directory was never made and the write failed.
-            base_path = os.path.abspath(settings.flocki_media_base_path)
-            os.makedirs(base_path, exist_ok=True)
-            file_path = os.path.join(base_path, filename)
-            with open(file_path, 'wb') as f:
-                f.write(file.file.read())
+            # The display filename never contributes to the filesystem path.
+            # Exclusive creation also refuses an existing file or symlink.
+            base_path = Path(settings.flocki_media_base_path).resolve()
+            base_path.mkdir(parents=True, exist_ok=True)
+            file_path = base_path / uuid4().hex
+            with file_path.open("xb") as target:
+                copyfileobj(file.file, target)
 
             media_item = CreateMediaItem(
                 store=settings.flocki_media_store,
-                address=file_path,
+                address=str(file_path),
                 created=datetime.now(),
                 filename=filename,
                 description=description,

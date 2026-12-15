@@ -56,3 +56,13 @@ The initial API scan produced eight findings:
 CSV is still a text interchange format. If someone edits and re-exports it from
 a spreadsheet, that application can change text markers; don't rely on the
 original export's protection surviving a round trip.
+
+GitHub receives a separate SARIF copy that omits only accepted in-source
+suppressions. The original local report still records them. Run a new full
+scan on `main` after merging to reconcile alerts from earlier uploads; a PR
+diff does not update main. CodeQL alerts are tracked separately.
+
+The CodeQL warning at `browserSessionService.py:22` is tracked separately:
+SHA-256 is used for cryptographically random refresh tokens and for detecting
+changes to an already-bcrypt-hashed credential. It is not the password
+storage algorithm. No CodeQL suppression or session-format change was added.

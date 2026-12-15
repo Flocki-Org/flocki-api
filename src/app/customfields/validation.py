@@ -18,7 +18,6 @@ FIELD_TYPES = (
 )
 
 SELECT_TYPES = {"single_select", "multi_select"}
-_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _PHONE = re.compile(r"^[0-9+\-().\s]{3,40}$")
 
 
@@ -90,7 +89,7 @@ def normalise_custom_value(field_type: str, value: Any, option_values: Optional[
         columns["value_text"] = url
     elif field_type == "email":
         email = str(value).strip()
-        if not _EMAIL.match(email):
+        if not _valid_email(email):
             raise CustomFieldValidationError("Email fields require an email address")
         columns["value_text"] = email
     elif field_type == "phone":
@@ -117,6 +116,14 @@ def display_custom_value(field_type: str, row) -> Any:
     if field_type == "multi_select":
         return row.value_json or []
     return row.value_text
+
+
+def _valid_email(value: str) -> bool:
+    # Validate the existing mailbox shape in linear time, not DNS deliverability.
+    if not value or len(value) > 254 or any(char.isspace() for char in value):
+        return False
+    local, at, domain = value.partition("@")
+    return bool(local and at and "@" not in domain and domain.find(".", 1, -1) != -1)
 
 
 def _is_blank(value: Any) -> bool:

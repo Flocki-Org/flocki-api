@@ -80,10 +80,11 @@ def resolve_database_host(
 def _ensure_sslmode(url: str, sslmode: Optional[str]) -> str:
     parsed = urlparse(url)
     query = dict(parse_qsl(parsed.query, keep_blank_values=True))
-    host = parsed.hostname or ""
+    host = (parsed.hostname or "").rstrip(".")
 
     mode = sslmode
-    if mode is None and ("render.com" in host or _RENDER_INTERNAL_HOST.fullmatch(host or "")):
+    if mode is None and (host == "render.com" or host.endswith(".render.com")
+                         or _RENDER_INTERNAL_HOST.fullmatch(host)):
         mode = "require"
 
     if mode:
