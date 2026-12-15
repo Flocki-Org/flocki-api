@@ -1,12 +1,21 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import func, or_, select, tuple_
+
+from src.app.departments.ministry_types import CORPORATE_READING
+from src.app.departments.models.database.models import Department
 
 from src.app.rosters.models import DutyAssignment
 
 
+def enabled_duties():
+    return (Department.active.is_(True), Department.roster_enabled.is_(True),
+            or_(DutyAssignment.plan_item_kind.is_(None), Department.ministry_key == CORPORATE_READING))
+
+
 def published_for_service(db, series_id, original_date):
-    return list(db.scalars(select(DutyAssignment).where(
+    return list(db.scalars(select(DutyAssignment).join(Department).where(
+        *enabled_duties(),
         DutyAssignment.service_series_id == series_id,
         DutyAssignment.service_original_date == original_date,
         DutyAssignment.state == "published",
@@ -46,7 +55,8 @@ def with_roster_counts(db, occurrences):
         return occurrences
     series, day = DutyAssignment.service_series_id, DutyAssignment.service_original_date
     counts = {(series_id, original_day): count for series_id, original_day, count in db.execute(
-        select(series, day, func.count(DutyAssignment.id)).where(
+        select(series, day, func.count(DutyAssignment.id)).join(Department).where(
+            *enabled_duties(),
             DutyAssignment.state == "published", tuple_(series, day).in_(sorted(keys)),
         ).group_by(series, day)
     )}

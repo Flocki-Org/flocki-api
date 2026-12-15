@@ -2,6 +2,7 @@ from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from src.app.departments.ministry_types import BIBLE_STUDY
 from src.app.departments.services.departmentService import (
     DepartmentCycleException,
     DepartmentGroupInput,
@@ -32,6 +33,10 @@ def list_departments(include_inactive: bool = False, service: DepartmentService 
 def create_department(payload: DepartmentInput, service: DepartmentService = Depends(DepartmentService),
                       current_user: User = Depends(get_current_user)):
     try:
+        if payload.show_in_main_menu:
+            from src.app.access.service import is_superadmin
+            if not is_superadmin(service.department_dao.db, current_user.person_id):
+                raise HTTPException(403, "Only a Superadmin may pin a ministry")
         if payload.leader_person_id:
             from src.app.access.service import require_global
             require_global(service.department_dao.db, current_user.person_id, "departments.assign_leaders", user_id=current_user.user_id)
@@ -43,6 +48,12 @@ def create_department(payload: DepartmentInput, service: DepartmentService = Dep
     except (NoDepartmentException, DepartmentCycleException) as exc:
         code = status.HTTP_400_BAD_REQUEST if isinstance(exc, DepartmentCycleException) else status.HTTP_404_NOT_FOUND
         raise HTTPException(status_code=code, detail=str(exc))
+
+
+@router.get("/departments/types")
+def department_types(service: DepartmentService = Depends(DepartmentService),
+                     current_user: User = Depends(get_current_user)):
+    return service.type_choices()
 
 
 @router.get("/departments/{department_id}", response_model=DepartmentView)
@@ -67,6 +78,8 @@ def update_department(department_id: int, payload: DepartmentUpdate, service: De
         return service.update(department_id, payload)
     except NoDepartmentException as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except DepartmentInUseException as exc:
+        raise HTTPException(409, str(exc))
     except DepartmentCycleException as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
@@ -154,7 +167,7 @@ def add_department_group(department_id: int, payload: DepartmentGroupInput,
                          service: DepartmentService = Depends(DepartmentService),
                          current_user: User = Depends(get_current_user)):
     try:
-        if payload.group_id and service._require(department_id).ministry_key == "bible-study":
+        if payload.group_id and service._require(department_id).ministry_key == BIBLE_STUDY:
             from src.app.access.service import require_global
             require_global(service.department_dao.db, current_user.person_id, "groups.assign_leaders", user_id=current_user.user_id)
         return service.add_group(department_id, payload)

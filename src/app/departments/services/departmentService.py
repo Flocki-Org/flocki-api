@@ -1,8 +1,11 @@
 from typing import Optional
 
 from fastapi import Depends
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
+from src.app.departments.ministry_types import BIBLE_STUDY, BUILTIN_TYPES, clean_label, custom_key
 from src.app.departments.daos.departmentDAO import DepartmentDAO
 from src.app.departments.daos.roleDAO import RoleDAO
 from src.app.departments.models.database import models
@@ -24,7 +27,31 @@ class DepartmentInUseException(Exception):
     pass
 
 
-class DepartmentInput(BaseModel):
+class MinistryTypeInput(BaseModel):
+    ministry_type: Optional[str] = None
+    custom_type_label: Optional[str] = Field(None, max_length=100)
+
+    @model_validator(mode="after")
+    def check_type(self):
+        if self.ministry_type is not None and self.ministry_type not in {*BUILTIN_TYPES, "custom"}:
+            raise ValueError("Choose a predefined or custom ministry type")
+        if self.ministry_type == "custom":
+            self.custom_type_label = clean_label(self.custom_type_label or "")
+            if not self.custom_type_label:
+                raise ValueError("Enter a custom type name")
+            if len(self.custom_type_label) > 100:
+                raise ValueError("Use no more than 100 characters for the custom type")
+            if any(self.custom_type_label.casefold() == label.casefold() for label in BUILTIN_TYPES.values()):
+                raise ValueError("Choose the existing predefined type instead")
+        elif self.custom_type_label is not None:
+            raise ValueError("Choose Custom type to provide a custom type name")
+        return self
+
+
+class DepartmentInput(MinistryTypeInput):
+    show_in_main_menu: bool = False
+    address_map_enabled: bool = False
+    roster_enabled: bool = False
     name: str
     description: Optional[str] = None
     parent_id: Optional[int] = None
@@ -37,7 +64,9 @@ class DepartmentInput(BaseModel):
     )
 
 
-class DepartmentUpdate(BaseModel):
+class DepartmentUpdate(MinistryTypeInput):
+    address_map_enabled: bool = False
+    roster_enabled: bool = False
     show_in_main_menu: Optional[bool] = None
     name: Optional[str] = None
     description: Optional[str] = None
@@ -95,6 +124,10 @@ class MinistryGroupView(BaseModel):
 
 
 class DepartmentView(BaseModel):
+    ministry_type: Optional[str] = None
+    ministry_type_label: Optional[str] = None
+    address_map_enabled: bool = False
+    roster_enabled: bool = False
     show_in_main_menu: bool = False
     id: int
     name: str
@@ -154,17 +187,39 @@ class DepartmentService:
         department = self._require(department_id)
         return self._view(department, self.department_dao.list_departments(include_inactive=True))
 
+    def type_choices(self):
+        used = set(self.department_dao.db.scalars(select(models.Department.ministry_key)))
+        return [{"key": key, "label": label, "in_use": key in used} for key, label in BUILTIN_TYPES.items()]
+
+    def _save_typed(self, operation, department):
+        db = self.department_dao.db
+        key = department.ministry_key
+        try:
+            return operation(department)
+        except IntegrityError:
+            db.rollback()
+            if db.scalar(select(models.Department.id).where(models.Department.ministry_key == key)):
+                raise DepartmentInUseException("A ministry already uses this type. Open that ministry instead.") from None
+            raise
+
     def create(self, payload: DepartmentInput):
         self._validate_parent(None, payload.parent_id)
         if payload.leader_person_id and self.people_dao.get_person_by_id(payload.leader_person_id) is None:
             raise NoPersonException(f"No person with the following ID: {payload.leader_person_id}")
+        label = (payload.custom_type_label if payload.ministry_type == "custom" else
+                 clean_label(payload.name)[:100] if payload.ministry_type is None else None)
         department = models.Department(
             name=payload.name.strip(),
+            ministry_key=custom_key(label) if label is not None else payload.ministry_type,
+            custom_type_label=label,
+            show_in_main_menu=payload.show_in_main_menu,
+            address_map_enabled=payload.address_map_enabled,
+            roster_enabled=payload.roster_enabled,
             description=payload.description,
             parent_id=payload.parent_id,
             active=payload.active,
         )
-        created = self.department_dao.add(department)
+        created = self._save_typed(self.department_dao.add, department)
         if payload.leader_person_id:
             self._grant_leader(created, payload.leader_person_id)
         for raw_name in payload.group_names:
@@ -182,9 +237,14 @@ class DepartmentService:
         data = payload.model_dump(exclude_unset=True)
         if "parent_id" in data:
             self._validate_parent(department_id, data["parent_id"])
+        new_type = data.pop("ministry_type", None)
+        label = data.pop("custom_type_label", None)
+        if new_type:
+            department.ministry_key = custom_key(label) if label is not None else new_type
+            department.custom_type_label = label
         for key, value in data.items():
             setattr(department, key, value)
-        return self._view(self.department_dao.save(department), self.department_dao.list_departments(True))
+        return self._view(self._save_typed(self.department_dao.save, department), self.department_dao.list_departments(True))
 
     def delete(self, department_id):
         department = self._require(department_id)
@@ -228,7 +288,7 @@ class DepartmentService:
 
     def add_person(self, department_id, payload: DepartmentPersonInput):
         ministry = self._require(department_id)
-        if ministry.ministry_key == "bible-study":
+        if ministry.ministry_key == BIBLE_STUDY:
             raise DepartmentInUseException("Add this person to a Bible Study group")
         if self.people_dao.get_person_by_id(payload.person_id) is None:
             raise NoPersonException(f"No person with the following ID: {payload.person_id}")
@@ -416,6 +476,10 @@ class DepartmentService:
             parent_id=department.parent_id,
             active=department.active,
             show_in_main_menu=department.show_in_main_menu is True,
+            ministry_type=department.ministry_key,
+            ministry_type_label=BUILTIN_TYPES.get(department.ministry_key, department.custom_type_label),
+            address_map_enabled=department.address_map_enabled is True,
+            roster_enabled=department.roster_enabled is True,
             child_ids=[row.id for row in rows if row.parent_id == department.id],
             leader_role=MinistryRoleView(id=role.id, name=role.name) if role else None,
             leaders=leaders,

@@ -3,6 +3,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi_pagination import Page, Params
 
+from src.app.departments.ministry_types import BIBLE_STUDY
 from src.app.groups.services.groupService import (
     AddGroupMember,
     CreateGroup,
@@ -181,7 +182,7 @@ def update_group(group_id: int, payload: UpdateGroup, service: GroupService = De
     try:
         if payload.department_id:
             ministry = service.group_dao.db.get(Department, payload.department_id)
-            if ministry and ministry.ministry_key == "bible-study" and service._require_group(group_id).department_id != ministry.id:
+            if ministry and ministry.ministry_key == BIBLE_STUDY and service._require_group(group_id).department_id != ministry.id:
                 require_global(service.group_dao.db, current_user.person_id, "groups.assign_leaders", user_id=current_user.user_id)
         return service.update(group_id, payload)
     except NoGroupException as exc:

@@ -6,15 +6,16 @@ from typing import Literal
 import requests
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, load_only, selectinload
 
 from src.app.access.group_scope import administered_groups, study_groups
 from src.app.access.service import is_superadmin, scopes_for
 from src.app.config import settings
 from src.app.database import get_db
-from src.app.departments.models.database.models import Department
-from src.app.events.models.database.models import MinistryRosterSettings
+from src.app.departments.ministry_types import WORSHIP
+from src.app.departments.models.database.models import Department, DepartmentGroup, DepartmentPerson
+from src.app.rosters.service import led_ministry_ids
 from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.people.models.database.models import Address, Household, PeopleAddress, Person
 from src.app.users.routers.login import get_current_user
@@ -41,8 +42,8 @@ def pinned_ministries(db: Session = Depends(get_db), actor=Depends(get_current_u
     led_ministries = set(db.scalars(select(Group.department_id).where(Group.id.in_(led)))) if led else set()
     ministries = db.scalars(select(Department).where(Department.show_in_main_menu.is_(True),
         Department.active.is_(True)).order_by(Department.name, Department.id)).all()
-    worship = db.scalar(select(Group.department_id).join(MinistryRosterSettings, MinistryRosterSettings.group_id == Group.id)
-        .where(MinistryRosterSettings.purpose == "worship"))
+    led_rosters = set(led_ministry_ids(db, actor.person_id))
+    global_rosters = overview or global_access(db, actor, "departments.edit")
     rows = []
     for ministry in ministries:
         groups = []
@@ -51,10 +52,13 @@ def pinned_ministries(db: Session = Depends(get_db), actor=Depends(get_current_u
             if not global_groups:
                 query = query.where(Group.id.in_(scoped))
             groups = [dict(row._mapping) for row in db.execute(query.order_by(Group.name, Group.id))]
-        if overview or groups or all_maps:
+        roster = bool(ministry.roster_enabled and (global_rosters or ministry.id in led_rosters))
+        ministry_map = bool(ministry.address_map_enabled and all_maps)
+        study_maps = bool(ministry.address_map_enabled and ministry.id in led_ministries)
+        if overview or groups or ministry_map or study_maps or roster:
             rows.append(dict(id=ministry.id, name=ministry.name, overview=overview, groups=groups,
-                worship=ministry.id == worship or ministry.name.strip().casefold() in {"worship", "worship ministry", "worship team", "worship team ministry"},
-                has_study_maps=ministry.id in led_ministries, ministry_map=all_maps))
+                worship=ministry.ministry_key == WORSHIP, roster=roster,
+                has_study_maps=study_maps, ministry_map=ministry_map))
     return rows
 
 
@@ -90,9 +94,13 @@ def map_choices(department_id: int | None = None, db: Session = Depends(get_db),
     ministries = []
     groups = select(Group.id, Group.name).where(Group.status == "active")
     if department_id is not None:
-        groups = groups.where(Group.department_id == department_id)
+        department = db.get(Department, department_id)
+        if not department or not department.active or not department.address_map_enabled:
+            raise HTTPException(404, "Address map is unavailable for this ministry")
+        groups = groups.where(or_(Group.department_id == department_id, Group.id.in_(
+            select(DepartmentGroup.group_id).where(DepartmentGroup.department_id == department_id))))
     if all_maps:
-        query = select(Department.id, Department.name).where(Department.active.is_(True))
+        query = select(Department.id, Department.name).where(Department.active.is_(True), Department.address_map_enabled.is_(True))
         if department_id is not None:
             query = query.where(Department.id == department_id)
         ministries = [dict(row._mapping) for row in db.execute(query.order_by(Department.name, Department.id))]
@@ -153,11 +161,17 @@ def member_map(kind: Literal["groups", "ministries"], item_id: int, db: Session 
         if kind != "groups" or item_id not in study_groups(db, actor.person_id):
             raise HTTPException(403, "Address permission required for this map")
     item = db.get(Group if kind == "groups" else Department, item_id)
-    if not item or (item.status != "active" if kind == "groups" else not item.active):
+    if not item or (item.status != "active" if kind == "groups" else not item.active or not item.address_map_enabled):
         raise HTTPException(404, "Map not found")
     membership = select(GroupMembership.person_id).join(Group).where(Group.status == "active", GroupMembership.status == "active")
-    membership = membership.where(Group.id == item_id if kind == "groups" else Group.department_id == item_id)
-    return render_map(db, item.name, select(Person).where(Person.id.in_(membership)))
+    if kind == "groups":
+        query = select(Person).where(Person.id.in_(membership.where(Group.id == item_id)))
+    else:
+        linked_groups = select(DepartmentGroup.group_id).where(DepartmentGroup.department_id == item_id)
+        direct_people = select(DepartmentPerson.person_id).where(DepartmentPerson.department_id == item_id)
+        query = select(Person).where(or_(Person.id.in_(direct_people), Person.id.in_(
+            membership.where(or_(Group.department_id == item_id, Group.id.in_(linked_groups))))))
+    return render_map(db, item.name, query)
 
 
 def render_map(db, name, query):

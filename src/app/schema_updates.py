@@ -41,6 +41,7 @@ REVISIONS = (
     "016_notifications",
     "017_song_label_reasons",
     "018_ministry_duty_assignments",
+    "019_ministry_types_and_features",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -59,6 +60,9 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
                 _apply_sql_file(connection, SQL_DIR / f"{revision}.sql")
         _sync_missing_columns(connection)
         _sync_missing_indexes(connection)
+        if "019_ministry_types_and_features" in pending:
+            from src.app.departments.ministry_types import backfill_ministry_types
+            backfill_ministry_types(connection)
         for revision in pending:
             connection.execute(
                 text("INSERT INTO schema_migrations (version) VALUES (:version)"),
