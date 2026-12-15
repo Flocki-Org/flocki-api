@@ -41,3 +41,18 @@ The workflow is manual only. Findings do not make the scanner fail, and this
 change adds no required checks or branch protection. Scanner errors and failed
 uploads still fail the run. For PR scans, GitHub uses the scan wrapper and rules
 from the trusted workflow, not commands from the PR.
+
+## API security triage
+
+The initial API scan produced eight findings:
+
+| Findings | Disposition |
+| --- | --- |
+| CSV export (1) | Editable song names and CCLI identifiers are exported as text when they begin with spreadsheet formula markers or leading control characters. Standard CSV quoting still preserves cell boundaries. Ordinary values, dates and counts are unchanged. The writer suppression is limited to this guarded export. |
+| Database password default (1) | Removed the built-in password and checked-in Compose development password. Remote component-based configuration now requires an explicitly supplied password or connection URL. Existing configured connection URLs are unaffected. |
+| Scripture parser (1) | Replaced the flagged compound pattern with token-by-token parsing and a bound on normalized references. The parser preserves chapter-only references, numbered books and verse ranges. |
+| SQLAlchemy migration DDL (5) | Not request-driven SQL. The identifiers come from fixed, validated migration mappings, fixed role names, or application-owned SQLAlchemy metadata. Identifiers are quoted by the database dialect; the catalog lookup remains parameterized, and public access to compatibility views remains revoked. Narrow rule suppressions record these reviewed exceptions; the rule is still enabled elsewhere. |
+
+CSV is still a text interchange format. If someone edits and re-exports it from
+a spreadsheet, that application can change text markers; don't rely on the
+original export's protection surviving a round trip.

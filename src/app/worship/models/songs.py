@@ -12,21 +12,39 @@ class SheetType(str, Enum):
     LEAD = "LEAD"
     PIANO = "PIANO"
 
+_SCRIPTURE_REF_MAX = 100
+_SCRIPTURE_SEPARATORS = re.compile(r"([:-])")
+_BOOK_WORD = re.compile(r"[a-z]+", re.I)
+
+
 def normalize_scripture_text(value: str) -> str:
-    return re.sub(r"\s*([-:])\s*", r"\1", value.replace("–", "-").replace("—", "-"))
+    parts = _SCRIPTURE_SEPARATORS.split(value.replace("–", "-").replace("—", "-"))
+    for i in range(1, len(parts), 2):
+        parts[i - 1] = parts[i - 1].rstrip()
+        parts[i + 1] = parts[i + 1].lstrip()
+    return "".join(parts)
 
 
-_SCRIPTURE = re.compile(r"(?P<book>(?:[1-3] )?[a-z]+(?: [a-z]+)*) (?P<chapter>[1-9]\d*)"
-                        r"(?::(?P<first>[1-9]\d*)(?:-(?P<last>[1-9]\d*))?)?", re.I)
+def _positive_scripture_number(value: str) -> bool:
+    return bool(value) and value[0] in "123456789" and value.isdecimal()
 
 
 def scripture_span(value: str):
-    match = _SCRIPTURE.fullmatch(normalize_scripture_text(" ".join(value.split())))
-    if not match:
+    normalized = normalize_scripture_text(" ".join(value.split()))
+    if len(normalized) > _SCRIPTURE_REF_MAX:
         return None
-    book, chapter, first, last = match.groups()
-    if first is None:
+    book_and_chapter, colon, verses = normalized.partition(":")
+    book, _, chapter = book_and_chapter.rpartition(" ")
+    words = book.split()
+    if words and words[0] in {"1", "2", "3"}:
+        words = words[1:]
+    if not words or not all(_BOOK_WORD.fullmatch(word) for word in words) or not _positive_scripture_number(chapter):
+        return None
+    if not colon:
         return book.casefold(), chapter, 1, float("inf")
+    first, dash, last = verses.partition("-")
+    if not _positive_scripture_number(first) or (dash and not _positive_scripture_number(last)):
+        return None
     lo, hi = int(first), int(last or first)
     return (book.casefold(), chapter, lo, hi) if hi >= lo else None
 

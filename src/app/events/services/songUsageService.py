@@ -8,6 +8,18 @@ from src.app.events.daos.eventDAO import EventDAO, three_month_window_start
 from src.app.events.models.events import SongHistoryEntry, SongUsageDetail, SongUsageSummary, SongUsageView
 
 
+def _spreadsheet_text(value: str | None) -> str:
+    text = value or ""
+    # CSV quoting protects cell boundaries, not formula evaluation. Treat
+    # suspicious leading content as literal text without changing ordinary cells.
+    probe = text.lstrip()
+    if text.startswith(("\t", "\r", "\n")) or probe.startswith(
+        ("=", "+", "-", "@", "＝", "＋", "－", "＠")
+    ):
+        return "'" + text
+    return text
+
+
 class SongUsageService:
     """Song usage comes from saved orders of service on dates that were not cancelled."""
 
@@ -80,9 +92,10 @@ class SongUsageService:
 
     def ccli_csv(self, start: datetime.date, end: datetime.date) -> str:
         buffer = io.StringIO()
-        writer = csv.writer(buffer)
+        # The two editable fields are neutralized below; count and date are typed.
+        writer = csv.writer(buffer)  # nosemgrep: use-defusedcsv
         writer.writerow(["Song", "CCLI number", "Times used", "Last used"])
         for view in self.usage(start, end):
-            writer.writerow([view.name or "", view.ccli_number or "", view.times_used,
-                             view.last_used.isoformat() if view.last_used else ""])
+            writer.writerow([_spreadsheet_text(view.name), _spreadsheet_text(view.ccli_number),
+                             view.times_used, view.last_used.isoformat() if view.last_used else ""])
         return buffer.getvalue()

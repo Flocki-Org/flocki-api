@@ -118,3 +118,14 @@ def test_database_url_rewrites_unresolved_internal_host(monkeypatch):
     parsed = urlparse(url)
     assert parsed.hostname == "dpg-cf2601g2i3mnjcmtd030-a.ohio-postgres.render.com"
     assert parse_qs(parsed.query)["sslmode"] == ["require"]
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "::1", "[::1]"])
+def test_loopback_has_no_embedded_default_password(host):
+    assert urlparse(build_database_url(host=host)).password is None
+
+
+@pytest.mark.parametrize("password", [None, ""])
+def test_remote_component_configuration_without_credentials_fails_closed(password):
+    with pytest.raises(ValueError, match="Set FLOCKI_API_DB_PASSWORD"):
+        build_database_url(host="db.example.test", password=password)

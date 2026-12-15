@@ -93,22 +93,28 @@ def _rename_legacy_ministry_tables(connection: Connection) -> list[tuple[str, st
     for old, new in renamed:
         if new in tables:
             raise RuntimeError(f"Both {old} and {new} exist as tables. Reconcile them before migration.")
+    quote = connection.dialect.identifier_preparer.quote_identifier
+    # Names come only from the fixed migration table map, not from query input.
     for old, new in renamed:
-        connection.execute(text(f'ALTER TABLE "{old}" RENAME TO "{new}"'))
+        connection.execute(text(f"ALTER TABLE {quote(old)} RENAME TO {quote(new)}"))  # nosemgrep: avoid-sqlalchemy-text
     return renamed
 
 
 def _legacy_ministry_views(connection: Connection, renamed: list[tuple[str, str]]) -> None:
-    # The old web-service process can still read/write while Render switches to
-    # the new one. These simple views expose no columns beyond the source table.
-    # Do not give Supabase anonymous or signed-in API roles a new access path.
+    # Preserve old API access during rollout without granting the views to
+    # Supabase API roles. Quote fixed migration identifiers, bind catalog values.
+    quote = connection.dialect.identifier_preparer.quote_identifier
+    allowed_pairs = set(_MINISTRY_TABLE_NAMES)
+    if any(pair not in allowed_pairs for pair in renamed):
+        raise ValueError("Unrecognized ministry migration table pair.")
     for old, new in renamed:
+        old_name, new_name = quote(old), quote(new)
         invoker = " WITH (security_invoker = true)" if connection.dialect.server_version_info >= (15,) else ""
-        connection.execute(text(f'CREATE VIEW "{old}"{invoker} AS SELECT * FROM "{new}"'))
-        connection.execute(text(f'REVOKE ALL ON "{old}" FROM PUBLIC'))
+        connection.execute(text(f"CREATE VIEW {old_name}{invoker} AS SELECT * FROM {new_name}"))  # nosemgrep: avoid-sqlalchemy-text
+        connection.execute(text(f"REVOKE ALL ON {old_name} FROM PUBLIC"))  # nosemgrep: avoid-sqlalchemy-text
         for role in ("anon", "authenticated"):
             if connection.scalar(text("SELECT 1 FROM pg_roles WHERE rolname = :role"), {"role": role}):
-                connection.execute(text(f'REVOKE ALL ON "{old}" FROM "{role}"'))
+                connection.execute(text(f"REVOKE ALL ON {old_name} FROM {quote(role)}"))  # nosemgrep: avoid-sqlalchemy-text
 
 
 def _ensure_migrations_table(connection: Connection) -> None:
@@ -156,6 +162,7 @@ def _statements(script: str) -> list[str]:
 def _sync_missing_columns(connection: Connection) -> None:
     inspector = inspect(connection)
     existing_tables = set(inspector.get_table_names())
+    quote = connection.dialect.identifier_preparer.quote_identifier
     for table in Base.metadata.sorted_tables:
         if table.name not in existing_tables:
             continue
@@ -167,7 +174,8 @@ def _sync_missing_columns(connection: Connection) -> None:
             # Always nullable. A NOT NULL column without a server default cannot
             # be added to a populated table.
             connection.execute(
-                text(f'ALTER TABLE "{table.name}" ADD COLUMN "{column.name}" {column_type} NULL')
+                # ORM metadata supplies the names and compiled SQL type.
+                text(f"ALTER TABLE {quote(table.name)} ADD COLUMN {quote(column.name)} {column_type} NULL")  # nosemgrep: avoid-sqlalchemy-text
             )
             existing_columns.add(column.name)
             logger.info("Added column %s.%s", table.name, column.name)

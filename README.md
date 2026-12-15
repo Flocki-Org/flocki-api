@@ -27,7 +27,7 @@ Then, to run tests, run:
 python -m pytest
 ```
 
-Then, to run the app locally, run the following: 
+Then, to run the app locally, set `FLOCKI_API_DATABASE_URL` to your PostgreSQL URL or set the database component variables below. There is no built-in database password. Run:
 ```
 python main.py
 ```
@@ -60,14 +60,14 @@ docker build . -t flocki-api
 ```
 
 ## Run app in docker
-After successful build of the image, run the following to expose the api locally on port 8000:
+After building the image, set `FLOCKI_API_DB_PASSWORD` in your shell or local `.env` to a unique development password, then start Compose. An existing Postgres volume needs its current password or a password rotation; Compose does not reset it. The API is exposed on port 8001:
 
 ```
-docker-compose up -d
+docker compose up -d
 ```
 
 Check that both the postgres and app containers are running. If they started up successfully you should be able to navigate to the
-docs page using the link http://localhost:8000/docs.
+docs page using the link http://localhost:8001/docs.
 
 # Deploy on Render
 

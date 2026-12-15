@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
@@ -95,7 +96,7 @@ def build_database_url(
     *,
     database_url: Optional[str] = None,
     user_name: str = "postgres",
-    password: str = "password",
+    password: Optional[str] = None,
     host: str = "localhost",
     port: int = 5432,
     db_name: str = "flocki_api",
@@ -120,13 +121,22 @@ def build_database_url(
                 url = urlunparse(parsed._replace(netloc=netloc))
         return _ensure_sslmode(url, sslmode)
 
+    # Component-based remote connections must opt in to credentials. Local
+    # developers can still use PostgreSQL's own local authentication settings.
+    host = host.strip().removeprefix("[").removesuffix("]")
+    try:
+        local = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        local = host.casefold() == "localhost"
+    if not password and not local:
+        raise ValueError("Set FLOCKI_API_DB_PASSWORD or a database URL for a remote PostgreSQL host.")
+
     resolved_host = resolve_database_host(host, render_region)
-    user = quote_plus(user_name)
-    pwd = quote_plus(password)
-    url = (
-        f"postgresql+psycopg2://{user}:{pwd}"
-        f"@{resolved_host}:{port}/{db_name}"
-    )
+    url_host = f"[{resolved_host}]" if ":" in resolved_host else resolved_host
+    userinfo = quote_plus(user_name)
+    if password:
+        userinfo += f":{quote_plus(password)}"
+    url = f"postgresql+psycopg2://{userinfo}@{url_host}:{port}/{db_name}"
     return _ensure_sslmode(url, sslmode)
 
 
