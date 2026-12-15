@@ -197,3 +197,11 @@ libraries retain their own authorization.
 The Service Leader starter role explicitly grants read-only Song Library access.
 This is independent of the planner pickers and does not grant sheet files,
 library editing, usage reporting or directory access.
+
+## Publishing coverage to Codecov
+
+Once this workflow is on `main`, open **Actions → Publish coverage to Codecov →
+Run workflow** and select `main`. The workflow does not start on pushes
+or pull requests. It uses GitHub OIDC, so no Codecov upload secret is needed.
+Codecov project and patch checks are informational. A manual upload run still
+fails if the tests fail or Codecov rejects the report.
