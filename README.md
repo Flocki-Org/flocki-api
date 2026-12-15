@@ -30,6 +30,25 @@ Then, to run the app locally, run the following:
 python main.py
 ```
 
+## Test coverage
+
+With the dependencies above installed, run this from the repository root:
+
+```sh
+python -m pytest src/tests --cov --cov-report=term-missing --cov-report=html --cov-report=xml --cov-report=json
+```
+
+This runs the full API test suite and measures application line and branch coverage
+under `src/app`, including Python modules the tests never import. Tests and generated
+reports are not part of the measured source. A failed test still fails the command.
+
+- **Terminal:** File-by-file coverage with missing lines and branch transitions. The combined `Cover` column includes both lines and branches.
+- **HTML:** Open `htmlcov/index.html` for a browsable report with highlighted missed lines.
+- **XML:** `coverage.xml` is a Cobertura report suitable for CI tooling.
+- **JSON:** `coverage.json` contains separate line and branch totals for automation.
+
+Reports are ignored by Git. Plain `python -m pytest` still runs tests without instrumentation.
+
 # Run with Docker
 ## Build docker image locally
 

@@ -1,2 +1,10 @@
+[run]
+branch = True
+source =
+    src/app
+relative_files = True
+
 [report]
+include_namespace_packages = True
 show_missing = True
+precision = 2
