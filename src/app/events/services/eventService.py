@@ -5,6 +5,7 @@ from sqlalchemy import func, update
 from sqlalchemy.exc import IntegrityError
 
 from src.app.events import recurrence
+from src.app.events.plan_layout import scheduled_minutes
 from src.app.events.daos.eventDAO import EventDAO
 from src.app.events.models.database import models
 from src.app.events.models.database.handover import ServiceHandover
@@ -755,11 +756,14 @@ class EventService:
             cursor = datetime.datetime.combine(view.date, view.start_time)
         team = self.dao.db.get(Group, occurrence.worship_team_group_id) if occurrence and occurrence.worship_team_group_id else None
         total = 0
+        starts_by_key = {}
         for item in items:
             item_view = self._item_view(item, worship_team=team)
             if cursor is not None:
-                item_view.planned_start = cursor.time()
-            minutes = item.duration_minutes or 0
+                if item.timing_key:
+                    starts_by_key[item.timing_key] = cursor.time()
+                item_view.planned_start = starts_by_key.get(item.during_item_key, cursor.time())
+            minutes = scheduled_minutes(item)
             total += minutes
             if cursor is not None:
                 cursor += datetime.timedelta(minutes=minutes)
@@ -838,6 +842,10 @@ class EventService:
             duration_minutes=item.duration_minutes,
             notes=sermon.service_notes if sermon else item.notes,
             leader_cue=item.leader_cue,
+            section_id=item.section_id,
+            section_title=item.section_title,
+            timing_key=item.timing_key,
+            during_item_key=item.during_item_key,
             assignment_response=response,
             roster_assignment_id=item.roster_assignment_id,
             song_name=song.name if song else None,
@@ -1131,6 +1139,10 @@ class EventService:
             duration_minutes=item.duration_minutes,
             notes=item.notes,
             leader_cue=item.leader_cue,
+            section_id=item.section_id,
+            section_title=item.section_title,
+            timing_key=item.timing_key,
+            during_item_key=item.during_item_key,
         )
 
     def _new_item(self, item: PlanItemInput):

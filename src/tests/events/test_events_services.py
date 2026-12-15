@@ -1025,3 +1025,43 @@ def test_service_leader_replaces_linked_final_reader_without_ministry_write_scop
     assert saved.items[0].person_id == guest.id and saved.items[0].roster_assignment_id is None
     assert events.get_plan(series.id, day).items[0].person_id == guest.id
     assert slot.person_id == other.id
+
+
+def test_service_plan_sections_and_simultaneous_song_survive_copy_and_save(db, events):
+    series = _sunday_service(events, db)
+    layout = [
+        PlanItemInput(item_type="prayer", title="Welcome", duration_minutes=2, section_id="open", section_title="Opening"),
+        PlanItemInput(item_type="reading", title="Call to worship", duration_minutes=3, section_id="open", section_title="Opening"),
+        PlanItemInput(item_type="offering", duration_minutes=4, timing_key="offer"),
+        PlanItemInput(item_type="song", title="All Sufficient Merit", song_key="D", duration_minutes=4, during_item_key="offer"),
+        PlanItemInput(item_type="corporate_reading", duration_minutes=4),
+    ]
+    events.replace_template(series.id, TemplateInput(items=layout))
+    before = events.get_plan(series.id, D(2026, 11, 1))
+    assert before.items[0].section_title == "Opening"
+    assert [row.planned_start for row in before.items] == [T(9), T(9, 2), T(9, 5), T(9, 5), T(9, 9)]
+    assert before.total_minutes == 13
+    events.save_plan(series.id, D(2026, 11, 1), PlanInput(status="final", items=layout))
+    saved = events.get_plan(series.id, D(2026, 11, 1))
+    assert saved.status == "final" and saved.total_minutes == 13
+    assert saved.items[0].section_id == "open"
+    assert saved.items[3].during_item_key == "offer" and saved.items[3].song_key == "D"
+    assert saved.items[3].planned_start == saved.items[2].planned_start
+    detached = layout.copy()
+    detached[3] = detached[3].model_copy(update={"during_item_key": None})
+    assert events.save_plan(series.id, D(2026, 11, 1), PlanInput(items=detached)).total_minutes == 17
+
+
+def test_layout_rejects_split_sections_and_misdirected_songs():
+    from pydantic import ValidationError
+    from src.app.events.models.events import NamedTemplateInput
+
+    call = {"item_type": "reading", "section_id": "a", "section_title": "Opening"}
+    with pytest.raises(ValidationError, match="continuous group"):
+        PlanInput(items=[call, {"item_type": "prayer"}, call])
+    with pytest.raises(ValidationError, match="stay directly below"):
+        TemplateInput(items=[{"item_type": "offering", "timing_key": "a"}, {"item_type": "prayer"},
+                             {"item_type": "song", "during_item_key": "a"}])
+    with pytest.raises(ValidationError, match="stay directly below"):
+        NamedTemplateInput(name="Example", items=[{"item_type": "offering", "timing_key": "a"},
+                                                  {"item_type": "prayer", "during_item_key": "a"}])

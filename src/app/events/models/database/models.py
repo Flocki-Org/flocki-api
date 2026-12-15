@@ -150,6 +150,10 @@ class ServicePlanItem(Base):
     duration_minutes = Column(Integer)
     notes = Column(Text)
     leader_cue = Column(String(300))
+    section_id = Column(String(80))
+    section_title = Column(String(80))
+    timing_key = Column(String(80))
+    during_item_key = Column(String(80))
     roster_assignment_id = Column(Integer, ForeignKey("ministry_duty_assignments.id", ondelete="SET NULL"))
     assignment_response = relationship(
         "ServiceItemAssignmentResponse", uselist=False, cascade="all, delete-orphan", passive_deletes=True,
