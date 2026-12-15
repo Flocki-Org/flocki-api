@@ -22,6 +22,12 @@ BUILTIN_TYPES = {
 }
 
 
+def shown_in_main_menu(ministry):
+    return ministry.show_in_main_menu is True or (
+        ministry.show_in_main_menu is None and ministry.ministry_key == WORSHIP
+    )
+
+
 def clean_label(label):
     return " ".join(unicodedata.normalize("NFKC", label).split())
 

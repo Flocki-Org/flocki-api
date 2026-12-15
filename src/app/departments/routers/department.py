@@ -33,7 +33,7 @@ def list_departments(include_inactive: bool = False, service: DepartmentService 
 def create_department(payload: DepartmentInput, service: DepartmentService = Depends(DepartmentService),
                       current_user: User = Depends(get_current_user)):
     try:
-        if payload.show_in_main_menu:
+        if payload.show_in_main_menu is not None:
             from src.app.access.service import is_superadmin
             if not is_superadmin(service.department_dao.db, current_user.person_id):
                 raise HTTPException(403, "Only a Superadmin may pin a ministry")

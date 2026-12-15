@@ -214,3 +214,40 @@ def test_ministry_icon_is_an_optional_validated_setting_used_by_pins(portal):
     cleared = client.request("PUT", f"/departments/{mid}", headers=admin, json={"icon": None})
     assert cleared.status_code == 200 and cleared.json()["icon"] is None
     assert [m["icon"] for m in client.get("/navigation/pinned-ministries", headers=admin).json()] == [None]
+
+
+def test_worship_sidebar_defaults_on_and_respects_explicit_setting(portal):
+    client, engine, (_, _, viewer, outside), _ = portal
+    for router in (member_maps.router, department.router):
+        client.app.include_router(router, dependencies=[Depends(enforce_access)])
+    with Session(engine) as db:
+        songs = Role(key="songs-only", name="Songs only", name_key="songs only",
+                     grants=[RoleGrant(permission="songs.view", scope="global")])
+        db.add(songs)
+        db.flush()
+        db.add(PersonRole(person_id=viewer, role_id=songs.id))
+        db.commit()
+    admin, _ = sign_in(client, "admin@example.com")
+    song_reader, _ = sign_in(client, "maya@example.com")
+    def pins(headers):
+        return [p for p in client.get("/navigation/pinned-ministries", headers=headers).json() if p["worship"]]
+    assert not pins(admin)
+    created = client.request("POST", "/departments", headers=admin, json={
+        "name": "Music and Worship", "ministry_type": "worship", "icon": "music",
+    })
+    assert created.status_code == 201, created.text
+    assert created.json()["show_in_main_menu"]
+    mid = created.json()["id"]
+    assert pins(admin)[0]["name"] == "Music and Worship"
+    browse = pins(song_reader)[0]
+    assert browse["id"] == mid and browse["icon"] == "music"
+    assert not browse["overview"] and not browse["groups"] and not browse["roster"] and not browse["ministry_map"]
+    off = client.request("PUT", f"/departments/{mid}", headers=admin, json={"show_in_main_menu": False})
+    assert off.status_code == 200 and not off.json()["show_in_main_menu"]
+    assert not pins(admin) and not pins(song_reader)
+    renamed = client.request("PUT", f"/departments/{mid}", headers=admin, json={"name": "Music Team"})
+    assert not renamed.json()["show_in_main_menu"] and not pins(song_reader)
+    assert client.request("PUT", f"/departments/{mid}", headers=admin, json={"show_in_main_menu": True}).status_code == 200
+    assert pins(song_reader)[0]["name"] == "Music Team"
+    assert client.request("PUT", f"/departments/{mid}", headers=admin, json={"active": False}).status_code == 200
+    assert not pins(admin)
