@@ -39,6 +39,7 @@ from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.people.models.database.models import Address, Person
 from src.app.people.models.people import ViewAddress
 from src.app.rosters.models import DutyAssignment
+from src.app.rosters.preaching import preacher_values, preaching_slot, reconcile_preaching_slot, single_sermon
 from src.app.rosters.service import published_for_service, reading_item_kind, reading_match
 from src.app.departments.models.database.models import Department
 from src.app.sermons.service import lock_occurrence, sync_plan_sermons
@@ -590,6 +591,13 @@ class EventService:
             if matched:
                 item, slot = matched
                 item.person_id, item.roster_assignment_id = slot.person_id, slot.id
+            sermon = single_sermon(payload.items)
+            if sermon and not (sermon.person_id or (sermon.person_name or "").strip() or sermon.assigned_group_id):
+                slot = preaching_slot(self.dao.db, series.id, original_date)
+                if slot:
+                    sermon.person_id = slot.person_id
+            if payload.status == "final":
+                reconcile_preaching_slot(self.dao.db, occurrence, sermon, payload.preaching_roster_version)
         new_items = [self._new_item(item) for item in payload.items]
         sync_plan_sermons(self.dao.db, occurrence, payload.items, new_items, actor, full_editor=full_editor)
         for incoming, item in zip(payload.items, new_items):
@@ -776,6 +784,10 @@ class EventService:
                 item, slot = matched
                 item.person_id, item.roster_assignment_id = slot.person_id, slot.id
                 item.person_display_name = _person_name(self.dao.db.get(Person, slot.person_id))
+        sermon = single_sermon(item_views)
+        several_sermons = sermon is None and any(item.item_type == "sermon" for item in item_views)
+        preacher = (preacher_values(self.dao.db, preaching_slot(self.dao.db, series.id, original_date))
+                    if not several_sermons and view.status != "cancelled" and duties else None)
         roster_views = [RosterDutyView(
             id=slot.id, label=slot.label, ministry=self.dao.db.get(Department, slot.department_id).name,
             person_id=slot.person_id,
@@ -785,7 +797,7 @@ class EventService:
             response=slot.response,
         ) for slot in duties]
         return PlanView(occurrence=view, initialised=initialised, service_leader=self._service_leader_person(leader),
-                        roster_duties=roster_views,
+                        roster_duties=roster_views, rostered_preacher=preacher,
                         service_theme=occurrence.service_theme if occurrence else None,
                         worship_team_group_id=team.id if team else None,
                         worship_team_group_name=team.name if team else None,
