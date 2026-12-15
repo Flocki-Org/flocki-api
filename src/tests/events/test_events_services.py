@@ -1065,3 +1065,76 @@ def test_layout_rejects_split_sections_and_misdirected_songs():
     with pytest.raises(ValidationError, match="stay directly below"):
         NamedTemplateInput(name="Example", items=[{"item_type": "offering", "timing_key": "a"},
                                                   {"item_type": "prayer", "during_item_key": "a"}])
+
+
+def test_preaching_roster_defaults_on_the_right_service_and_only_syncs_on_final(db, events):
+    from fastapi import HTTPException
+    from src.app.departments.models.database.models import Department, DepartmentPerson
+    from src.app.events.models.events import OccurrencePlanItemInput
+    from src.app.rosters.models import DutyAssignment
+    from src.app.rosters.service import auto_accept
+
+    day = D(2026, 11, 1)
+    service = _sunday_service(events, db)
+    other_service = _sunday_service(events, db, title="Evening Service", start_time=T(18), end_time=T(19))
+    ministry = Department(name="Sunday speakers", ministry_key="preaching", roster_enabled=True)
+    anna = Person(first_name="Anna", last_name="Preacher")
+    sam = Person(first_name="Sam", last_name="Preacher")
+    outsider = Person(first_name="A Guest", last_name="Preacher")
+    db.add_all([ministry, anna, sam, outsider]); db.flush()
+    db.add_all([DepartmentPerson(department_id=ministry.id, person_id=p.id) for p in (anna, sam)])
+    slot = DutyAssignment(department_id=ministry.id, service_series_id=service.id, service_original_date=day,
+                          label="Preach", person_id=anna.id)
+    evening = DutyAssignment(department_id=ministry.id, service_series_id=other_service.id, service_original_date=day,
+                             label="Preach", person_id=sam.id)
+    db.add_all([slot, evening])
+    auto_accept(slot)
+    auto_accept(evening)
+    db.commit()
+
+    assert events.get_plan(service.id, day).rostered_preacher.person_id == anna.id
+    assert events.get_plan(other_service.id, day).rostered_preacher.person_id == sam.id
+    first = events.save_plan(service.id, day, PlanInput(items=[PlanItemInput(item_type="sermon", title="Grace")]))
+    assert first.items[0].person_id == anna.id
+    row = first.items[0]
+    revised = OccurrencePlanItemInput(item_type="sermon", title=row.title, person_id=sam.id,
+                                     sermon_id=row.sermon_id, sermon_revision=row.sermon_revision)
+    draft = events.save_plan(service.id, day, PlanInput(items=[revised]))
+    assert draft.items[0].person_id == sam.id and draft.rostered_preacher.person_id == anna.id
+    assert slot.person_id == anna.id and slot.revision == 1
+
+    command = dict(status="final", items=[draft.items[0].model_dump()])
+    with pytest.raises(HTTPException) as conflict:
+        events.save_plan(service.id, day, PlanInput(**command, preaching_roster_version={"assignment_id": slot.id, "revision": 2}))
+    assert conflict.value.status_code == 409
+    db.rollback()
+    done = events.save_plan(service.id, day, PlanInput(**command, preaching_roster_version={"assignment_id": slot.id, "revision": 1}))
+    assert done.status == "final" and done.rostered_preacher.person_id == sam.id
+    assert slot.revision == 2 and slot.response_source == "automatic"
+    assert evening.person_id == sam.id and evening.revision == 1
+    guest = done.items[0].model_dump()
+    guest.update(person_id=outsider.id, person_name=None)
+    plan = events.save_plan(service.id, day, PlanInput(status="final", items=[guest],
+                            preaching_roster_version={"assignment_id": slot.id, "revision": 2}))
+    assert plan.items[0].person_id == outsider.id and plan.rostered_preacher.person_id == sam.id
+    assert slot.revision == 2
+
+
+def test_preaching_roster_does_not_guess_when_multiple_are_published(db, events):
+    from src.app.departments.models.database.models import Department
+    from src.app.rosters.models import DutyAssignment
+    from src.app.rosters.service import auto_accept
+
+    day = D(2026, 11, 1)
+    service = _sunday_service(events, db)
+    ministry = Department(name="Preaching", ministry_key="preaching", roster_enabled=True)
+    people = [Person(first_name=name, last_name="Example") for name in ("Anna", "Sam")]
+    db.add_all([ministry, *people]); db.flush()
+    for person in people:
+        slot = DutyAssignment(department_id=ministry.id, service_series_id=service.id,
+                              service_original_date=day, label="Preach", person_id=person.id)
+        auto_accept(slot)
+        db.add(slot)
+    db.commit()
+    result = events.save_plan(service.id, day, PlanInput(items=[PlanItemInput(item_type="sermon", title="Grace")]))
+    assert result.rostered_preacher is None and result.items[0].person_id is None

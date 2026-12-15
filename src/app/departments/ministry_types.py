@@ -8,9 +8,10 @@ from sqlalchemy import text
 CORPORATE_READING = "corporate-bible-reading"
 BIBLE_STUDY = "bible-study"
 WORSHIP = "worship"
+PREACHING = "preaching"
 BUILTIN_TYPES = {
     CORPORATE_READING: "Corporate Bible Reading",
-    "preaching": "Preaching",
+    PREACHING: "Preaching",
     WORSHIP: "Worship",
     "hospitality": "Hospitality",
     BIBLE_STUDY: "Bible Study",

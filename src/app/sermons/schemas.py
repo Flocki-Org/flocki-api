@@ -11,7 +11,13 @@ class SeriesInput(BaseModel):
     description: str | None = Field(None, max_length=4000)
 
 
+class ServiceLink(BaseModel):
+    series_id: int = Field(gt=0)
+    original_date: date
+
+
 class SermonInput(BaseModel):
+    service: ServiceLink | None = None
     title: str = Field(min_length=1, max_length=240)
     passage: str | None = Field(None, max_length=240)
     preacher_id: int | None = Field(None, gt=0)
@@ -45,11 +51,6 @@ class SermonInput(BaseModel):
         if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video):
             raise ValueError("Enter a link to a YouTube video")
         return "https://www.youtube.com/watch?v=" + video
-
-
-class ServiceLink(BaseModel):
-    series_id: int = Field(gt=0)
-    original_date: date
 
 
 class PrivateNotes(BaseModel):

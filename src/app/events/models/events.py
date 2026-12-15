@@ -311,7 +311,18 @@ class NamedTemplateView(NamedTemplateSummary):
     items: List[NamedTemplateItem]
 
 
+class PreachingRosterVersion(BaseModel):
+    assignment_id: int = Field(gt=0)
+    revision: int = Field(gt=0)
+
+
+class RosteredPreacher(PreachingRosterVersion):
+    person_id: int
+    name: str
+
+
 class PlanInput(BaseModel):
+    preaching_roster_version: Optional[PreachingRosterVersion] = None
     service_theme: Optional[str] = Field(None, max_length=120)
     worship_team_group_id: Optional[int] = Field(None, gt=0)
     status: Literal["draft", "final"] = "draft"
@@ -377,6 +388,7 @@ class RosterDutyView(BaseModel):
 
 
 class PlanView(BaseModel):
+    rostered_preacher: Optional[RosteredPreacher] = None
     roster_duties: List[RosterDutyView] = Field(default_factory=list)
     can_edit: bool = False
     can_edit_songs: bool = False

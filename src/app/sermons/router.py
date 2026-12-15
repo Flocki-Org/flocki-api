@@ -1,3 +1,4 @@
+from datetime import date
 from io import BytesIO
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile
@@ -14,8 +15,9 @@ from src.app.events.services.eventService import (
     EventService, InvalidEventException, NoOccurrenceException, NoOrderOfServiceException, NoSeriesException,
 )
 from src.app.sermons.access import get_sermon_actor
+from src.app.rosters.preaching import preacher_values, preaching_slot
 from src.app.events.permissions import (
-    forbid, grant_scopes, has_global, require_permission, require_plan,
+    allows_plan, forbid, grant_scopes, has_global, require_permission, require_plan,
 )
 from src.app.sermons.models import Sermon, SermonSeries
 from src.app.sermons.schemas import PrivateNotes, SermonInput, SeriesInput, ServiceLink, ShareStatus
@@ -73,10 +75,14 @@ def require_sermon(db, actor, permission, item):
 
 
 def view(db, item, actor, row=None, *, grants=None):
+    include_roster = grants is None  # List responses already carry shared grants; avoid a roster query per sermon.
     if grants is None:
         grants = {(g.permission, g.scope) for g in load_grants(db, actor.person_id, user_id=actor.id)}
     can_edit = ("sermons.edit", "global") in grants
     own_edit = ("sermons.edit", "own") in grants and actor.person_id is not None and item.preacher_id == actor.person_id
+    service = service_values(row)
+    rostered = (preacher_values(db, preaching_slot(db, service["series_id"], service["original_date"]))
+                if include_roster and service and not service["cancelled"] else None)
     return {
         "id": item.id, "title": item.title, "passage": item.passage, "preacher_id": item.preacher_id,
         "preacher_name": display_name(item.preacher, item.preacher_name), "series_id": item.series_id,
@@ -88,7 +94,7 @@ def view(db, item, actor, row=None, *, grants=None):
         "can_edit": can_edit or own_edit,
         "can_manage_link": can_edit and ("services.edit", "global") in grants,
         "can_manage_media": can_edit,
-        "service": service_values(row),
+        "service": service, "rostered_preacher": rostered,
     }
 
 
@@ -183,6 +189,28 @@ def sharing_defaults(db: Session = Depends(get_db), actor=Depends(get_sermon_act
     return {"church_name": church_name}
 
 
+@router.get("/service-options")
+def sermon_service_options(day: date, service: EventService = Depends(EventService), actor=Depends(get_sermon_actor)):
+    db = service.dao.db
+    require_permission(db, actor, "sermons.create")
+    require_permission(db, actor, "sermons.edit")
+    require_permission(db, actor, "services.edit")
+    choices = []
+    for view in service.list_occurrences(day, day, include_cancelled=False, order_of_service_only=True):
+        plan = service.get_plan(view.series_id, view.original_date)
+        if not (allows_plan(db, actor, plan, "services.view") and allows_plan(db, actor, plan, "services.edit")):
+            continue
+        if plan.status == "final" and not allows_plan(db, actor, plan, "services.finalise"):
+            continue
+        if any(row.item_type == "sermon" and (row.sermon_id or clean(row.title) or clean(row.scripture_reference)
+               or clean(row.notes)) for row in plan.items):
+            continue
+        choices.append(dict(series_id=view.series_id, original_date=view.original_date, date=view.date,
+                            title=view.title, start_time=view.start_time, cancelled=False,
+                            rostered_preacher=plan.rostered_preacher))
+    return choices
+
+
 @router.get("/{id}")
 def get(id: int, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
     item = get_sermon(db, id)
@@ -191,7 +219,7 @@ def get(id: int, db: Session = Depends(get_db), actor=Depends(get_sermon_actor))
 
 
 def update_fields(db, item, payload, actor, creating=False):
-    data = payload.model_dump(exclude_unset=True, exclude={"revision"})
+    data = payload.model_dump(exclude_unset=True, exclude={"revision", "service"})
     if "title" in data and not clean(data["title"]):
         raise HTTPException(422, "Enter a sermon title")
     if not creating and not has_global(db, actor, "sermons.edit"):
@@ -210,10 +238,15 @@ def update_fields(db, item, payload, actor, creating=False):
 
 
 @router.post("", status_code=201)
-def create(payload: SermonInput, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
+def create(payload: SermonInput, service: EventService = Depends(EventService),
+           db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
     require_permission(db, actor, "sermons.create")
     item = Sermon(created_by_user_id=actor.id)
     update_fields(db, item, payload, actor, True)
+    if payload.service and not all(has_global(db, actor, permission) for permission in ("sermons.edit", "services.edit")):
+        forbid()
+    if payload.service:
+        return attach_to_service(None, payload.service, service, db, actor, new_sermon=item)
     db.add(item)
     finish(db)
     return view(db, item, actor)
@@ -237,6 +270,10 @@ def link(id: int, payload: ServiceLink, service: EventService = Depends(EventSer
          db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
     require_permission(db, actor, "sermons.view")
     require_permission(db, actor, "sermons.edit")
+    return attach_to_service(id, payload, service, db, actor)
+
+
+def attach_to_service(id, payload, service, db, actor, *, new_sermon=None):
     # EventService and this route share FastAPI's request-scoped session.
     try:
         series = service._require_series(payload.series_id)
@@ -257,8 +294,8 @@ def link(id: int, payload: ServiceLink, service: EventService = Depends(EventSer
     require_plan(db, actor, plan, "services.edit")
     if plan.status == "final":
         require_plan(db, actor, plan, "services.finalise")
-    item = sermon_for_update(db, id)
-    current = linked_row(db, id)
+    item = new_sermon if new_sermon is not None else sermon_for_update(db, id)
+    current = None if new_sermon is not None else linked_row(db, id)
     if current:
         if current.occurrence_id == occurrence.id:
             return view(db, item, actor, current)
@@ -279,6 +316,15 @@ def link(id: int, payload: ServiceLink, service: EventService = Depends(EventSer
         row = ServicePlanItem(occurrence_id=occurrence.id, item_type="sermon",
                               position=len(rows), duration_minutes=30)
         db.add(row)
+    if not item.preacher_id and not clean(item.preacher_name):
+        slot = preaching_slot(db, series.id, payload.original_date)
+        if slot:
+            item.preacher_id = slot.person_id
+            if new_sermon is None:
+                item.revision += 1
+    if new_sermon is not None:
+        db.add(item)
+        db.flush()
     row.sermon_id = item.id
     finish(db)
     return view(db, item, actor, row)
