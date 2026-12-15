@@ -81,6 +81,17 @@ def _sunday_service(events, db, **extra):
     return events.create(CreateEvent(**payload))
 
 
+def worship_groups(db, *names):
+    from src.app.departments.models.database.models import Department
+    ministry = Department(name="Renamed worship ministry", ministry_key="worship")
+    db.add(ministry)
+    db.flush()
+    groups = [Group(name=name, department_id=ministry.id, status="active") for name in names]
+    db.add_all(groups)
+    db.flush()
+    return groups
+
+
 def _dates(views):
     return [view.date for view in views]
 
@@ -657,8 +668,7 @@ def test_group_assignments_survive_saving_and_copying_service_items(db, events):
 
 
 def test_worship_team_is_a_per_service_song_default_not_an_override(db, events):
-    team = Group(name="Worship team A")
-    other = Group(name="Worship team B")
+    team, other = worship_groups(db, "Worship team A", "Worship team B")
     db.add_all([team, other])
     db.commit()
     series = _sunday_service(events, db)
@@ -715,8 +725,7 @@ def test_assignment_response_and_leader_cue_survive_reorder_and_save(db, events)
 def test_song_response_follows_effective_worship_team_and_drops_on_override(db, events):
     series = _sunday_service(events, db)
     day = D(2026, 11, 1)
-    first = Group(name="Worship team A", status="active")
-    second = Group(name="Worship team B", status="active")
+    first, second = worship_groups(db, "Worship team A", "Worship team B")
     db.add_all([first, second])
     db.commit()
     song = {

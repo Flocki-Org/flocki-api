@@ -52,8 +52,9 @@ def allows_plan(db, actor, plan, permission="services.view", groups=None):
         return True
     if "team" in scopes:
         groups = active_groups(db, actor) if groups is None else groups
+        # A draft preview of the roster is not a saved assignment or an access grant.
         return plan.worship_team_group_id in groups or (
-            plan.initialised and any(item.effective_group_id in groups for item in plan.items)
+            plan.initialised and any(item.assigned_group_id in groups for item in plan.items)
         )
     return False
 
@@ -133,6 +134,7 @@ def plan_capabilities(db, actor, plan):
     ))
     return plan.model_copy(update={
         "can_edit": can_edit,
+        "worship_team_options": plan.worship_team_options if can_edit else [],
         "can_edit_songs": can_edit_songs,
         "can_finalise": finalise,
         "can_delete": allows_plan(db, actor, plan, "services.delete"),
