@@ -46,7 +46,7 @@ def legacy_ministry_type(name):
 
 def backfill_ministry_types(connection):
     rows = connection.execute(text(
-        "SELECT id, name, ministry_key, show_in_main_menu, active FROM departments ORDER BY id"
+        "SELECT id, name, ministry_key, show_in_main_menu, active FROM ministries ORDER BY id"
     )).mappings().all()
     assignments = connection.execute(text(
         "SELECT DISTINCT department_id, plan_item_kind FROM ministry_duty_assignments"
@@ -83,7 +83,7 @@ def backfill_ministry_types(connection):
                     key = f"custom:legacy-{row_id}"
             used.add(key)
         connection.execute(text(
-            "UPDATE departments SET ministry_key = :key, custom_type_label = :label, "
+            "UPDATE ministries SET ministry_key = :key, custom_type_label = :label, "
             "address_map_enabled = :address_map, roster_enabled = :roster WHERE id = :id"
         ), dict(id=row_id, key=key, label=label,
                 address_map=bool(row["show_in_main_menu"] or key == BIBLE_STUDY),

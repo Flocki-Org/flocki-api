@@ -24,7 +24,7 @@ CREATES = {
     "sermons": ("sermons", "sermon_created", "sermon"),
     "groups": ("groups", "group_created", "group"),
     "group_memberships": ("groups", "group_joined", "membership"),
-    "departments": ("ministries", "ministry_created", "ministry"),
+    "ministries": ("ministries", "ministry_created", "ministry"),
     "people": ("people", "person_created", "person"),
     "households": ("people", "household_created", "household"),
     "named_service_templates": ("services", "template_created", "template"),

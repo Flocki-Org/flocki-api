@@ -43,6 +43,7 @@ REVISIONS = (
     "018_ministry_duty_assignments",
     "019_ministry_types_and_features",
     "020_service_plan_sections",
+    "021_ministry_names_and_icons",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -51,8 +52,12 @@ SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
 def apply_schema_updates(bound_engine: Engine | None = None) -> None:
     import_all_models()
     db_engine = bound_engine or default_engine
-    Base.metadata.create_all(bind=db_engine)
     with db_engine.begin() as connection:
+        if connection.dialect.name == "postgresql":
+            connection.execute(text("SELECT pg_advisory_xact_lock(4671942501)"))
+        # Move the old physical tables before metadata creation can make empty copies.
+        renamed = _rename_legacy_ministry_tables(connection)
+        Base.metadata.create_all(bind=connection)
         _ensure_migrations_table(connection)
         applied = _applied_versions(connection)
         pending = [revision for revision in REVISIONS if revision not in applied]
@@ -64,12 +69,45 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
         if "019_ministry_types_and_features" in pending:
             from src.app.departments.ministry_types import backfill_ministry_types
             backfill_ministry_types(connection)
+        if renamed and connection.dialect.name == "postgresql":
+            _legacy_ministry_views(connection, renamed)
         for revision in pending:
             connection.execute(
                 text("INSERT INTO schema_migrations (version) VALUES (:version)"),
                 {"version": revision},
             )
             logger.info("Applied schema revision %s", revision)
+
+
+_MINISTRY_TABLE_NAMES = (
+    ("departments", "ministries"),
+    ("department_people", "ministry_people"),
+    ("department_groups", "ministry_groups"),
+)
+
+
+def _rename_legacy_ministry_tables(connection: Connection) -> list[tuple[str, str]]:
+    tables = set(inspect(connection).get_table_names())
+    renamed = [(old, new) for old, new in _MINISTRY_TABLE_NAMES if old in tables]
+    for old, new in renamed:
+        if new in tables:
+            raise RuntimeError(f"Both {old} and {new} exist as tables. Reconcile them before migration.")
+    for old, new in renamed:
+        connection.execute(text(f'ALTER TABLE "{old}" RENAME TO "{new}"'))
+    return renamed
+
+
+def _legacy_ministry_views(connection: Connection, renamed: list[tuple[str, str]]) -> None:
+    # The old web-service process can still read/write while Render switches to
+    # the new one. These simple views expose no columns beyond the source table.
+    # Do not give Supabase anonymous or signed-in API roles a new access path.
+    for old, new in renamed:
+        invoker = " WITH (security_invoker = true)" if connection.dialect.server_version_info >= (15,) else ""
+        connection.execute(text(f'CREATE VIEW "{old}"{invoker} AS SELECT * FROM "{new}"'))
+        connection.execute(text(f'REVOKE ALL ON "{old}" FROM PUBLIC'))
+        for role in ("anon", "authenticated"):
+            if connection.scalar(text("SELECT 1 FROM pg_roles WHERE rolname = :role"), {"role": role}):
+                connection.execute(text(f'REVOKE ALL ON "{old}" FROM "{role}"'))
 
 
 def _ensure_migrations_table(connection: Connection) -> None:

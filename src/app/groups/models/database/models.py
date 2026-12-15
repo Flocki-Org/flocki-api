@@ -44,7 +44,7 @@ class Group(Base):
     name = Column(String, nullable=False)
     description = Column(Text)
     category_id = Column(Integer, ForeignKey("group_categories.id"))
-    department_id = Column(Integer, ForeignKey("departments.id"))
+    department_id = Column(Integer, ForeignKey("ministries.id"))
     status = Column(String, nullable=False, default="active")
     meeting_location = Column(String)
     meeting_address_id = Column(Integer, ForeignKey("addresses.id"))

@@ -77,7 +77,7 @@ def test_ministry_upgrade_preserves_ids_and_sets_stable_distinct_types():
     with engine.begin() as connection:
         connection.execute(text("DELETE FROM schema_migrations WHERE version = '019_ministry_types_and_features'"))
         connection.execute(text(
-            "INSERT INTO departments (id, name, show_in_main_menu, active, created_at, updated_at, address_map_enabled, roster_enabled) "
+            "INSERT INTO ministries (id, name, show_in_main_menu, active, created_at, updated_at, address_map_enabled, roster_enabled) "
             "VALUES (10, 'Bible Readers', 0, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0, 0), "
             "(11, 'Worship Ministry', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0, 0), "
             "(12, 'Community Care', 0, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0, 0), "
@@ -86,13 +86,39 @@ def test_ministry_upgrade_preserves_ids_and_sets_stable_distinct_types():
     apply_schema_updates(engine)
     with engine.begin() as connection:
         rows = connection.execute(text(
-            "SELECT id, ministry_key, address_map_enabled, roster_enabled FROM departments ORDER BY id"
+            "SELECT id, ministry_key, address_map_enabled, roster_enabled FROM ministries ORDER BY id"
         )).all()
         assert rows[:3] == [(10, CORPORATE_READING, 0, 1), (11, WORSHIP, 1, 0), (12, custom_key("Community Care"), 0, 0)]
         assert rows[3][0] == 13 and rows[3][1].startswith("custom:")
-        connection.execute(text("UPDATE departments SET name = 'Sunday Readers', roster_enabled = 0 WHERE id = 10"))
+        connection.execute(text("UPDATE ministries SET name = 'Sunday Readers', roster_enabled = 0 WHERE id = 10"))
     apply_schema_updates(engine)
     with engine.connect() as connection:
-        assert connection.execute(text("SELECT name, ministry_key, roster_enabled FROM departments WHERE id = 10")).one() == (
+        assert connection.execute(text("SELECT name, ministry_key, roster_enabled FROM ministries WHERE id = 10")).one() == (
             "Sunday Readers", CORPORATE_READING, 0,
         )
+
+
+def test_ministry_table_rename_retains_associations_and_foreign_keys():
+    engine = _engine()
+    apply_schema_updates(engine)
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM schema_migrations WHERE version = '021_ministry_names_and_icons'"))
+        for new, old in [("ministry_groups", "department_groups"), ("ministry_people", "department_people"), ("ministries", "departments")]:
+            connection.execute(text(f"ALTER TABLE {new} RENAME TO {old}"))
+        connection.execute(text("INSERT INTO departments (id, name, active, ministry_key, address_map_enabled, roster_enabled, created_at, updated_at) "
+                                "VALUES (21, 'Bible Study', TRUE, 'bible-study', TRUE, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"))
+        connection.execute(text("INSERT INTO department_groups (department_id, group_id, created_at) VALUES (21, 17, CURRENT_TIMESTAMP)"))
+        connection.execute(text("INSERT INTO department_people (department_id, person_id, created_at) VALUES (21, 43, CURRENT_TIMESTAMP)"))
+        connection.execute(text("UPDATE departments SET icon = 'book-open' WHERE id = 21"))
+    apply_schema_updates(engine)
+    apply_schema_updates(engine)
+    with engine.connect() as connection:
+        checker = inspect(connection)
+        assert not {"departments", "department_groups", "department_people"} & set(checker.get_table_names())
+        assert connection.execute(text("SELECT name, ministry_key, icon FROM ministries WHERE id = 21")).one() == (
+            "Bible Study", "bible-study", "book-open",
+        )
+        assert connection.scalar(text("SELECT group_id FROM ministry_groups WHERE department_id = 21")) == 17
+        assert connection.scalar(text("SELECT person_id FROM ministry_people WHERE department_id = 21")) == 43
+        for table in ("ministry_groups", "ministry_people", "app_roles", "groups", "ministry_duty_assignments"):
+            assert any(fk["referred_table"] == "ministries" for fk in checker.get_foreign_keys(table))

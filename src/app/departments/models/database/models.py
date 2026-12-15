@@ -12,30 +12,33 @@ def _naive_utcnow():
 
 
 class Department(Base):
-    __tablename__ = "departments"
+    __tablename__ = "ministries"
     id = Column(Integer, primary_key=True)
     name = Column(String, nullable=False)
     description = Column(Text)
     show_in_main_menu = Column(Boolean, nullable=True)
-    ministry_key = Column(String, unique=True, index=True)
+    # Keep the existing index name when upgrading an earlier installation.
+    ministry_key = Column(String)
+    icon = Column(String(24))
     custom_type_label = Column(String(100))
     address_map_enabled = Column(Boolean, nullable=False, default=False)
     roster_enabled = Column(Boolean, nullable=False, default=False)
-    parent_id = Column(Integer, ForeignKey("departments.id"))
+    parent_id = Column(Integer, ForeignKey("ministries.id"))
     active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)
     updated_at = Column(DateTime, default=_naive_utcnow, onupdate=_naive_utcnow, nullable=False)
     parent = relationship("Department", remote_side=[id], backref="children")
     __table_args__ = (
+        Index("ix_departments_ministry_key", "ministry_key", unique=True),
         Index("ix_departments_parent", "parent_id"),
         Index("ix_departments_name", "name"),
     )
 
 
 class DepartmentPerson(Base):
-    __tablename__ = "department_people"
+    __tablename__ = "ministry_people"
     id = Column(Integer, primary_key=True)
-    department_id = Column(Integer, ForeignKey("departments.id"), nullable=False)
+    department_id = Column(Integer, ForeignKey("ministries.id"), nullable=False)
     person_id = Column(Integer, ForeignKey("people.id"), nullable=False)
     notes = Column(Text)
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)
@@ -48,9 +51,9 @@ class DepartmentPerson(Base):
 
 
 class DepartmentGroup(Base):
-    __tablename__ = "department_groups"
+    __tablename__ = "ministry_groups"
     id = Column(Integer, primary_key=True)
-    department_id = Column(Integer, ForeignKey("departments.id"), nullable=False)
+    department_id = Column(Integer, ForeignKey("ministries.id"), nullable=False)
     group_id = Column(Integer, ForeignKey("groups.id"), nullable=False)
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)
     department = relationship("Department")
@@ -68,7 +71,7 @@ class AppRole(Base):
     name = Column(String, nullable=False)
     description = Column(Text)
     kind = Column(String, nullable=False)
-    department_id = Column(Integer, ForeignKey("departments.id"))
+    department_id = Column(Integer, ForeignKey("ministries.id"))
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)
     updated_at = Column(DateTime, default=_naive_utcnow, onupdate=_naive_utcnow, nullable=False)
     department = relationship("Department")
