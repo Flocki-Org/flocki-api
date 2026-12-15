@@ -90,7 +90,8 @@ def final_digest(plan):
                 "item_type", "title", "song_id", "song_key", "scripture_reference", "person_id", "person_name",
                 "duration_minutes", "notes", "leader_cue", "assigned_group_id", "skip_worship_team_default",
                 "sermon_id", "sermon_revision",
-            })
+            }) | {field: getattr(item, field) for field in
+                  ("section_id", "section_title", "timing_key", "during_item_key") if getattr(item, field)}
             for item in plan.items
         ],
     }

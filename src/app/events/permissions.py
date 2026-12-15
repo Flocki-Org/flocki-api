@@ -191,6 +191,19 @@ def authorize_plan_write(db, actor, current, payload):
     submitted_protected = [i for i in payload.items if not can_change(i)]
     if list(map(frozen_item, previous_protected)) != list(map(frozen_item, submitted_protected)):
         forbid()
+    # Music-only edits can change songs, but not their place in sections or simultaneous slots.
+    def song_layout(rows):
+        boundary = 0
+        layout = []
+        for item in rows:
+            if not can_change(item):
+                boundary += 1
+            elif item.section_id or item.during_item_key or item.timing_key:
+                layout.append((boundary, item.section_id, item.section_title, item.during_item_key, item.timing_key))
+        return layout
+
+    if song_layout(current.items) != song_layout(payload.items):
+        forbid()
     # Use persisted versions of protected rows, not semantically similar client data.
     originals = iter(previous_protected)
     merged = [item if can_change(item) else OccurrencePlanItemInput.model_validate(

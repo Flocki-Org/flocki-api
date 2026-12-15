@@ -3,6 +3,8 @@ from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from src.app.events.plan_layout import validate_plan_layout
+
 from src.app.people.models.people import ViewAddress
 
 PLAN_ITEM_TYPES = ("song", "reading", "corporate_reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "ministry_slot", "testimony", "custom")
@@ -218,6 +220,18 @@ class PlanItemInput(BaseModel):
     duration_minutes: Optional[int] = Field(None, ge=0, le=600)
     notes: Optional[str] = None
     leader_cue: Optional[str] = Field(None, max_length=300)
+    section_id: Optional[str] = Field(None, min_length=1, max_length=80)
+    section_title: Optional[str] = Field(None, min_length=1, max_length=80)
+    timing_key: Optional[str] = Field(None, min_length=1, max_length=80)
+    during_item_key: Optional[str] = Field(None, min_length=1, max_length=80)
+
+    @model_validator(mode="after")
+    def strip_section_title(self):
+        if self.section_title is not None:
+            self.section_title = self.section_title.strip()
+            if not self.section_title:
+                raise ValueError("Enter a section heading")
+        return self
 
     def is_unfilled_song(self) -> bool:
         return self.item_type == "song" and not self.song_id and not (self.title or "").strip()
@@ -264,6 +278,11 @@ class PlanItemView(OccurrencePlanItemInput):
 class TemplateInput(BaseModel):
     items: List[PlanItemInput] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def valid_layout(self):
+        validate_plan_layout(self.items)
+        return self
+
 
 class NamedTemplateInput(TemplateInput):
     name: str = Field(min_length=1, max_length=120)
@@ -300,6 +319,7 @@ class PlanInput(BaseModel):
 
     @model_validator(mode="after")
     def final_songs_need_selection(self):
+        validate_plan_layout(self.items)
         if self.status == "final":
             missing = [str(i) for i, item in enumerate(self.items, start=1) if item.is_unfilled_song()]
             if missing:
