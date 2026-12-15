@@ -1,5 +1,7 @@
 # Flocki API
 
+[![codecov](https://codecov.io/github/Flocki-Org/flocki-api/graph/badge.svg?token=I0OZKG4WHL)](https://codecov.io/github/Flocki-Org/flocki-api)
+
 This is the backend service for the Flocki church management system. 
 
 ## Run app locally
