@@ -4,6 +4,10 @@ from fastapi import Depends
 from sqlalchemy import func, update
 from sqlalchemy.exc import IntegrityError
 
+from src.app.venues.models import Venue
+from src.app.venues.service import (
+    BUILTINS, CHURCH_VENUE_ID, ONLINE_VENUE_ID, allowed_for_group, church_venue, online_venue, venue_view,
+)
 from src.app.events import recurrence
 from src.app.events.plan_layout import scheduled_minutes
 from src.app.events.daos.eventDAO import EventDAO
@@ -162,6 +166,40 @@ class EventService:
         self.dao.delete_type(event_type)
         return None
 
+    def _validate_venue(self, venue_id, group_id):
+        if not allowed_for_group(self.dao.db, venue_id, group_id):
+            raise InvalidEventException("Choose an approved venue for this group, or the church")
+
+    def _set_venue(self, row, group_id, venue_id):
+        self._validate_venue(venue_id, group_id)
+        row.venue_builtin = BUILTINS.get(venue_id)
+        row.venue_id = venue_id if venue_id is not None and venue_id > 0 else None
+
+    @staticmethod
+    def _stored_venue(row):
+        if row.venue_builtin == "church":
+            return CHURCH_VENUE_ID
+        if row.venue_builtin == "online":
+            return ONLINE_VENUE_ID
+        return row.venue_id
+
+    def _display_venue(self, venue_id, location):
+        # Old church locations still display the virtual Church option.
+        if venue_id is None and location.use_church_address:
+            venue_id = CHURCH_VENUE_ID
+        if venue_id == CHURCH_VENUE_ID:
+            if not hasattr(self, "_church_venue"):
+                self._church_venue = church_venue(self.dao.db)
+            return self._church_venue, LocationView(use_church_address=True, venue="Church",
+                address=self._church_address_view(), online_url=location.online_url)
+        if venue_id == ONLINE_VENUE_ID:
+            return online_venue(), LocationView(venue="Online", online_url=location.online_url)
+        if venue_id is not None:
+            row = self.dao.db.get(Venue, venue_id)
+            if row is not None:
+                return venue_view(self.dao.db, row), LocationView(venue=row.name, online_url=location.online_url)
+        return None, location
+
     # Series
 
     def create(self, payload: CreateEvent, actor_user_id=None):
@@ -183,6 +221,7 @@ class EventService:
         )
         self._apply_website(series, payload.model_dump())
         self._apply_location(series, location)
+        self._set_venue(series, payload.group_id, payload.venue_id)
         self._apply_schedule(series, schedule)
         return self.series_view(self.dao.add_series(series))
 
@@ -382,10 +421,15 @@ class EventService:
         copy.until = None
         copy.created_by_user_id = actor_user_id
         if occurrence is not None and occurrence.location_override:
+            copy.venue_id = None
+            copy.venue_builtin = None
             copy.use_church_address = bool(occurrence.use_church_address)
             copy.address_id = occurrence.address_id
             copy.venue = occurrence.venue
             copy.online_url = occurrence.online_url
+        if occurrence is not None and self._stored_venue(occurrence) is not None:
+            copy.venue_id = occurrence.venue_id
+            copy.venue_builtin = occurrence.venue_builtin
         created = self.dao.add_series(copy)
         destination = None
         if occurrence is not None and occurrence.plan_initialised:
@@ -663,6 +707,7 @@ class EventService:
                 until=schedule.until,
                 label=recurrence.describe(schedule),
             )
+        venue, location = self._display_venue(self._stored_venue(series), self._series_location(series))
         return SeriesView(
             id=series.id,
             title=series.title,
@@ -671,7 +716,9 @@ class EventService:
             group_id=series.group_id,
             group_name=series.group.name if series.group else None,
             image_id=series.image_id,
-            location=self._series_location(series),
+            location=location,
+            venue=venue,
+            venue_id=venue.id if venue is not None else None,
             start_date=series.start_date,
             start_time=series.start_time,
             end_time=series.end_time,
@@ -699,6 +746,8 @@ class EventService:
         start_time = series.start_time
         end_time = series.end_time
         location = self._series_location(series)
+        venue_id = self._stored_venue(series)
+        explicit_venue = False
         status = "scheduled"
         cancel_reason = None
         if occurrence is not None:
@@ -727,9 +776,18 @@ class EventService:
                     venue=occurrence.venue,
                     online_url=occurrence.online_url,
                 )
+                # Older per-date locations remain authoritative for that date.
+                if occurrence.use_church_address or occurrence.address_id or occurrence.venue:
+                    venue_id = None
                 overridden.append("location")
+            saved_venue = self._stored_venue(occurrence)
+            if saved_venue is not None:
+                explicit_venue = True
+                venue_id = saved_venue
+                overridden.append("venue_id")
             status = occurrence.status
             cancel_reason = occurrence.cancel_reason
+        venue, location = self._display_venue(venue_id, location)
         plan_state = None
         plan_item_count = 0
         if series.event_type.has_order_of_service:
@@ -758,6 +816,9 @@ class EventService:
             group_name=series.group.name if series.group else None,
             image_id=image_id,
             location=location,
+            venue=venue,
+            venue_id=venue.id if venue is not None else None,
+            venue_override=explicit_venue,
             is_recurring=bool(series.frequency),
             schedule_label=recurrence.describe(recurrence.schedule_from_series(series)),
             status=status,
@@ -914,6 +975,7 @@ class EventService:
                 saved.original_date = series.start_date
                 saved.moved_to_date = None
         self.dao.flush()
+        self._clear_overrides(self.dao.occurrences_for_series(series.id), {"venue_id": changes["venue_id"]} if "venue_id" in changes else {})
         self._drop_unscheduled(series)
         if before:
             schedule_changes(self, series, before)
@@ -944,6 +1006,8 @@ class EventService:
         end = occurrence.end_time or series.end_time
         if start and end and end <= start:
             raise InvalidEventException("End time must be after the start time")
+        if "venue_id" in changes:
+            self._set_venue(occurrence, series.group_id, changes["venue_id"])
         if "location" in changes:
             location = changes["location"]
             if location is None:
@@ -959,6 +1023,12 @@ class EventService:
                 occurrence.address_id = location.get("address_id")
                 occurrence.venue = location.get("venue")
                 occurrence.online_url = location.get("online_url")
+        if "venue_id" in changes and changes["venue_id"] is None:
+            occurrence.use_church_address = None
+            occurrence.address_id = None
+            occurrence.venue = None
+            if occurrence.online_url is None:
+                occurrence.location_override = False
         self.dao.flush()
         if schedule_key(self._single_view(series, original_date, occurrence)) != before:
             schedule_notice(self.dao.db, occurrence, "rescheduled")
@@ -979,6 +1049,8 @@ class EventService:
         created = self.dao.add_series(copy)
         self._copy_template(series.id, created.id)
         for occurrence in self.dao.occurrences_for_series(series.id, from_date=original_date):
+            if "group_id" in changes and "venue_id" not in changes:
+                self._validate_venue(self._stored_venue(occurrence), copy.group_id)
             occurrence.series_id = created.id
         self.dao.db.execute(update(DutyAssignment).where(
             DutyAssignment.service_series_id == series.id,
@@ -1020,7 +1092,14 @@ class EventService:
             series.event_type_id = self._require_type(changes["event_type_id"]).id
         if "group_id" in changes:
             self._require_group(changes["group_id"])
-            series.group_id = changes["group_id"]
+            new_group = changes["group_id"]
+            if "venue_id" not in changes:
+                self._validate_venue(self._stored_venue(series), new_group)
+                for occurrence in self.dao.occurrences_for_series(series.id) if series.id is not None else ():
+                    self._validate_venue(self._stored_venue(occurrence), new_group)
+            series.group_id = new_group
+        if "venue_id" in changes:
+            self._set_venue(series, series.group_id, changes["venue_id"])
         if "title" in changes:
             title = (changes["title"] or "").strip()
             if not title:
@@ -1062,6 +1141,14 @@ class EventService:
                 occurrence.start_time = None
             if "end_time" in changes:
                 occurrence.end_time = None
+            if "venue_id" in changes:
+                occurrence.venue_id = None
+                occurrence.venue_builtin = None
+                occurrence.use_church_address = None
+                occurrence.address_id = None
+                occurrence.venue = None
+                if occurrence.online_url is None:
+                    occurrence.location_override = False
             if "location" in changes:
                 occurrence.location_override = False
                 occurrence.use_church_address = None
@@ -1163,6 +1250,8 @@ class EventService:
             use_church_address=source.use_church_address,
             address_id=source.address_id,
             venue=source.venue,
+            venue_id=source.venue_id,
+            venue_builtin=source.venue_builtin,
             online_url=source.online_url,
             start_date=source.start_date,
             start_time=source.start_time,

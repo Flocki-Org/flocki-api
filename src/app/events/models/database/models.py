@@ -46,6 +46,8 @@ class EventSeries(Base):
     use_church_address = Column(Boolean, nullable=False, default=False)
     address_id = Column(Integer, ForeignKey("addresses.id"))
     venue = Column(String)
+    venue_id = Column(Integer, ForeignKey("venues.id"), index=True)
+    venue_builtin = Column(String(12))
     online_url = Column(String)
     # Church-local wall-clock times, so 09:00 stays 09:00 across daylight-saving changes.
     start_date = Column(Date, nullable=False)
@@ -102,6 +104,8 @@ class EventOccurrence(Base):
     use_church_address = Column(Boolean)
     address_id = Column(Integer, ForeignKey("addresses.id"))
     venue = Column(String)
+    venue_id = Column(Integer, ForeignKey("venues.id"), index=True)
+    venue_builtin = Column(String(12))
     online_url = Column(String)
     status = Column(String, nullable=False, default="scheduled")
     cancel_reason = Column(Text)

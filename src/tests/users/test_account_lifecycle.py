@@ -32,7 +32,7 @@ class TestPortal:
     def __init__(self, app):
         self.app = app
 
-    def request(self, method, path, *, headers=None, json=None, data=None, params=None):
+    def request(self, method, path, *, headers=None, json=None, data=None, params=None, files=None):
         body = b""
         request_headers = dict(headers or {})
         if json is not None:
@@ -41,6 +41,17 @@ class TestPortal:
         if data is not None:
             body = urlencode(data).encode()
             request_headers["Content-Type"] = "application/x-www-form-urlencoded"
+        if files:
+            boundary = "flocki_test_boundary"
+            request_headers["Content-Type"] = "multipart/form-data; boundary=" + boundary
+            parts = []
+            for field, (name, contents, mimetype) in files.items():
+                parts += [
+                    f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{name}"\r\n'
+                    f'Content-Type: {mimetype}\r\n\r\n'.encode(),
+                    contents, b"\r\n",
+                ]
+            body = b"".join(parts + [f"--{boundary}--\r\n".encode()])
         result = []
         sent = False
 
@@ -59,7 +70,7 @@ class TestPortal:
                               "headers": [(key.lower().encode(), value.encode()) for key, value in request_headers.items()],
                               "method": method, "server": ("localhost", 80), "client": ("localhost", 0)}, receive, send))
         raw = b"".join(segment.get("body", b"") for segment in result)
-        return SimpleNamespace(status_code=result[0]["status"], text=raw.decode(), json=lambda: json_codec.loads(raw),
+        return SimpleNamespace(status_code=result[0]["status"], text=raw.decode(errors="replace"), json=lambda: json_codec.loads(raw),
                                headers={k.decode(): v.decode() for k, v in result[0]["headers"]})
 
     def get(self, *args, **kwargs):

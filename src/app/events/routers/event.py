@@ -46,8 +46,39 @@ from src.app.events.permissions import (
 )
 from src.app.media.services.mediaService import MediaService
 from src.app.utils.fileUtils import FileUtils
+from src.app.access.group_scope import study_people
+from src.app.events.models.database.models import EventSeries
+from src.app.venues.models import Venue
+from src.app.venues.service import venue_view
 
 router = APIRouter(tags=["Events"])
+
+
+def _check_home_venue_choice(db, actor, group_id, venue_id):
+    if group_id is not None or venue_id is None or venue_id <= 0:
+        return
+    row = db.get(Venue, venue_id)
+    if row and row.address_source == "person" and not (
+        has_global(db, actor, "addresses.view") or row.person_id in study_people(db, actor.person_id)
+    ):
+        forbid()
+
+
+def _with_home_address(db, actor, view):
+    # The caller must already have proved event/plan access. The separate
+    # address scope still governs the exact home address and person link.
+    if view.venue is not None and view.venue.address_source == "person":
+        row = db.get(Venue, view.venue.id)
+        if row and (has_global(db, actor, "addresses.view") or row.person_id in study_people(db, actor.person_id)):
+            view.venue = venue_view(db, row, read_home=True)
+    return view
+
+
+def _event_venue_group(db, series_id, payload):
+    if "group_id" in payload.model_fields_set:
+        return payload.group_id
+    series = db.get(EventSeries, series_id)
+    return series.group_id if series is not None else None
 
 
 def _actor_id(current_user):
@@ -134,6 +165,7 @@ def create_event(payload: CreateEvent, service: EventService = Depends(EventServ
                  current_user=Depends(get_sermon_actor)):
     """Creates a once-off event, or a recurring series when `recurrence` is set."""
     require_permission(service.dao.db, current_user, "events.create")
+    _check_home_venue_choice(service.dao.db, current_user, payload.group_id, payload.venue_id)
     return _handle(service.create, payload, _actor_id(current_user))
 
 
@@ -178,7 +210,7 @@ def get_series(series_id: int, service: EventService = Depends(EventService),
             and row.id not in visible_series_ids(db, current_user)
         ):
             forbid()
-    return row
+    return _with_home_address(db, current_user, row)
 
 
 @router.put("/events/series/{series_id}", response_model=SeriesView)
@@ -186,6 +218,9 @@ def update_series(series_id: int, payload: UpdateEventSeries, service: EventServ
                   current_user=Depends(get_sermon_actor)):
     """Changes every occurrence. Matching per-occurrence overrides are cleared."""
     require_permission(service.dao.db, current_user, "events.edit")
+    db = service.dao.db
+    if payload.venue_id is not None:
+        _check_home_venue_choice(db, current_user, _event_venue_group(db, series_id, payload), payload.venue_id)
     return _handle(service.update_series, series_id, payload)
 
 
@@ -267,7 +302,7 @@ def get_occurrence(series_id: int, original_date: datetime.date, service: EventS
     visible = visible_occurrences(db, current_user, [row])
     if not visible:
         forbid()
-    return with_roster_counts(db, visible)[0]
+    return _with_home_address(db, current_user, with_roster_counts(db, visible)[0])
 
 
 @router.patch("/events/occurrences/{series_id}/{original_date}", response_model=OccurrenceView)
@@ -275,6 +310,9 @@ def update_occurrence(series_id: int, original_date: datetime.date, payload: Upd
                       service: EventService = Depends(EventService), current_user=Depends(get_sermon_actor)):
     """`scope` is 'this', 'following' (splits the series from this date) or 'all'."""
     require_permission(service.dao.db, current_user, "events.edit")
+    db = service.dao.db
+    if payload.venue_id is not None:
+        _check_home_venue_choice(db, current_user, _event_venue_group(db, series_id, payload), payload.venue_id)
     return _handle(service.update_occurrence, series_id, original_date, payload)
 
 
