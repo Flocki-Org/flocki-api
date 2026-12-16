@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 
 from sqlalchemy import DDL, Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, JSON, String, Text, Time, event
+from sqlalchemy import false
 from sqlalchemy.orm import relationship
 
 from src.app.database import Base
@@ -51,6 +52,9 @@ class EventSeries(Base):
     start_time = Column(Time)
     end_time = Column(Time)
     all_day = Column(Boolean, nullable=False, default=False)
+    website_public = Column(Boolean, nullable=False, default=False, server_default=false())
+    website_immediate = Column(Boolean, nullable=False, default=False, server_default=false())
+    website_details = Column(Text)
     frequency = Column(String)
     interval = Column(Integer, nullable=False, default=1)
     by_weekday = Column(String)

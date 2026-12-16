@@ -1,12 +1,15 @@
 # Church website
 
-Run the main API first. Its normal startup applies revision 023 and creates three tables in the current schema. Nothing is published by migration. The existing church URL can seed a draft. Editors explicitly activate the hosted site or external URL.
+Run the main API first. Its normal startup applies revisions 023 and 024 in the current schema. Nothing is published by migration. The existing church URL can seed a draft. Editors explicitly activate the hosted site or external URL.
 
 ## Access and publication
 
 - Give editors `website.edit`. Give publishers both `website.edit` and `website.publish`. Superadmins already have both.
-- Global `events.view` and `sermons.view` unlock the respective source pickers. The editor copies approved fields into editable public text. A ready sermon still needs explicit selection and publication. Deleting it or withdrawing readiness hides it. To refresh its text, remove and re-add it in the draft.
-- Calendar selection includes the whole series. Live times, moves and cancellations use the church time zone (`FLOCKI_WEBSITE_TIMEZONE`, default Africa/Johannesburg). Results cover 180 days, up to 12 services and 30 events.
+- Global `events.view` and `sermons.view` unlock the Visit service and sermon pickers respectively. The editor copies approved fields into editable public text. A ready sermon still needs explicit selection and publication. Deleting it or withdrawing readiness hides it. To refresh its text, remove and re-add it in the draft.
+- Visit service times remain separate, with up to 12 dates over 180 days. New service selections require an event type with an order of service.
+- Enable the Events page in Website → Calendar and publish the window (1–12 months). It runs from today through the same day next month by default, clamped to month end in the church time zone (`FLOCKI_WEBSITE_TIMEZONE`, default Africa/Johannesburg).
+- Event editors control public visibility on each event or series. Saving updates the live feed immediately. Only the series title, date, time and dedicated public details appear. Show immediately bypasses the upper date limit and clears when visibility is switched off. Each series contributes its next available date after moves and cancellations.
+- Existing events start private. Manual event selections and their images in older publications are ignored. Review and opt in each event before relying on the new feed. Deploy the API migration before updating the visitor service and web app.
 - Draft writes and publication use a revision check. Publishing stores a new snapshot. Restoring a prior version in the web app requires another save and publish. Unpublishing clears the live pointer. The latest 20 versions are listed. Stored snapshots and uploaded media are retained.
 - Configure `FLOCKI_PUBLIC_ORIGIN` with the public web origin for future server-generated links. Use `src.app.website.service.website_url(db)` for the effective link. It returns None while offline or if the hosted origin is unset.
 - Website uploads are re-encoded and stored through MediaService. Only website-owned IDs can be selected. Provision persistent media storage for production.

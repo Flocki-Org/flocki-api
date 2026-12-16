@@ -86,6 +86,9 @@ class CreateEvent(BaseModel):
     start_time: Optional[datetime.time] = None
     end_time: Optional[datetime.time] = None
     all_day: bool = False
+    website_public: bool = False
+    website_immediate: bool = False
+    website_details: Optional[str] = Field(None, max_length=10000)
     location: Optional[LocationInput] = None
     recurrence: Optional[RecurrenceInput] = None
 
@@ -115,6 +118,9 @@ class UpdateEventSeries(BaseModel):
     start_time: Optional[datetime.time] = None
     end_time: Optional[datetime.time] = None
     all_day: Optional[bool] = None
+    website_public: Optional[bool] = None
+    website_immediate: Optional[bool] = None
+    website_details: Optional[str] = Field(None, max_length=10000)
     location: Optional[LocationInput] = None
     recurrence: Optional[RecurrenceInput] = None
 
@@ -129,6 +135,9 @@ class UpdateOccurrence(BaseModel):
     start_time: Optional[datetime.time] = None
     end_time: Optional[datetime.time] = None
     all_day: Optional[bool] = None
+    website_public: Optional[bool] = None
+    website_immediate: Optional[bool] = None
+    website_details: Optional[str] = Field(None, max_length=10000)
     location: Optional[LocationInput] = None
     event_type_id: Optional[int] = None
     group_id: Optional[int] = None
@@ -173,6 +182,9 @@ class SeriesView(BaseModel):
     start_time: Optional[datetime.time] = None
     end_time: Optional[datetime.time] = None
     all_day: bool = False
+    website_public: bool = False
+    website_immediate: bool = False
+    website_details: Optional[str] = Field(None, max_length=10000)
     recurrence: Optional[RecurrenceView] = None
     schedule_label: str
     next_date: Optional[datetime.date] = None
@@ -188,6 +200,9 @@ class OccurrenceView(BaseModel):
     start_time: Optional[datetime.time] = None
     end_time: Optional[datetime.time] = None
     all_day: bool = False
+    website_public: bool = False
+    website_immediate: bool = False
+    website_details: Optional[str] = Field(None, max_length=10000)
     title: str
     description: Optional[str] = None
     event_type: EventTypeView

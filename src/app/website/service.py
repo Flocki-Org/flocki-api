@@ -1,6 +1,7 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from dateutil.relativedelta import relativedelta
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import joinedload, selectinload
@@ -9,11 +10,13 @@ from src.app.config import settings
 from src.app.events.models.database.models import (
     EventOccurrence,
     EventSeries,
+    EventType,
     ServicePlanItem,
 )
 from src.app.events.permissions import has_global
 from src.app.events.recurrence import (
     dates_between,
+    next_date,
     occurs_on,
     schedule_from_series,
     validate,
@@ -41,6 +44,15 @@ def website_url(db, origin=None):
     return base + "/web" if base else None
 
 
+def editor_document(doc):
+    # Old snapshots may still contain manually selected events.
+    return {
+        **doc,
+        "event_window_months": doc.get("event_window_months", 1),
+        "listings": [e for e in doc["listings"] if e["kind"] == "services"],
+    }
+
+
 def visible(doc):
     pages = [p for p in doc["pages"] if p["enabled"]]
     active = {p["slug"] for p in pages}
@@ -62,7 +74,7 @@ def visible(doc):
         "lockup": doc.get("lockup", False),
         "pages": pages,
         "listings": [
-            e for e in doc["listings"] if ("visit" if e["kind"] == "services" else "events") in active
+            e for e in doc["listings"] if e["kind"] == "services" and "visit" in active
         ],
         "messages": doc["messages"] if "sermons" in active else [],
     }
@@ -85,6 +97,7 @@ def sources(db, actor):
             for e in db.scalars(
                 select(EventSeries)
                 .where(EventSeries.archived_at.is_(None), EventSeries.status == "active")
+                .where(EventSeries.event_type.has(EventType.has_order_of_service.is_(True)))
                 .order_by(EventSeries.start_date.desc())
             )
         ]
@@ -122,33 +135,72 @@ def validate_references(db, actor, draft, previous):
         ("listings", EventSeries, "events.view"),
         ("messages", Sermon, "sermons.view"),
     ):
-        added = {i["source"] for i in draft[key]} - {i["source"] for i in previous.get(key, [])}
+        existing = [i for i in previous.get(key, []) if i.get("kind") != "events"]
+        added = {i["source"] for i in draft[key]} - {i["source"] for i in existing}
         if added and not has_global(db, actor, permission):
             raise HTTPException(403, "You need access to the source library")
         query = select(model.id).where(model.id.in_(added))
         if model is Sermon:
             query = query.where(Sermon.share_ready == 1)
+        else:
+            query = query.where(EventSeries.event_type.has(EventType.has_order_of_service.is_(True)))
         if added and added - set(db.scalars(query)):
             raise HTTPException(422, "A selected record no longer exists")
 
 
-def calendar(db, listings, now=None):
-    """Use live dates and overrides, but never internal titles, descriptions or venues."""
-    if not listings:
-        return []
-    now = now or datetime.now(ZoneInfo(settings.flocki_website_timezone))
+def _upcoming(series, now, end, *, nearest):
+    schedule = validate(schedule_from_series(series))
     today = now.date()
-    end = today + timedelta(days=180)
-    chosen = {item["source"]: item for item in listings}
+    overrides = {o.original_date: o for o in series.occurrences}
+
+    def candidate(day, override):
+        if override and override.status == "cancelled":
+            return None
+        start = (override and override.start_time) or series.start_time
+        finish = (override and override.end_time) or series.end_time or start
+        if day == today and finish and finish <= now.time() and not series.all_day:
+            return None
+        return day.isoformat(), start.strftime("%H:%M") if start and not series.all_day else ""
+
+    # A move can bring a date in from outside the window, even from the past.
+    dates = []
+    for original, override in overrides.items():
+        moved = override.moved_to_date
+        if moved and moved >= today and (end is None or moved <= end) and occurs_on(schedule, original):
+            if value := candidate(moved, override):
+                dates.append(value)
+
+    # Immediate events have no upper bound. Stop at the first valid unmoved
+    # occurrence and compare it with the moved dates above.
+    def scheduled():
+        if not nearest:
+            yield from dates_between(schedule, today, end)
+            return
+        cursor = today
+        while (day := next_date(schedule, cursor)) and (end is None or day <= end):
+            yield day
+            if day == date.max:
+                break
+            cursor = day + timedelta(days=1)
+
+    for day in scheduled():
+        override = overrides.get(day)
+        if override and override.moved_to_date:
+            continue
+        if value := candidate(day, override):
+            dates.append(value)
+            if nearest:
+                break
+    return [min(dates)] if nearest and dates else dates
+
+
+def _active_series(db, today, condition):
+    overrides = (EventOccurrence.original_date >= today) | (EventOccurrence.moved_to_date >= today)
     query = (
         select(EventSeries)
+        .where(EventSeries.archived_at.is_(None), EventSeries.status == "active", condition)
         .options(
-            selectinload(
-                EventSeries.occurrences.and_(
-                    EventOccurrence.original_date.between(today, end)
-                    | EventOccurrence.moved_to_date.between(today, end)
-                )
-            ).load_only(
+            selectinload(EventSeries.occurrences.and_(overrides)).load_only(
                 EventOccurrence.original_date,
                 EventOccurrence.moved_to_date,
                 EventOccurrence.start_time,
@@ -156,42 +208,55 @@ def calendar(db, listings, now=None):
                 EventOccurrence.status,
             )
         )
-        .where(EventSeries.id.in_(chosen), EventSeries.archived_at.is_(None), EventSeries.status == "active")
+        .execution_options(populate_existing=True)
     )
+    return db.scalars(query)
+
+
+def _chronological(item):
+    return item["day"], item["time"], item.get("title", "")
+
+
+def calendar(db, listings, now=None):
+    """Visit-page services retain the published text and schedule."""
+    if not listings:
+        return []
+    now = now or datetime.now(ZoneInfo(settings.flocki_website_timezone))
+    end = now.date() + timedelta(days=180)
+    chosen = {item["source"]: item for item in listings}
     results = []
-    for series in db.scalars(query):
-        listing = chosen[series.id]
-        schedule = validate(schedule_from_series(series))
-        overrides = {o.original_date: o for o in series.occurrences}
-        dates = set(dates_between(schedule, today, end))
-        dates.update(
-            d
-            for d, o in overrides.items()
-            if o.moved_to_date and today <= o.moved_to_date <= end and occurs_on(schedule, d)
-        )
-        for day in dates:
-            override = overrides.get(day)
-            if override and override.status == "cancelled":
-                continue
-            actual = (override and override.moved_to_date) or day
-            start = (override and override.start_time) or series.start_time
-            finish = (override and override.end_time) or series.end_time or start
-            if not today <= actual <= end or (
-                actual == today and finish and finish < now.time() and not series.all_day
-            ):
-                continue
-            results.append(
-                dict(
-                    **listing,
-                    day=actual.isoformat(),
-                    time=start.strftime("%H:%M") if start and not series.all_day else "",
-                )
+    for series in _active_series(db, now.date(), EventSeries.id.in_(chosen)):
+        for day, time in _upcoming(series, now, end, nearest=False):
+            results.append(dict(**chosen[series.id], day=day, time=time))
+    return sorted(results, key=_chronological)
+
+
+def public_events(db, months, now=None, *, preview=False):
+    """Only explicitly public series are eligible, including in preview."""
+    now = now or datetime.now(ZoneInfo(settings.flocki_website_timezone))
+    today = now.date()
+    end = today + relativedelta(months=months)
+    if preview:
+        # The editor can switch windows locally using the church's calendar boundaries.
+        windows = [(today + relativedelta(months=i)).isoformat() for i in range(1, months + 1)]
+    results = []
+    for series in _active_series(db, today, EventSeries.website_public.is_(True)):
+        limit = None if series.website_immediate else end
+        for day, time in _upcoming(series, now, limit, nearest=True):
+            item = dict(
+                kind="events", title=series.title, details=series.website_details or "",
+                day=day, time=time, image=None, link=None,
             )
-    return sorted(results, key=lambda e: (e["day"], e["time"], e.get("title", "")))
+            if preview:
+                item["minimum_months"] = 0 if series.website_immediate else next(
+                    i for i, boundary in enumerate(windows, 1) if day <= boundary
+                )
+            results.append(item)
+    return sorted(results, key=_chronological)
 
 
 def public_data(db, doc):
-    # Public text is an approved snapshot. Removing a sermon removes its listing too.
+    # Sermon text is an approved snapshot. Removing a sermon removes its listing too.
     site = visible(doc)
     ids = [m["source"] for m in site["messages"]]
     existing = (
@@ -201,6 +266,9 @@ def public_data(db, doc):
     )
     messages = [m for m in site.pop("messages") if m["source"] in existing]
     entries = calendar(db, site.pop("listings"))
+    events = []
+    if any(page["slug"] == "events" for page in site["pages"]):
+        events = public_events(db, doc.get("event_window_months", 1))
 
     def clean(item):
         return {k: v for k, v in item.items() if k != "source"}
@@ -208,6 +276,6 @@ def public_data(db, doc):
     return {
         "site": site,
         "sermons": [clean(m) for m in sorted(messages, key=lambda m: m["day"] or "", reverse=True)],
-        "events": [clean(e) for e in entries if e["kind"] == "events"][:30],
-        "services": [clean(e) for e in entries if e["kind"] == "services"][:12],
+        "events": events,
+        "services": [clean(e) for e in entries[:12]],
     }

@@ -181,6 +181,7 @@ class EventService:
             all_day=payload.all_day,
             created_by_user_id=actor_user_id,
         )
+        self._apply_website(series, payload.model_dump())
         self._apply_location(series, location)
         self._apply_schedule(series, schedule)
         return self.series_view(self.dao.add_series(series))
@@ -675,6 +676,9 @@ class EventService:
             start_time=series.start_time,
             end_time=series.end_time,
             all_day=bool(series.all_day),
+            website_public=bool(series.website_public),
+            website_immediate=bool(series.website_immediate),
+            website_details=series.website_details,
             recurrence=recurrence_view,
             schedule_label=recurrence.describe(schedule),
             next_date=recurrence.next_date(schedule, datetime.date.today()),
@@ -744,6 +748,9 @@ class EventService:
             start_time=None if series.all_day else start_time,
             end_time=None if series.all_day else end_time,
             all_day=bool(series.all_day),
+            website_public=bool(series.website_public),
+            website_immediate=bool(series.website_immediate),
+            website_details=series.website_details,
             title=title,
             description=description,
             event_type=type_view(series.event_type),
@@ -915,7 +922,8 @@ class EventService:
         return self._view_on_or_after(refreshed, refreshed.start_date)
 
     def _update_this(self, series, original_date, occurrence, changes):
-        for blocked in ("event_type_id", "group_id", "recurrence", "all_day"):
+        for blocked in ("event_type_id", "group_id", "recurrence", "all_day",
+                        "website_public", "website_immediate", "website_details"):
             if blocked in changes:
                 raise InvalidEventException(f"'{blocked}' applies to the whole series, not one occurrence")
         from src.app.notifications.service import schedule_key, schedule_notice
@@ -961,6 +969,10 @@ class EventService:
         from src.app.notifications.service import schedule_snapshot, schedule_changes
         before = schedule_snapshot(self, series, original_date) if set(changes) & {"start_time", "end_time", "all_day"} else {}
         copy = self._copy_series(series)
+        # A split continues the series. Ordinary duplicates stay private.
+        copy.website_public = series.website_public
+        copy.website_immediate = series.website_immediate
+        copy.website_details = series.website_details
         copy.start_date = original_date
         series.until = original_date - datetime.timedelta(days=1)
         self._apply_series_changes(copy, changes, keep_start=True)
@@ -989,7 +1001,21 @@ class EventService:
         occurrence = self.dao.get_occurrence(series.id, target)
         return self._single_view(series, target, occurrence)
 
+    @staticmethod
+    def _apply_website(series, changes):
+        public = bool(series.website_public) if changes.get("website_public") is None else changes["website_public"]
+        if changes.get("website_immediate") and not public:
+            raise InvalidEventException("Only public events can be displayed immediately")
+        series.website_public = public
+        if not public:
+            series.website_immediate = False
+        elif changes.get("website_immediate") is not None:
+            series.website_immediate = changes["website_immediate"]
+        if "website_details" in changes:
+            series.website_details = changes["website_details"]
+
     def _apply_series_changes(self, series, changes, keep_start=False):
+        self._apply_website(series, changes)
         if "event_type_id" in changes:
             series.event_type_id = self._require_type(changes["event_type_id"]).id
         if "group_id" in changes:

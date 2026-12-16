@@ -36,7 +36,7 @@ class Page(Content):
 
 class Listing(Content):
     source: PositiveInt
-    kind: Literal["services", "events"]
+    kind: Literal["services"]
     title: Short = Field(min_length=1)
     details: str = ""
     link: HttpUrl | None = None
@@ -72,6 +72,7 @@ class Site(Content):
     phone: Short = Field(default="", pattern=r"^[0-9 +().-]*$")
     social: list[HttpUrl] = Field(default_factory=list, max_length=6)
     pages: list[Page] = Field(min_length=1, max_length=10)
+    event_window_months: int = Field(default=1, ge=1, le=12)
     listings: list[Listing] = Field(default_factory=list, max_length=100)
     messages: list[Message] = Field(default_factory=list, max_length=1000)
 
@@ -102,7 +103,7 @@ def initial_site(church):
         "Giving",
         "Contact",
     ]
-    pages = [Page(slug=n.lower(), label=n, enabled=n in ("Home", "Visit", "Contact")) for n in names]
+    pages = [Page(slug=n.lower(), label=n, enabled=n in ("Home", "Visit", "Events", "Contact")) for n in names]
     pages[0].body = (church.description or "")[:10000]
     address = church.address
     location = (
