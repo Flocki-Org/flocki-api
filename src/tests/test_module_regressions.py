@@ -395,3 +395,53 @@ def test_custom_email_checks_shape_and_length(value, valid):
     else:
         with pytest.raises(CustomFieldValidationError, match="email address"):
             normalise_custom_value("email", value)
+
+
+def test_elvanto_http_responses_expose_only_public_import_messages(portal, monkeypatch):
+    from fastapi import Depends
+    from src.app.access.policy import enforce_access
+    from src.app.imports.routers.importer import router
+    from src.app.imports.services.importService import ImportProblem, ImportRowError
+
+    client, engine, *_ = portal
+    client.app.include_router(router, dependencies=[Depends(enforce_access)])
+    admin, _ = sign_in(client, "admin@example.com")
+    outsider, _ = sign_in(client, "maya@example.com")
+    diagnostic = "private diagnostic marker"
+    fallback = "Could not import this row. Check its data and try again."
+    missing_name = "A person import needs a name"
+
+    with Session(engine) as session:
+        dao = ImportDAO(session)
+        dao.add_error("sample", "person", "legacy-private", diagnostic, {})
+        dao.add_error("sample", "person", "legacy-public", missing_name, {})
+        session.commit()
+
+    def validation_failure(self, source, record):
+        # Only the enum reason controls public output, even if an exception
+        # renders as an unrelated, otherwise approved message.
+        class NoisyValidationError(ImportRowError):
+            def __str__(self):
+                return "Unknown person"
+
+        if record.external_id == "expected":
+            raise NoisyValidationError(ImportProblem.PERSON_NAME_REQUIRED)
+        raise RuntimeError(diagnostic)
+
+    monkeypatch.setattr(ImportService, "_upsert_person", validation_failure)
+    posted = client.post("/imports/elvanto", headers=admin, json={"source": "sample", "people": [
+        {"external_id": "expected"}, {"external_id": "unexpected"},
+    ]})
+    assert posted.status_code == 200, posted.text
+    assert posted.json()["people"]["errors"] == [
+        {"external_id": "expected", "message": missing_name},
+        {"external_id": "unexpected", "message": fallback},
+    ]
+    history = client.get("/imports/errors", headers=admin, params={"source": "sample"})
+    assert history.status_code == 200, history.text
+    assert {row["external_id"]: row["message"] for row in history.json()} == {
+        "expected": missing_name, "unexpected": fallback,
+        "legacy-private": fallback, "legacy-public": missing_name,
+    }
+    assert diagnostic not in posted.text + history.text
+    assert client.get("/imports/errors", headers=outsider).status_code == 403

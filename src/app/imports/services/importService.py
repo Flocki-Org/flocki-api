@@ -1,5 +1,6 @@
 import datetime
 import logging
+from enum import Enum
 
 from fastapi import Depends
 
@@ -20,25 +21,33 @@ from src.app.people.services.addressParts import normalize_address
 
 logger = logging.getLogger(__name__)
 _IMPORT_FAILED = "Could not import this row. Check its data and try again."
-_PUBLIC_IMPORT_ERRORS = {
-    _IMPORT_FAILED,
-    "A person import needs a name",
-    "Stored person reference no longer exists",
-    "A new household import needs an address",
-    "Unknown group category",
-    "Unknown group",
-    "Unknown custom field",
-    "Unknown person",
-}
+
+
+class ImportProblem(Enum):
+    PERSON_NAME_REQUIRED = "A person import needs a name"
+    PERSON_REFERENCE_MISSING = "Stored person reference no longer exists"
+    HOUSEHOLD_ADDRESS_REQUIRED = "A new household import needs an address"
+    GROUP_CATEGORY_UNKNOWN = "Unknown group category"
+    GROUP_UNKNOWN = "Unknown group"
+    CUSTOM_FIELD_UNKNOWN = "Unknown custom field"
+    PERSON_UNKNOWN = "Unknown person"
+
+
+_PUBLIC_IMPORT_MESSAGES = {problem.value: problem.value for problem in ImportProblem}
 
 
 class ImportRowError(ValueError):
-    """A deliberately public input validation message."""
+    """An expected validation error with a server-defined public reason."""
+
+    def __init__(self, problem: ImportProblem):
+        super().__init__()
+        self.problem = problem
 
 
 def public_import_message(message: str) -> str:
-    # Historic rows may contain raw exception text. Never echo unlisted text.
-    return message if message in _PUBLIC_IMPORT_ERRORS else _IMPORT_FAILED
+    # Historic rows may contain diagnostics. Return a server-owned constant,
+    # never the stored text (even when it matches an approved message).
+    return _PUBLIC_IMPORT_MESSAGES.get(message, _IMPORT_FAILED)
 
 
 class ImportService:
@@ -99,7 +108,9 @@ class ImportService:
             except Exception as exc:
                 self.db.rollback()
                 if isinstance(exc, ImportRowError):
-                    message = public_import_message(str(exc))
+                    # The mapper never reads exception text or arguments.
+                    problem = exc.problem
+                    message = problem.value if isinstance(problem, ImportProblem) else _IMPORT_FAILED
                 else:
                     message = _IMPORT_FAILED
                     logger.warning("Import row failed (%s, %s)", entity_type, type(exc).__name__)
@@ -109,12 +120,12 @@ class ImportService:
 
     def _upsert_person(self, source, record):
         if not any([record.first_name, record.last_name, record.preferred_name]):
-            raise ImportRowError("A person import needs a name")
+            raise ImportRowError(ImportProblem.PERSON_NAME_REQUIRED)
         ref = self.import_dao.get_reference(source, "person", record.external_id)
         if ref:
             person = self.db.get(Person, ref.entity_id)
             if person is None:
-                raise ImportRowError("Stored person reference no longer exists")
+                raise ImportRowError(ImportProblem.PERSON_REFERENCE_MISSING)
             self._assign_person(person, record)
             self.import_dao.save_reference(source, "person", person.id, record.external_id, self._raw(record))
             return "updated"
@@ -208,7 +219,7 @@ class ImportService:
             self.import_dao.save_reference(source, "household", household.id, record.external_id, self._raw(record))
             return "updated"
         if not record.address:
-            raise ImportRowError("A new household import needs an address")
+            raise ImportRowError(ImportProblem.HOUSEHOLD_ADDRESS_REQUIRED)
         address = self._address_from_import(record.address)
         self.db.add(address)
         self.db.flush()
@@ -239,7 +250,7 @@ class ImportService:
         if record.category_external_id:
             category_ref = self.import_dao.get_reference(source, "group_category", record.category_external_id)
             if category_ref is None:
-                raise ImportRowError("Unknown group category")
+                raise ImportRowError(ImportProblem.GROUP_CATEGORY_UNKNOWN)
             category_id = category_ref.entity_id
         ref = self.import_dao.get_reference(source, "group", record.external_id)
         if ref:
@@ -265,7 +276,7 @@ class ImportService:
         person = self._require_person(source, record.person_external_id)
         group_ref = self.import_dao.get_reference(source, "group", record.group_external_id)
         if group_ref is None:
-            raise ImportRowError("Unknown group")
+            raise ImportRowError(ImportProblem.GROUP_UNKNOWN)
         external_id = f"{record.group_external_id}:{record.person_external_id}"
         role = self.db.query(GroupRole).filter(GroupRole.name == (record.role_name or "Member")).first()
         if role is None:
@@ -305,7 +316,7 @@ class ImportService:
         person = self._require_person(source, record.person_external_id)
         field_ref = self.import_dao.get_reference(source, "custom_field", record.field_external_id)
         if field_ref is None:
-            raise ImportRowError("Unknown custom field")
+            raise ImportRowError(ImportProblem.CUSTOM_FIELD_UNKNOWN)
         external_id = f"{record.person_external_id}:{record.field_external_id}"
         existed = self.import_dao.get_reference(source, "custom_field_value", external_id) is not None
         self.custom_field_service.set_values("person", person.id, [CustomFieldValueInput(field_id=field_ref.entity_id, value=record.value)])
@@ -318,10 +329,10 @@ class ImportService:
     def _require_person(self, source, external_id):
         ref = self.import_dao.get_reference(source, "person", external_id)
         if ref is None:
-            raise ImportRowError("Unknown person")
+            raise ImportRowError(ImportProblem.PERSON_UNKNOWN)
         person = self.db.get(Person, ref.entity_id)
         if person is None:
-            raise ImportRowError("Unknown person")
+            raise ImportRowError(ImportProblem.PERSON_UNKNOWN)
         return person
 
     def _raw(self, record):
