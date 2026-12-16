@@ -60,9 +60,12 @@ class Site(Content):
     name: Short
     description: Short = ""
     theme: Literal["Grace", "Foundation", "Gather"] = "Grace"
-    primary: Colour = "#174d42"
-    accent: Colour = "#f1ca88"
-    font: Literal["Theme", "Georgia", "Arial", "Verdana"] = "Theme"
+    primary: Colour = "#193550"
+    accent: Colour = "#d8eaff"
+    font: Literal[
+        "Theme", "Manrope", "DM Sans", "Newsreader", "Plus Jakarta Sans", "Georgia", "Arial", "Verdana"
+    ] = "Theme"
+    lockup: bool = False
     logo: PositiveInt | None = None
     address: Short = ""
     email: Short = Field(default="", pattern=r"^([^@\s]+@[^@\s]+)?$")

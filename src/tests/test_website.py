@@ -142,3 +142,29 @@ def test_media_visibility(portal):
     assert client.get(path + "11").status_code == 404
     assert client.post("/website/unpublish", headers=headers, params={"revision": 2}).status_code == 200
     assert client.get(path + "10").status_code == 404
+
+
+def test_logo_only_installed_for_original_demo_church(portal, monkeypatch):
+    from src.app.church import demo_logo
+    from src.app.config import settings
+    from unittest.mock import Mock
+
+    client, headers, _ = setup_site(portal)
+    monkeypatch.setattr(settings, "flocki_media_store", "s3")
+    storage = Mock()
+    monkeypatch.setattr(demo_logo, "S3Utils", storage)
+    with Session(portal[1]) as db:
+        church = db.get(Church, 1)
+        church.name = "CityChurch"
+        db.flush()
+        demo_logo.install_demo_logo(db)
+        storage.assert_not_called()
+        church.created = demo_logo.DEMO_CREATED
+        db.flush()
+        demo_logo.install_demo_logo(db)
+        db.commit()
+        logo_id = church.logo_image_id
+        assert logo_id
+        demo_logo.install_demo_logo(db)
+        storage.return_value.upload_file.assert_called_once()
+    assert client.get("/website", headers=headers).json()["draft"]["logo"] == logo_id

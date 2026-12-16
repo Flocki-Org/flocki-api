@@ -59,6 +59,7 @@ def visible(doc):
     )
     result = {
         **{key: doc[key] for key in fields},
+        "lockup": doc.get("lockup", False),
         "pages": pages,
         "listings": [
             e for e in doc["listings"] if ("visit" if e["kind"] == "services" else "events") in active

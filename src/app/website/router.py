@@ -58,6 +58,9 @@ def editor(request: Request, db=Depends(get_db)):
     live = live_document(db)
     choices = sources(db, request.state.access_actor)
     draft = site.draft if site else initial_site(church)
+    if not site and church.logo_image_id and db.get(WebsiteImage, church.logo_image_id):
+        draft["logo"] = church.logo_image_id
+        draft["lockup"] = True
     options = {e["source"]: e for e in choices["events"]}
     for listing in draft["listings"]:
         options.setdefault(listing["source"], listing)

@@ -12,6 +12,7 @@ from src.app.access.policy import enforce_access
 from src.app.website import router as website
 from src.app.access.service import bootstrap_superadmin
 from src.app.church.routers import church
+from src.app.church.demo_logo import install_demo_logo
 from src.app.config import settings
 from src.app.database import SessionLocal, init_db, running_on_render
 from src.app.images.routers import image
@@ -89,6 +90,11 @@ async def lifespan(app: FastAPI):
         seed_dev_admin(db)
         bootstrap_superadmin(db)
         db.commit()
+    try:
+        with SessionLocal.begin() as db:
+            install_demo_logo(db)
+    except Exception:
+        logger.exception("Could not install demo branding. Will retry on next startup.")
     logger.info("Startup complete")
     stop_lyrics, lyric_task = lyric_index.start()
     try:
