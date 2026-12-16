@@ -62,6 +62,68 @@ def test_publication(portal):
     assert c.get("/website/history/1", headers=auth).json()["name"] == "Grace"
 
 
+def test_website_layout_and_menu_choices_are_published_separately_from_page_visibility(portal):
+    c, auth, draft = setup_site(portal)
+    draft.update(theme="Grace", layout="pages", hero_style="panoramic")
+    draft["pages"][1].update(show_in_menu=False, heading="Plan a visit")
+    draft["pages"][3].update(show_in_menu=True, heading="Private beliefs draft")
+    assert c.request("PUT", "/website", headers=auth, params={"revision": 0}, json=draft).status_code == 200
+    assert c.get("/website-api/website").status_code == 404
+    saved = c.get("/website", headers=auth).json()["draft"]
+    assert (saved["theme"], saved["layout"], saved["hero_style"]) == ("Grace", "pages", "panoramic")
+    assert saved["pages"][1]["show_in_menu"] is False
+
+    assert c.post("/website/publish", headers=auth, params={"revision": 1}).status_code == 200
+    draft.update(layout="single", hero_style="theme")
+    draft["pages"][1]["show_in_menu"] = True
+    assert c.request("PUT", "/website", headers=auth, params={"revision": 2}, json=draft).status_code == 200
+
+    public = c.get("/website-api/website").json()["site"]
+    assert (public["theme"], public["layout"], public["hero_style"]) == ("Grace", "pages", "panoramic")
+    pages = {page["slug"]: page for page in public["pages"]}
+    assert pages["visit"]["show_in_menu"] is False
+    assert pages["visit"]["heading"] == "Plan a visit"
+    assert "beliefs" not in pages
+
+
+def test_invalid_website_layout_hero_and_menu_choices_do_not_save(portal):
+    c, auth, draft = setup_site(portal)
+    for field, invalid in (("layout", "split"), ("hero_style", "tiled")):
+        payload = {**draft, field: invalid}
+        assert c.request("PUT", "/website", headers=auth, params={"revision": 0}, json=payload).status_code == 422
+    draft["pages"][1]["show_in_menu"] = "false"
+    assert c.request("PUT", "/website", headers=auth, params={"revision": 0}, json=draft).status_code == 422
+    assert c.get("/website", headers=auth).json()["revision"] == 0
+
+
+def test_legacy_website_snapshot_loads_without_new_presentation_fields(portal):
+    from src.app.website.models import Publication, Website
+
+    c, auth, draft = setup_site(portal)
+    draft.pop("layout")
+    draft.pop("hero_style")
+    for page in draft["pages"]:
+        page.pop("show_in_menu")
+
+    with Session(portal[1]) as db:
+        db.add(Publication(id=1, content=draft, created=datetime.now()))
+        db.flush()
+        db.add(Website(id=1, revision=2, draft=draft, live=1))
+        db.commit()
+
+    legacy = c.get("/website/history/1", headers=auth).json()
+    assert "layout" not in legacy and "hero_style" not in legacy
+    public = c.get("/website-api/website").json()["site"]
+    assert public["layout"] is None and public["hero_style"] is None
+    assert all("show_in_menu" not in page for page in public["pages"])
+
+    assert c.request("PUT", "/website", headers=auth, params={"revision": 2}, json=legacy).status_code == 200
+    assert c.post("/website/publish", headers=auth, params={"revision": 3}).status_code == 200
+    public = c.get("/website-api/website").json()["site"]
+    assert public["layout"] is None and public["hero_style"] is None
+    assert all(page["show_in_menu"] is None for page in public["pages"])
+
+
 def test_public_calendar_and_sermons(portal):
     c, auth, draft = setup_site(portal)
     day = date.today() + timedelta(days=3)
