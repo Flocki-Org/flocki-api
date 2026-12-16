@@ -7,6 +7,7 @@ from pydantic import (
     Field,
     HttpUrl,
     PositiveInt,
+    StrictBool,
     TypeAdapter,
     model_validator,
 )
@@ -26,6 +27,7 @@ class Page(Content):
     slug: Slug
     label: Short = Field(min_length=1)
     enabled: bool = False
+    show_in_menu: StrictBool | None = None
     heading: Short = ""
     body: str = ""
     image: PositiveInt | None = None
@@ -60,6 +62,8 @@ class Site(Content):
     name: Short
     description: Short = ""
     theme: Literal["Grace", "Foundation", "Gather"] = "Grace"
+    layout: Literal["single", "pages"] | None = None
+    hero_style: Literal["panoramic", "theme"] | None = None
     primary: Colour = "#193550"
     accent: Colour = "#d8eaff"
     font: Literal[
