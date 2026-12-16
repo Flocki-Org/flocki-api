@@ -160,3 +160,27 @@ def test_dated_host_departure_and_return(portal):
         dict(rule, included=True, effective_date="2029-02-18")]}).status_code == 200
     assert len(client.get(paths[2], headers=admin).json()["possible_venues"]) == 2
     assert len(client.get(paths[1], headers=admin).json()["possible_venues"]) == 1
+
+
+def test_initial_rotation_on_create_and_conversion(portal):
+    client, _, admin, _, person, (kind, group, _) = setup(portal)
+    host = client.post("/venues", params={"group_id": group}, headers=admin, json={
+        "name": "Host", "address_source": "person", "person_id": person,
+    }).json()["id"]
+    base = {"title": "Study", "event_type_id": kind, "group_id": group,
+            "start_date": FIRST, "recurrence": {"frequency": "weekly"}}
+    rotation = {"venue_mode": "rotating", "venue_id": None, "excluded_venue_ids": [0]}
+    for exclusions in ([0, host], [999999]):
+        invalid = dict(base, **rotation)
+        invalid["excluded_venue_ids"] = exclusions
+        assert client.post("/events", headers=admin, json=invalid).status_code == 400
+    for convert in (False, True):
+        request = dict(base, **({"venue_id": 0} if convert else rotation))
+        result = client.post("/events", headers=admin, json=request)
+        assert result.status_code == 201, result.text
+        key = result.json()["id"]
+        if convert:
+            assert client.request("PUT", f"/events/series/{key}", headers=admin, json=rotation).status_code == 200
+        date = client.get(f"/events/occurrences/{key}/{FIRST}", headers=admin).json()
+        assert [v["id"] for v in date["possible_venues"]] == [host]
+        assert date["venue_id"] is None
