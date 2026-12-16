@@ -88,6 +88,9 @@ def test_public_calendar_and_sermons(portal):
         db.add(Sermon(id=1, title="Hope", share_ready=1, service_notes="Secret", manuscript="Secret"))
         db.add(Sermon(id=2, title="Secret", share_ready=1))
         db.commit()
+    editor = c.get("/website", headers=auth)
+    assert editor.status_code == 200
+    assert editor.json()["schedule"][0]["day"] == str(day + timedelta(days=8))
     draft["listings"] = [dict(kind="services", source=1, title="Sunday")]
     draft["messages"] = [dict(source=1, title="Hope")]
     draft["pages"][7]["enabled"] = True

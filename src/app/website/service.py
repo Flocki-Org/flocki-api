@@ -186,7 +186,7 @@ def calendar(db, listings, now=None):
                     time=start.strftime("%H:%M") if start and not series.all_day else "",
                 )
             )
-    return sorted(results, key=lambda e: (e["day"], e["time"], e["title"]))
+    return sorted(results, key=lambda e: (e["day"], e["time"], e.get("title", "")))
 
 
 def public_data(db, doc):
