@@ -69,7 +69,7 @@ def test_public_calendar_and_sermons(portal):
         db.add(
             EventSeries(
                 id=1,
-                event_type=EventType(name="Service"),
+                event_type=EventType(name="Service", has_order_of_service=True),
                 title="Secret",
                 description="Secret",
                 start_date=day,
@@ -168,3 +168,83 @@ def test_logo_only_installed_for_original_demo_church(portal, monkeypatch):
         demo_logo.install_demo_logo(db)
         storage.return_value.upload_file.assert_called_once()
     assert client.get("/website", headers=headers).json()["draft"]["logo"] == logo_id
+
+
+def test_automatic_events(portal):
+    client, headers, draft = setup_site(portal)
+    assert draft["event_window_months"] == 1
+    day = date.today() + timedelta(days=5)
+    with Session(portal[1]) as db:
+        kind = EventType(name="Outreach")
+        for index in range(35):
+            db.add(EventSeries(event_type=kind, title=f"Event {index}", start_date=day,
+                               website_public=True, description="Private", website_details="Welcome"))
+        db.add(EventSeries(event_type=kind, title="Private", start_date=day))
+        db.add(EventSeries(event_type=kind, title="Later", start_date=day + timedelta(days=40),
+                           website_public=True))
+        db.add(EventSeries(event_type=kind, title="Conference", start_date=day + timedelta(days=500),
+                           website_public=True, website_immediate=True))
+        db.commit()
+    preview = client.get("/website", headers=headers).json()["public_events"]
+    assert [item["minimum_months"] for item in preview[-2:]] == [2, 0]
+    for revision, months in [(0, 1), (2, 2)]:
+        draft["event_window_months"] = months
+        assert client.request("PUT", "/website", headers=headers, params={"revision": revision}, json=draft).status_code == 200
+        assert client.post("/website/publish", headers=headers, params={"revision": revision + 1}).status_code == 200
+        response = client.get("/website-api/events")
+        assert "Private" not in response.text and "minimum_months" not in response.text
+        assert len(response.json()) == 35 + months
+        assert response.json()[0]["details"] == "Welcome"
+        assert response.json()[-1]["title"] == "Conference"
+    with Session(portal[1]) as db:
+        db.query(EventSeries).update({"website_public": False, "website_immediate": False})
+        db.commit()
+    assert client.get("/website-api/events").json() == []
+
+
+def test_nearest_event_after_moves_and_cancellations(portal):
+    from src.app.website.service import public_events
+
+    now = datetime(2027, 1, 31, 11)
+    today = now.date()
+    with Session(portal[1]) as db:
+        kind = EventType(name="Meetings")
+        def add(title, offset, **kwargs):
+            series = EventSeries(event_type=kind, title=title, start_date=today + timedelta(days=offset),
+                                 website_public=True, **kwargs)
+            db.add(series)
+            db.flush()
+            return series
+
+        weekly = add("Weekly", 0, frequency="weekly", start_time=time(9))
+        add("Last day", 28)
+        add("Outside", 29)
+        add("Evening", 2, start_time=time(17))
+        add("Ended", 0, start_time=time(10))
+        add("In progress", 0, start_time=time(10), end_time=time(12))
+        add("Archived", 1, archived_at=now)
+        for offset, moved in [(7, None), (14, 25), (56, 2)]:
+            db.add(EventOccurrence(series_id=weekly.id, original_date=today + timedelta(days=offset),
+                                   moved_to_date=today + timedelta(days=moved) if moved else None,
+                                   status="scheduled" if moved else "cancelled"))
+        db.commit()
+        rows = public_events(db, 1, now)
+        assert [row["title"] for row in rows] == ["In progress", "Weekly", "Evening", "Last day"]
+        assert rows[1]["day"] == "2027-02-02"
+
+
+def test_old_event_picks_do_not_publish_and_window_is_validated(portal):
+    from src.app.website.service import editor_document, public_data
+
+    client, headers, draft = setup_site(portal)
+    for months in (0, 13):
+        response = client.request("PUT", "/website", headers=headers, params={"revision": 0},
+                                  json=dict(draft, event_window_months=months))
+        assert response.status_code == 422
+    draft.pop("event_window_months")
+    draft["listings"] = [dict(kind="events", source=1, title="Old copy", image=42)]
+    assert editor_document(draft)["listings"] == []
+    assert editor_document(draft)["event_window_months"] == 1
+    with Session(portal[1]) as db:
+        assert public_data(db, draft)["events"] == []
+    assert client.request("PUT", "/website", headers=headers, params={"revision": 0}, json=draft).status_code == 422

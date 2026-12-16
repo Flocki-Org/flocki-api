@@ -17,9 +17,11 @@ from .models import Publication, Website, WebsiteImage
 from .schemas import Site, initial_site
 from .service import (
     calendar,
+    editor_document,
     image_ids,
     live_document,
     public_data,
+    public_events,
     sources,
     validate_references,
     visible,
@@ -57,7 +59,7 @@ def editor(request: Request, db=Depends(get_db)):
     site = db.get(Website, 1)
     live = live_document(db)
     choices = sources(db, request.state.access_actor)
-    draft = site.draft if site else initial_site(church)
+    draft = editor_document(site.draft) if site else initial_site(church)
     if not site and church.logo_image_id and db.get(WebsiteImage, church.logo_image_id):
         draft["logo"] = church.logo_image_id
         draft["lockup"] = True
@@ -71,6 +73,7 @@ def editor(request: Request, db=Depends(get_db)):
         mode=live["mode"] if live else "disabled",
         external=live and live["external"],
         schedule=schedule,
+        public_events=public_events(db, 12, preview=True),
         **choices,
         images=[
             {"id": i.id, "name": i.name}
@@ -90,7 +93,7 @@ def history(version: int, db=Depends(get_db)):
     item = db.get(Publication, version)
     if not item:
         raise HTTPException(404)
-    return item.content
+    return editor_document(item.content)
 
 
 @router.put("/website")
@@ -188,12 +191,9 @@ def public_image(
     image_id: int, doc=Depends(hosted), media: MediaService = Depends(MediaService), db=Depends(get_db)
 ):
     site = visible(doc)
-    listings = site.pop("listings")
     site["listings"] = []
     if image_id not in image_ids(site):
-        event_images = [e for e in listings if e["kind"] == "events" and e["image"] == image_id]
-        if not event_images or not calendar(db, event_images):
-            raise HTTPException(404)
+        raise HTTPException(404)
     return serve_image(image_id, media, db)
 
 

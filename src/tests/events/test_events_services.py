@@ -1233,3 +1233,18 @@ def test_ccli_report_keeps_editable_cells_as_spreadsheet_text(db, events):
         ["'" + title, "'" + ccli, "1", "2026-11-01"],
     ]
     assert usage.usage(day, day)[0].name == title
+
+
+def test_public_event_settings(events, db):
+    from src.app.events.models.events import UpdateEventSeries
+
+    with pytest.raises(InvalidEventException):
+        _sunday_service(events, db, website_immediate=True)
+    series = _sunday_service(events, db, website_public=True, website_immediate=True, website_details="Join us")
+    assert series.website_public and series.website_immediate
+    assert events.get_occurrence(series.id, series.start_date).website_details == "Join us"
+    events.update_series(series.id, UpdateEventSeries(website_public=False))
+    saved = events.get_occurrence(series.id, series.start_date)
+    assert not saved.website_public and not saved.website_immediate
+    with pytest.raises(InvalidEventException):
+        events.update_series(series.id, UpdateEventSeries(website_immediate=True))

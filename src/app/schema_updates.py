@@ -46,6 +46,7 @@ REVISIONS = (
     "021_ministry_names_and_icons",
     "022_personal_navigation_order",
     "023_church_website",
+    "024_public_events",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
