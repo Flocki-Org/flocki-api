@@ -200,6 +200,18 @@ class EventService:
                 excluded.add(rule["venue_id"])
         return excluded
 
+    def _initial_rotation(self, series, excluded):
+        if not excluded:
+            return
+        if not self._is_rotating(series):
+            raise InvalidEventException("Venue exclusions require rotating venues")
+        series.group = self.dao.db.get(Group, series.group_id)
+        day = max(series.start_date, datetime.date.today())
+        self._edit_rotation(series, [
+            {"venue_id": venue, "included": False, "effective_date": day}
+            for venue in set(excluded)
+        ])
+
     def _edit_rotation(self, series, rules):
         approved = {v.id for v in self._possible_venues(series)}
         if not rules or any(r["venue_id"] not in approved for r in rules):
@@ -216,6 +228,8 @@ class EventService:
             day = datetime.date.fromisoformat(rule["effective_date"])
             if day >= datetime.date.today() and not approved - self._excluded(series, day):
                 raise InvalidEventException("Keep at least one venue in the rotation")
+        if series.id is None:
+            return
         for row in self.dao.occurrences_for_series(series.id):
             day = row.moved_to_date or row.original_date
             if day >= datetime.date.today() and self._stored_venue(row) in self._excluded(series, day):
@@ -288,6 +302,7 @@ class EventService:
             self._apply_location(series, location)
             self._set_venue(series, payload.group_id, payload.venue_id)
         self._apply_schedule(series, schedule)
+        self._initial_rotation(series, payload.excluded_venue_ids)
         saved = self.series_view(self.dao.add_series(series))
         return CreatedSeriesView(
             **saved.model_dump(),
@@ -321,6 +336,7 @@ class EventService:
                     saved.moved_to_date = None
         self._apply_series_changes(series, changes)
         self.dao.flush()
+        self._initial_rotation(series, changes.get("excluded_venue_ids"))
         self._clear_overrides(self.dao.occurrences_for_series(series.id), changes)
         self._drop_unscheduled(series)
         if before:
@@ -411,6 +427,8 @@ class EventService:
         occurrence = self._existing_or_scheduled(series, original_date)
         changes = payload.model_dump(exclude_unset=True)
         scope = changes.pop("scope", "this")
+        if "excluded_venue_ids" in changes and (scope == "this" or not series.frequency):
+            raise InvalidEventException("Venue exclusions apply to a series")
         if not series.frequency:
             return self._update_once_off(series, changes)
         if scope == "this":
@@ -1163,6 +1181,7 @@ class EventService:
             DutyAssignment.service_original_date >= original_date,
         ).values(service_series_id=created.id, revision=DutyAssignment.revision + 1))
         self.dao.flush()
+        self._initial_rotation(created, changes.get("excluded_venue_ids"))
         self._clear_overrides(self.dao.occurrences_for_series(created.id), changes)
         self._drop_unscheduled(created)
         if before:
