@@ -177,6 +177,31 @@ class EventService:
         row.venue_id = venue_id if venue_id is not None and venue_id > 0 else None
 
     @staticmethod
+    def _is_rotating(series):
+        return series.venue_mode == "rotating"
+
+    def _configure_rotating_venue(self, series, venue_id, *, recurring):
+        if series.group_id is None or not recurring:
+            raise InvalidEventException("Rotating venues require a recurring group event")
+        if venue_id is not None:
+            raise InvalidEventException("Do not select a fixed venue for a rotating series")
+        self._set_venue(series, series.group_id, None)
+        self._apply_location(series, LocationInput())
+
+    def _possible_venues(self, series):
+        if not self._is_rotating(series) or series.group is None:
+            return []
+        church, _ = self._display_venue(CHURCH_VENUE_ID, LocationView())
+        result = [church]
+        if series.group.allow_online_venue:
+            result.append(online_venue())
+        # Candidate addresses do not use the per-occurrence home-address grant.
+        result.extend(venue_view(self.dao.db, venue) for venue in sorted(
+            series.group.venues, key=lambda row: (row.name.casefold(), row.id),
+        ))
+        return result
+
+    @staticmethod
     def _stored_venue(row):
         if row.venue_builtin == "church":
             return CHURCH_VENUE_ID
@@ -208,7 +233,6 @@ class EventService:
         self._require_group(payload.group_id)
         schedule = self._schedule(payload.start_date, payload.recurrence)
         location = payload.location or LocationInput(use_church_address=event_type.default_location == "church")
-        self._require_address(location.address_id)
         series = models.EventSeries(
             event_type_id=event_type.id,
             group_id=payload.group_id,
@@ -219,10 +243,15 @@ class EventService:
             end_time=None if payload.all_day else payload.end_time,
             all_day=payload.all_day,
             created_by_user_id=actor_user_id,
+            venue_mode=payload.venue_mode,
         )
         self._apply_website(series, payload.model_dump())
-        self._apply_location(series, location)
-        self._set_venue(series, payload.group_id, payload.venue_id)
+        if self._is_rotating(series):
+            self._configure_rotating_venue(series, payload.venue_id, recurring=schedule.is_recurring)
+        else:
+            self._require_address(location.address_id)
+            self._apply_location(series, location)
+            self._set_venue(series, payload.group_id, payload.venue_id)
         self._apply_schedule(series, schedule)
         saved = self.series_view(self.dao.add_series(series))
         return CreatedSeriesView(
@@ -420,12 +449,13 @@ class EventService:
         copy.start_time = payload.start_time if payload.start_time is not None else view.start_time
         copy.end_time = payload.end_time if payload.end_time is not None else view.end_time
         copy.frequency = None
+        copy.venue_mode = "fixed"
         copy.interval = 1
         copy.by_weekday = None
         copy.by_set_pos = None
         copy.until = None
         copy.created_by_user_id = actor_user_id
-        if occurrence is not None and occurrence.location_override:
+        if occurrence is not None and occurrence.location_override and not self._is_rotating(series):
             copy.venue_id = None
             copy.venue_builtin = None
             copy.use_church_address = bool(occurrence.use_church_address)
@@ -435,6 +465,8 @@ class EventService:
         if occurrence is not None and self._stored_venue(occurrence) is not None:
             copy.venue_id = occurrence.venue_id
             copy.venue_builtin = occurrence.venue_builtin
+            if self._is_rotating(series) and copy.venue_builtin == "online":
+                copy.online_url = occurrence.online_url
         created = self.dao.add_series(copy)
         destination = None
         if occurrence is not None and occurrence.plan_initialised:
@@ -724,6 +756,8 @@ class EventService:
             location=location,
             venue=venue,
             venue_id=venue.id if venue is not None else None,
+            venue_mode=series.venue_mode or "fixed",
+            possible_venues=self._possible_venues(series),
             start_date=series.start_date,
             start_time=series.start_time,
             end_time=series.end_time,
@@ -750,8 +784,9 @@ class EventService:
         day = original_date
         start_time = series.start_time
         end_time = series.end_time
-        location = self._series_location(series)
-        venue_id = self._stored_venue(series)
+        rotating = self._is_rotating(series)
+        location = LocationView() if rotating else self._series_location(series)
+        venue_id = None if rotating else self._stored_venue(series)
         explicit_venue = False
         status = "scheduled"
         cancel_reason = None
@@ -774,7 +809,7 @@ class EventService:
             if occurrence.end_time:
                 end_time = occurrence.end_time
                 overridden.append("end_time")
-            if occurrence.location_override:
+            if occurrence.location_override and not rotating:
                 location = LocationView(
                     use_church_address=bool(occurrence.use_church_address),
                     address=self._church_address_view() if occurrence.use_church_address else address_view(occurrence.address),
@@ -789,6 +824,8 @@ class EventService:
             if saved_venue is not None:
                 explicit_venue = True
                 venue_id = saved_venue
+                if rotating and saved_venue == ONLINE_VENUE_ID:
+                    location = LocationView(online_url=occurrence.online_url)
                 overridden.append("venue_id")
             status = occurrence.status
             cancel_reason = occurrence.cancel_reason
@@ -823,6 +860,8 @@ class EventService:
             location=location,
             venue=venue,
             venue_id=venue.id if venue is not None else None,
+            venue_mode=series.venue_mode or "fixed",
+            possible_venues=self._possible_venues(series),
             venue_override=explicit_venue,
             is_recurring=bool(series.frequency),
             schedule_label=recurrence.describe(recurrence.schedule_from_series(series)),
@@ -989,7 +1028,7 @@ class EventService:
         return self._view_on_or_after(refreshed, refreshed.start_date)
 
     def _update_this(self, series, original_date, occurrence, changes):
-        for blocked in ("event_type_id", "group_id", "recurrence", "all_day",
+        for blocked in ("event_type_id", "group_id", "recurrence", "all_day", "venue_mode",
                         "website_public", "website_immediate", "website_details"):
             if blocked in changes:
                 raise InvalidEventException(f"'{blocked}' applies to the whole series, not one occurrence")
@@ -1013,7 +1052,20 @@ class EventService:
             raise InvalidEventException("End time must be after the start time")
         if "venue_id" in changes:
             self._set_venue(occurrence, series.group_id, changes["venue_id"])
-        if "location" in changes:
+        if self._is_rotating(series):
+            # Rotating dates can have only an approved venue, not a legacy free-form location.
+            if "venue_id" in changes or "location" in changes:
+                venue_id = self._stored_venue(occurrence)
+                location = changes.get("location")
+                occurrence.location_override = False
+                occurrence.use_church_address = None
+                occurrence.address_id = None
+                occurrence.venue = None
+                if venue_id != ONLINE_VENUE_ID:
+                    occurrence.online_url = None
+                elif "location" in changes:
+                    occurrence.online_url = location.get("online_url") if location else None
+        elif "location" in changes:
             location = changes["location"]
             if location is None:
                 occurrence.location_override = False
@@ -1051,11 +1103,15 @@ class EventService:
         copy.start_date = original_date
         series.until = original_date - datetime.timedelta(days=1)
         self._apply_series_changes(copy, changes, keep_start=True)
-        created = self.dao.add_series(copy)
-        self._copy_template(series.id, created.id)
-        for occurrence in self.dao.occurrences_for_series(series.id, from_date=original_date):
-            if "group_id" in changes and "venue_id" not in changes:
+        moving = self.dao.occurrences_for_series(series.id, from_date=original_date)
+        if "group_id" in changes and ("venue_id" not in changes or self._is_rotating(copy)):
+            for occurrence in moving:
                 self._validate_venue(self._stored_venue(occurrence), copy.group_id)
+        self.dao.db.add(copy)
+        self.dao.flush()
+        created = copy
+        self._copy_template(series.id, created.id)
+        for occurrence in moving:
             occurrence.series_id = created.id
         self.dao.db.execute(update(DutyAssignment).where(
             DutyAssignment.service_series_id == series.id,
@@ -1092,18 +1148,22 @@ class EventService:
             series.website_details = changes["website_details"]
 
     def _apply_series_changes(self, series, changes, keep_start=False):
+        if changes.get("venue_mode") is not None:
+            series.venue_mode = changes["venue_mode"]
+        rotating = self._is_rotating(series)
         self._apply_website(series, changes)
         if "event_type_id" in changes:
             series.event_type_id = self._require_type(changes["event_type_id"]).id
         if "group_id" in changes:
             self._require_group(changes["group_id"])
             new_group = changes["group_id"]
-            if "venue_id" not in changes:
+            if "venue_id" not in changes and not rotating:
                 self._validate_venue(self._stored_venue(series), new_group)
+            if "venue_id" not in changes or rotating:
                 for occurrence in self.dao.occurrences_for_series(series.id) if series.id is not None else ():
                     self._validate_venue(self._stored_venue(occurrence), new_group)
             series.group_id = new_group
-        if "venue_id" in changes:
+        if "venue_id" in changes and not rotating:
             self._set_venue(series, series.group_id, changes["venue_id"])
         if "title" in changes:
             title = (changes["title"] or "").strip()
@@ -1123,7 +1183,7 @@ class EventService:
             series.end_time = None
         if series.start_time and series.end_time and series.end_time <= series.start_time:
             raise InvalidEventException("End time must be after the start time")
-        if "location" in changes and changes["location"] is not None:
+        if not rotating and "location" in changes and changes["location"] is not None:
             location = LocationInput(**changes["location"])
             self._require_address(location.address_id)
             self._apply_location(series, location)
@@ -1135,6 +1195,11 @@ class EventService:
             self._apply_schedule(series, schedule)
         else:
             self._validate_series(series)
+        if rotating:
+            self._configure_rotating_venue(series, changes.get("venue_id"), recurring=bool(series.frequency))
+            # The series has no shared venue; editing it must not erase confirmed dates.
+            changes.pop("venue_id", None)
+            changes.pop("location", None)
 
     def _clear_overrides(self, occurrences, changes):
         for occurrence in occurrences:
@@ -1257,6 +1322,7 @@ class EventService:
             venue=source.venue,
             venue_id=source.venue_id,
             venue_builtin=source.venue_builtin,
+            venue_mode=source.venue_mode or "fixed",
             online_url=source.online_url,
             start_date=source.start_date,
             start_time=source.start_time,

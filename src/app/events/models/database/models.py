@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import DDL, Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, JSON, String, Text, Time, event
+from sqlalchemy import DDL, Boolean, CheckConstraint, Column, Date, DateTime, ForeignKey, Index, Integer, JSON, String, Text, Time, event
 from sqlalchemy import false
 from sqlalchemy.orm import relationship
 
@@ -48,6 +48,7 @@ class EventSeries(Base):
     venue = Column(String)
     venue_id = Column(Integer, ForeignKey("venues.id"), index=True)
     venue_builtin = Column(String(12))
+    venue_mode = Column(String(8), nullable=False, default="fixed", server_default="fixed")
     online_url = Column(String)
     # Church-local wall-clock times, so 09:00 stays 09:00 across daylight-saving changes.
     start_date = Column(Date, nullable=False)
@@ -79,6 +80,7 @@ class EventSeries(Base):
         viewonly=True,
     )
     __table_args__ = (
+        CheckConstraint("venue_mode IN ('fixed', 'rotating')", name="ck_event_series_venue_mode"),
         Index("ix_event_series_type", "event_type_id"),
         Index("ix_event_series_group", "group_id"),
         Index("ix_event_series_status", "status"),
