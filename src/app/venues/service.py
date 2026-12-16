@@ -48,9 +48,14 @@ def home_address(db, person_id):
 
 def venue_view(db, row, *, read_home=False):
     person = row.address_source == "person"
+    address = row.address
+    if row.address_source == "church":
+        address = church_venue(db).address
+    elif person and read_home:
+        address = home_address(db, row.person_id)
     return VenueView(
         id=row.id, name=row.name, address_source=row.address_source, has_image=bool(row.has_image),
-        address=home_address(db, row.person_id) if person and read_home else row.address,
+        address=address,
         person_id=row.person_id if person and read_home else None,
     )
 

@@ -184,3 +184,24 @@ def test_a_study_leader_can_create_a_venue_for_their_own_group_only(portal):
     venue_id = create.json()["id"]
     assert c.get(f"/groups/{study}", headers=admin).json()["venue_ids"] == [venue_id]
     assert c.request("PUT", f"/venues/{venue_id}", headers=leader, json=home).status_code == 403
+
+
+
+def test_named_church_venue_follows_the_church_address(portal):
+    c, engine, admin, _, _, (kind, study, _) = setup(portal)
+    hall = {"name": "Chapel Hall", "address_source": "church"}
+    assert c.post("/venues", headers=admin, json={**hall, "address": "Independent Address"}).status_code == 422
+    created = c.post("/venues", params={"group_id": study}, headers=admin, json=hall)
+    assert created.status_code == 201, created.text
+    venue_id = created.json()["id"]
+    assert venue_id > 0 and created.json()["address"] == "Chapel Way"
+    with Session(engine) as db:
+        db.query(Church).one().address.street = "Updated Chapel Way"
+        assert db.get(Venue, venue_id).address is None
+        db.commit()
+    result = c.post("/events", headers=admin, json={
+        "title": "Group study", "event_type_id": kind, "start_date": FIRST, "group_id": study, "venue_id": venue_id,
+    })
+    assert result.status_code == 201, result.text
+    assert result.json()["venue"]["address"] == "Updated Chapel Way"
+    assert c.request("PUT", "/venues/0", headers=admin, json=hall).status_code == 404

@@ -16,10 +16,11 @@ class Venue(Base):
     person_id = Column(Integer, ForeignKey("people.id", ondelete="SET NULL"), index=True)
 
     __table_args__ = (
-        CheckConstraint("address_source IN ('manual', 'person')", name="ck_venue_address_source"),
+        CheckConstraint("address_source IN ('church', 'manual', 'person')", name="ck_venue_address_source"),
         CheckConstraint(
             "(address_source = 'manual' AND address IS NOT NULL AND person_id IS NULL) "
-            "OR (address_source = 'person' AND address IS NULL)", name="ck_venue_address_fields"
+            "OR (address_source = 'person' AND address IS NULL) "
+            "OR (address_source = 'church' AND address IS NULL AND person_id IS NULL)", name="ck_venue_address_fields"
         ),
     )
 

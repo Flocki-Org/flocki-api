@@ -13,8 +13,8 @@ class VenueInput(BaseModel):
 
     @model_validator(mode="after")
     def require_source(self):
-        if self.address_source == "church":
-            raise ValueError("The Church venue uses Church settings")
+        if self.address_source == "church" and (self.address is not None or self.person_id is not None):
+            raise ValueError("Church-backed venues use the address in Church settings")
         if self.address_source == "manual" and (not self.address or self.person_id is not None):
             raise ValueError("Enter the address, without a linked person")
         if self.address_source == "person" and (self.person_id is None or self.address):
