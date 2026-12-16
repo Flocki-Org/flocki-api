@@ -8,7 +8,7 @@ from src.app.users.routers.login import get_current_user
 
 router = APIRouter(tags=['Church'])
 
-@router.get('/church/identity')
+@router.get('/church/identity', dependencies=[Depends(get_current_user)])
 def get_church_identity(church_service: ChurchService = Depends(ChurchService)):
     church = church_service.get_church()
     if church is None:
@@ -16,7 +16,7 @@ def get_church_identity(church_service: ChurchService = Depends(ChurchService)):
     return {"name": church.name}
 
 
-@router.get('/church', response_model=ViewChurch)
+@router.get('/church', response_model=ViewChurch, dependencies=[Depends(get_current_user)])
 def get_church(church_service: ChurchService = Depends(ChurchService)):
     church = church_service.get_church()
     if church is None:
