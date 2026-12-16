@@ -48,6 +48,7 @@ class EventSeries(Base):
     venue = Column(String)
     venue_id = Column(Integer, ForeignKey("venues.id"), index=True)
     venue_builtin = Column(String(12))
+    rotation_changes = Column(JSON)
     venue_mode = Column(String(8), nullable=False, default="fixed", server_default="fixed")
     online_url = Column(String)
     # Church-local wall-clock times, so 09:00 stays 09:00 across daylight-saving changes.
