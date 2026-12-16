@@ -11,6 +11,7 @@ from src.app.venues.types import VenueView
 PLAN_ITEM_TYPES = ("song", "reading", "corporate_reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "ministry_slot", "testimony", "custom")
 PlanItemType = Literal["song", "reading", "corporate_reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "ministry_slot", "testimony", "custom"]
 EditScope = Literal["this", "following", "all"]
+VenueMode = Literal["fixed", "rotating"]
 
 
 class EventTypeInput(BaseModel):
@@ -91,6 +92,7 @@ class CreateEvent(BaseModel):
     website_immediate: bool = False
     website_details: Optional[str] = Field(None, max_length=10000)
     venue_id: int | None = Field(None, ge=-1)
+    venue_mode: VenueMode = "fixed"
     location: Optional[LocationInput] = None
     recurrence: Optional[RecurrenceInput] = None
 
@@ -124,6 +126,7 @@ class UpdateEventSeries(BaseModel):
     website_immediate: Optional[bool] = None
     website_details: Optional[str] = Field(None, max_length=10000)
     venue_id: int | None = Field(None, ge=-1)
+    venue_mode: VenueMode | None = None
     location: Optional[LocationInput] = None
     recurrence: Optional[RecurrenceInput] = None
 
@@ -142,6 +145,7 @@ class UpdateOccurrence(BaseModel):
     website_immediate: Optional[bool] = None
     website_details: Optional[str] = Field(None, max_length=10000)
     venue_id: int | None = Field(None, ge=-1)
+    venue_mode: VenueMode | None = None
     location: Optional[LocationInput] = None
     event_type_id: Optional[int] = None
     group_id: Optional[int] = None
@@ -183,6 +187,8 @@ class SeriesView(BaseModel):
     image_id: Optional[int] = None
     venue_id: int | None = None
     venue: VenueView | None = None
+    venue_mode: VenueMode = "fixed"
+    possible_venues: list[VenueView] = Field(default_factory=list)
     location: LocationView
     start_date: datetime.date
     start_time: Optional[datetime.time] = None
@@ -218,6 +224,8 @@ class OccurrenceView(BaseModel):
     image_id: Optional[int] = None
     venue_id: int | None = None
     venue: VenueView | None = None
+    venue_mode: VenueMode = "fixed"
+    possible_venues: list[VenueView] = Field(default_factory=list)
     location: LocationView
     is_recurring: bool
     schedule_label: str

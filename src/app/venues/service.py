@@ -51,8 +51,8 @@ def venue_view(db, row, *, read_home=False):
     address = row.address
     if row.address_source == "church":
         address = church_venue(db).address
-    elif person and read_home:
-        address = home_address(db, row.person_id)
+    elif person:
+        address = home_address(db, row.person_id) if read_home else None
     return VenueView(
         id=row.id, name=row.name, address_source=row.address_source, has_image=bool(row.has_image),
         address=address,
