@@ -202,3 +202,29 @@ def test_plan_endpoint_scopes_options_to_editors_without_granting_roster_based_d
     assert readonly.json()["worship_team_options"] == []
     assert readonly.json()["effective_worship_team_group_id"] == team.id
     assert reader_client.request("PUT", endpoint, json={"worship_team_group_id": other.id, "items": [SONG]}).status_code == 403
+
+
+def test_event_detail_returns_roster_count_to_a_visible_actor(db, events, actor_factory):
+    [team] = worship_groups(db, "Morning band")
+    db.get(Department, team.department_id).roster_enabled = True
+    series = _sunday_service(events, db)
+    duty(db, series, team.department_id, group=team)
+    duty(db, series, team.department_id, group=team, state="draft")
+    db.commit()
+    app = FastAPI()
+    app.include_router(event.router)
+    app.dependency_overrides[EventService] = lambda: events
+    leader = actor_factory("service-leader")
+    app.dependency_overrides[event.get_sermon_actor] = lambda: leader
+    client = ASGITest(app)
+    path = f"/events/occurrences/{series.id}/{DAY}"
+
+    response = client.get(path)
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["title"] == "Morning Service"
+    assert payload["roster_duty_count"] == 1
+
+    outsider = actor_factory("no-role")
+    app.dependency_overrides[event.get_sermon_actor] = lambda: outsider
+    assert client.get(path).status_code == 403

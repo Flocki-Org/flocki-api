@@ -262,8 +262,9 @@ def replace_template(series_id: int, payload: TemplateInput, service: EventServi
 @router.get("/events/occurrences/{series_id}/{original_date}", response_model=OccurrenceView)
 def get_occurrence(series_id: int, original_date: datetime.date, service: EventService = Depends(EventService),
                    current_user=Depends(get_sermon_actor)):
+    db = service.dao.db
     row = _handle(service.get_occurrence, series_id, original_date)
-    visible = visible_occurrences(service.dao.db, current_user, [row])
+    visible = visible_occurrences(db, current_user, [row])
     if not visible:
         forbid()
     return with_roster_counts(db, visible)[0]
