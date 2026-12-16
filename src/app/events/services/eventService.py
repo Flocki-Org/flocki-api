@@ -19,6 +19,7 @@ from src.app.events.models.events import (
     ServiceLeaderPerson,
     ServiceLeaderRoster,
     CreateEvent,
+    CreatedSeriesView,
     DuplicateEvent,
     EventTypeInput,
     EventTypeUpdate,
@@ -223,7 +224,11 @@ class EventService:
         self._apply_location(series, location)
         self._set_venue(series, payload.group_id, payload.venue_id)
         self._apply_schedule(series, schedule)
-        return self.series_view(self.dao.add_series(series))
+        saved = self.series_view(self.dao.add_series(series))
+        return CreatedSeriesView(
+            **saved.model_dump(),
+            first_occurrence_date=recurrence.next_date(schedule, schedule.start_date),
+        )
 
     def get_series(self, series_id):
         return self.series_view(self._require_series(series_id))

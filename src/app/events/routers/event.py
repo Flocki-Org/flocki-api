@@ -14,6 +14,7 @@ from src.app.events.models.events import (
     ServiceLeaderPerson,
     ServiceLeaderRoster,
     CreateEvent,
+    CreatedSeriesView,
     DuplicateEvent,
     EventTypeInput,
     EventTypeUpdate,
@@ -160,7 +161,7 @@ def list_events(
     return with_roster_counts(db, visible_occurrences(db, current_user, rows))
 
 
-@router.post("/events", status_code=status.HTTP_201_CREATED, response_model=SeriesView)
+@router.post("/events", status_code=status.HTTP_201_CREATED, response_model=CreatedSeriesView)
 def create_event(payload: CreateEvent, service: EventService = Depends(EventService),
                  current_user=Depends(get_sermon_actor)):
     """Creates a once-off event, or a recurring series when `recurrence` is set."""

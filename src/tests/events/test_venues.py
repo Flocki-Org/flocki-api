@@ -205,3 +205,33 @@ def test_named_church_venue_follows_the_church_address(portal):
     assert result.status_code == 201, result.text
     assert result.json()["venue"]["address"] == "Updated Chapel Way"
     assert c.request("PUT", "/venues/0", headers=admin, json=hall).status_code == 404
+
+
+def test_create_returns_first_openable_date_for_a_group_series(portal):
+    client, _, admin, _, _, (event_type, group_id, _) = setup(portal)
+    payload = {
+        "title": "Thursday study",
+        "event_type_id": event_type,
+        "group_id": group_id,
+        "venue_id": 0,
+        "start_date": "2026-11-02",
+        "recurrence": {"frequency": "weekly", "weekdays": ["TH"], "until": "2026-11-09"},
+    }
+    response = client.post("/events", json=payload, headers=admin)
+    assert response.status_code == 201, response.text
+    series = response.json()
+    assert series["start_date"] == "2026-11-02"
+    assert series["first_occurrence_date"] == "2026-11-05"
+    detail = client.get(f"/events/occurrences/{series['id']}/{series['first_occurrence_date']}", headers=admin)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["venue"]["id"] == 0
+
+    once = client.post("/events", json={**payload, "recurrence": None}, headers=admin)
+    assert once.status_code == 201, once.text
+    assert once.json()["first_occurrence_date"] == "2026-11-02"
+
+    empty = client.post("/events", json={
+        **payload, "recurrence": {"frequency": "weekly", "weekdays": ["TH"], "until": "2026-11-03"},
+    }, headers=admin)
+    assert empty.status_code == 201, empty.text
+    assert empty.json()["first_occurrence_date"] is None

@@ -197,6 +197,12 @@ class SeriesView(BaseModel):
     status: str
 
 
+class CreatedSeriesView(SeriesView):
+    first_occurrence_date: datetime.date | None = Field(
+        description="First scheduled date from the series start, or null if the rule yields no dates.",
+    )
+
+
 class OccurrenceView(BaseModel):
     venue_override: bool = False
     key: str = Field(description="Stable reference: '<series_id>:<original_date>'")
