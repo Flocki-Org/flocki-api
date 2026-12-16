@@ -22,6 +22,7 @@ PUBLIC = {
     ("GET", "/browser-auth/status"), ("POST", "/browser-auth/login"), ("POST", "/browser-auth/refresh"), ("POST", "/browser-auth/logout"),
 }
 INDEPENDENT = {
+    "src.app.venues.router",
     "src.app.rosters.router",
     "src.app.events.routers.event",
     "src.app.events.routers.handover",

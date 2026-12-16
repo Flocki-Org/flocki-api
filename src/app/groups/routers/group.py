@@ -2,6 +2,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi_pagination import Page, Params
+from sqlalchemy import select
 
 from src.app.departments.ministry_types import BIBLE_STUDY
 from src.app.groups.services.groupService import (
@@ -32,6 +33,15 @@ from src.app.users.routers.login import get_current_user
 from src.app.access.group_scope import administered_groups, study_groups
 from src.app.access.service import require_global, scopes_for
 from src.app.departments.models.database.models import Department
+from src.app.venues.models import Venue
+
+
+def _check_home_venue_links(db, actor, venue_ids):
+    if not venue_ids or "global" in scopes_for(db, actor.person_id, "addresses.view", user_id=actor.user_id):
+        return
+    private = db.scalar(select(Venue.id).where(Venue.id.in_(venue_ids), Venue.address_source == "person").limit(1))
+    if private is not None:
+        raise HTTPException(403, "Address access required to approve a home venue")
 
 
 def can_assign_leaders(service, actor, group_id):
@@ -158,6 +168,7 @@ def create_group(payload: CreateGroup, service: GroupService = Depends(GroupServ
     try:
         if payload.leader_person_id and not can_assign_leaders(service, current_user, None):
             raise HTTPException(403, "Group leader assignment permission required")
+        _check_home_venue_links(service.group_dao.db, current_user, payload.venue_ids)
         return service.create(payload)
     except (NoGroupException, NoPersonException, NoAddressException) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
@@ -184,6 +195,9 @@ def update_group(group_id: int, payload: UpdateGroup, service: GroupService = De
             ministry = service.group_dao.db.get(Department, payload.department_id)
             if ministry and ministry.ministry_key == BIBLE_STUDY and service._require_group(group_id).department_id != ministry.id:
                 require_global(service.group_dao.db, current_user.person_id, "groups.assign_leaders", user_id=current_user.user_id)
+        if "venue_ids" in payload.model_fields_set:
+            existing = {venue.id for venue in service._require_group(group_id).venues}
+            _check_home_venue_links(service.group_dao.db, current_user, set(payload.venue_ids) - existing)
         return service.update(group_id, payload)
     except NoGroupException as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))

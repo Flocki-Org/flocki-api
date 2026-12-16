@@ -7,6 +7,7 @@ import uvicorn
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from src.app.venues import router as venue_routes
 from src.app.access import directory as access_directory, router as access_router
 from src.app.access.policy import enforce_access
 from src.app.website import router as website
@@ -120,6 +121,7 @@ app = FastAPI(
     dependencies=[Depends(enforce_access)],
 )
 
+app.include_router(venue_routes.router)
 app.include_router(website.router)
 if settings.flocki_serve_website_api:
     app.include_router(website.public_router)

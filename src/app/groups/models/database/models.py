@@ -38,6 +38,9 @@ class GroupRole(Base):
     __table_args__ = (Index("ux_group_roles_name", "name", unique=True),)
 
 
+from src.app.venues.models import group_venues
+
+
 class Group(Base):
     __tablename__ = "groups"
     id = Column(Integer, primary_key=True)
@@ -61,6 +64,8 @@ class Group(Base):
     category = relationship("GroupCategory")
     department = relationship("Department")
     meeting_address = relationship("Address")
+    allow_online_venue = Column(Boolean, default=False)
+    venues = relationship("Venue", secondary=group_venues, order_by="Venue.id", lazy="selectin")
     memberships = relationship("GroupMembership", back_populates="group", cascade="all, delete-orphan")
     images = relationship("GroupImage", back_populates="group", cascade="all, delete-orphan")
     __table_args__ = (

@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from src.app.events.plan_layout import validate_plan_layout
 
 from src.app.people.models.people import ViewAddress
+from src.app.venues.types import VenueView
 
 PLAN_ITEM_TYPES = ("song", "reading", "corporate_reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "ministry_slot", "testimony", "custom")
 PlanItemType = Literal["song", "reading", "corporate_reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "ministry_slot", "testimony", "custom"]
@@ -89,6 +90,7 @@ class CreateEvent(BaseModel):
     website_public: bool = False
     website_immediate: bool = False
     website_details: Optional[str] = Field(None, max_length=10000)
+    venue_id: int | None = Field(None, ge=-1)
     location: Optional[LocationInput] = None
     recurrence: Optional[RecurrenceInput] = None
 
@@ -121,6 +123,7 @@ class UpdateEventSeries(BaseModel):
     website_public: Optional[bool] = None
     website_immediate: Optional[bool] = None
     website_details: Optional[str] = Field(None, max_length=10000)
+    venue_id: int | None = Field(None, ge=-1)
     location: Optional[LocationInput] = None
     recurrence: Optional[RecurrenceInput] = None
 
@@ -138,6 +141,7 @@ class UpdateOccurrence(BaseModel):
     website_public: Optional[bool] = None
     website_immediate: Optional[bool] = None
     website_details: Optional[str] = Field(None, max_length=10000)
+    venue_id: int | None = Field(None, ge=-1)
     location: Optional[LocationInput] = None
     event_type_id: Optional[int] = None
     group_id: Optional[int] = None
@@ -177,6 +181,8 @@ class SeriesView(BaseModel):
     group_id: Optional[int] = None
     group_name: Optional[str] = None
     image_id: Optional[int] = None
+    venue_id: int | None = None
+    venue: VenueView | None = None
     location: LocationView
     start_date: datetime.date
     start_time: Optional[datetime.time] = None
@@ -192,6 +198,7 @@ class SeriesView(BaseModel):
 
 
 class OccurrenceView(BaseModel):
+    venue_override: bool = False
     key: str = Field(description="Stable reference: '<series_id>:<original_date>'")
     id: Optional[int] = Field(None, description="Set once the occurrence has been saved")
     series_id: int
@@ -209,6 +216,8 @@ class OccurrenceView(BaseModel):
     group_id: Optional[int] = None
     group_name: Optional[str] = None
     image_id: Optional[int] = None
+    venue_id: int | None = None
+    venue: VenueView | None = None
     location: LocationView
     is_recurring: bool
     schedule_label: str

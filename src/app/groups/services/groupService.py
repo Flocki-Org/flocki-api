@@ -1,7 +1,7 @@
 import datetime
 from typing import Optional
 
-from fastapi import Depends
+from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.app.departments.daos.departmentDAO import DepartmentDAO
@@ -14,6 +14,9 @@ from src.app.people.daos.peopleDAO import PeopleDAO
 from src.app.people.factories.peopleFactory import PeopleFactory
 from src.app.people.models.people import BasicViewPerson
 from src.app.people.services.peopleService import NoPersonException
+
+
+from src.app.venues.service import ONLINE_VENUE_ID, group_venue_rows
 
 
 class DuplicateMembershipException(Exception):
@@ -97,6 +100,7 @@ class CreateGroup(BaseModel):
     contact_email: Optional[str] = None
     contact_phone: Optional[str] = None
     leader_person_id: Optional[int] = None
+    venue_ids: list[int] = Field(default_factory=list, max_length=100)
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -110,6 +114,7 @@ class CreateGroup(BaseModel):
 
 
 class UpdateGroup(BaseModel):
+    venue_ids: list[int] = Field(default_factory=list, max_length=100)
     name: Optional[str] = None
     description: Optional[str] = None
     category_id: Optional[int] = None
@@ -152,6 +157,7 @@ class GroupAdministratorView(BaseModel):
 
 
 class GroupView(BaseModel):
+    venue_ids: list[int] = Field(default_factory=list)
     id: int
     name: str
     description: Optional[str] = None
@@ -216,8 +222,10 @@ class GroupService:
     def create(self, payload: CreateGroup):
         self._require_category(payload.category_id)
         self._require_ministry(payload.department_id)
-        data = payload.model_dump(exclude={"leader_person_id"})
+        data = payload.model_dump(exclude={"leader_person_id", "venue_ids"})
         group = models.Group(**data)
+        group.venues = self._venue_rows(payload.venue_ids)
+        group.allow_online_venue = ONLINE_VENUE_ID in payload.venue_ids
         created = self.group_dao.add(group)
         if payload.leader_person_id:
             main_role = self.group_dao.db.query(models.GroupRole).filter_by(designation="main-leader").first()
@@ -229,6 +237,9 @@ class GroupService:
     def update(self, group_id, payload: UpdateGroup):
         group = self._require_group(group_id)
         data = payload.model_dump(exclude_unset=True)
+        if "venue_ids" in data:
+            group.venues = self._venue_rows(data["venue_ids"], group)
+            group.allow_online_venue = ONLINE_VENUE_ID in data["venue_ids"]
         if "category_id" in data:
             self._require_category(data["category_id"])
         if "department_id" in data:
@@ -241,6 +252,33 @@ class GroupService:
         elif "status" in data and data["status"] != "archived":
             group.archived_at = None
         return self.to_view(self.group_dao.save(group), include_members=True)
+
+    def _venue_rows(self, ids, group=None):
+        db = self.group_dao.db
+        try:
+            rows = group_venue_rows(db, ids)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if group is not None:
+            from sqlalchemy import or_, select
+            from src.app.events.models.database.models import EventOccurrence, EventSeries
+
+            removed = {v.id for v in group.venues} - {v.id for v in rows}
+            online_removed = bool(group.allow_online_venue and ONLINE_VENUE_ID not in ids)
+            if removed or online_removed:
+                # Keep existing live series valid. Archived series remain intact.
+                uses = select(EventSeries.id).where(
+                    EventSeries.group_id == group.id, EventSeries.status == "active",
+                    or_(EventSeries.venue_id.in_(removed),
+                        (EventSeries.venue_builtin == "online") if online_removed else False),
+                ).union_all(select(EventOccurrence.id).join(EventSeries).where(
+                    EventSeries.group_id == group.id, EventSeries.status == "active",
+                    or_(EventOccurrence.venue_id.in_(removed),
+                        (EventOccurrence.venue_builtin == "online") if online_removed else False),
+                )).limit(1)
+                if db.scalar(uses) is not None:
+                    raise HTTPException(409, "Move events using this venue before removing it from the group")
+        return rows
 
     def archive(self, group_id):
         group = self._require_group(group_id)
@@ -435,6 +473,7 @@ class GroupService:
         return GroupView(
             id=group.id,
             name=group.name,
+            venue_ids=([ONLINE_VENUE_ID] if group.allow_online_venue else []) + [venue.id for venue in group.venues],
             description=group.description,
             category=self._category(group.category) if group.category else None,
             ministry=MinistryRef(id=group.department.id, name=group.department.name) if group.department else None,
