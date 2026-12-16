@@ -80,6 +80,7 @@ class LocationView(BaseModel):
 
 
 class CreateEvent(BaseModel):
+    excluded_venue_ids: list[int] = Field(default_factory=list, max_length=102)
     event_type_id: int
     title: str
     description: Optional[str] = None
@@ -120,6 +121,7 @@ class RotationChange(BaseModel):
 
 
 class UpdateEventSeries(BaseModel):
+    excluded_venue_ids: list[int] = Field(default_factory=list, max_length=102)
     rotation_changes: list[RotationChange] = Field(default_factory=list, max_length=102)
 
     event_type_id: Optional[int] = None
@@ -140,6 +142,7 @@ class UpdateEventSeries(BaseModel):
 
 
 class UpdateOccurrence(BaseModel):
+    excluded_venue_ids: list[int] = Field(default_factory=list, max_length=102)
     """Edit one date of a series. `scope` decides how far the change reaches."""
 
     scope: EditScope = "this"
