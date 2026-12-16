@@ -133,3 +133,30 @@ def test_changing_following_dates_to_rotating_preserves_fixed_history_and_confir
     assert duplicate.json()["venue_mode"] == "fixed"
     assert duplicate.json()["venue_id"] == venue_id
     assert not duplicate.json()["is_recurring"] and not duplicate.json()["possible_venues"]
+
+
+def test_dated_host_departure_and_return(portal):
+    client, _, admin, _, person, (kind, group, _) = setup(portal)
+    host = client.post("/venues", params={"group_id": group}, headers=admin, json={
+        "name": "Host", "address_source": "person", "person_id": person,
+    }).json()["id"]
+    key = client.post("/events", headers=admin, json={
+        "title": "Study", "event_type_id": kind, "group_id": group,
+        "start_date": FIRST, "recurrence": {"frequency": "weekly"}, "venue_mode": "rotating",
+    }).json()["id"]
+    paths = [f"/events/occurrences/{key}/{day}" for day in (FIRST, SECOND, "2029-02-18")]
+    for path, venue in zip(paths, [host, host, 0]):
+        assert client.patch(path, headers=admin, json={"venue_id": venue}).status_code == 200
+    url = f"/events/series/{key}"
+    rule = {"effective_date": SECOND, "venue_id": host, "included": False}
+    result = client.request("PUT", url, headers=admin, json={"rotation_changes": [rule]})
+    assert result.status_code == 200, result.text
+    assert result.json()["rotation_changes"] == [rule]
+    dates = [client.get(path, headers=admin).json() for path in paths]
+    assert [d["venue_id"] for d in dates] == [host, None, 0]
+    assert [v["id"] for v in dates[1]["possible_venues"]] == [0]
+    assert client.patch(paths[1], headers=admin, json={"venue_id": host}).status_code == 400
+    assert client.request("PUT", url, headers=admin, json={"rotation_changes": [
+        dict(rule, included=True, effective_date="2029-02-18")]}).status_code == 200
+    assert len(client.get(paths[2], headers=admin).json()["possible_venues"]) == 2
+    assert len(client.get(paths[1], headers=admin).json()["possible_venues"]) == 1
