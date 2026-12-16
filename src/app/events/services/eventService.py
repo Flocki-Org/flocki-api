@@ -188,7 +188,41 @@ class EventService:
         self._set_venue(series, series.group_id, None)
         self._apply_location(series, LocationInput())
 
-    def _possible_venues(self, series):
+    @staticmethod
+    def _excluded(series, day):
+        excluded = set()
+        for rule in series.rotation_changes or []:
+            if rule["effective_date"] > day.isoformat():
+                break
+            if rule["included"]:
+                excluded.discard(rule["venue_id"])
+            else:
+                excluded.add(rule["venue_id"])
+        return excluded
+
+    def _edit_rotation(self, series, rules):
+        approved = {v.id for v in self._possible_venues(series)}
+        if not rules or any(r["venue_id"] not in approved for r in rules):
+            raise InvalidEventException("Select approved venues for a rotating series")
+        timeline = {(r["effective_date"], r["venue_id"]): r for r in series.rotation_changes or []}
+        for rule in rules:
+            day = rule["effective_date"]
+            if day < datetime.date.today():
+                raise InvalidEventException("Choose today or a future date")
+            rule["effective_date"] = day.isoformat()
+            timeline[(day.isoformat(), rule["venue_id"])] = rule
+        series.rotation_changes = [timeline[key] for key in sorted(timeline)]
+        for rule in series.rotation_changes:
+            day = datetime.date.fromisoformat(rule["effective_date"])
+            if day >= datetime.date.today() and not approved - self._excluded(series, day):
+                raise InvalidEventException("Keep at least one venue in the rotation")
+        for row in self.dao.occurrences_for_series(series.id):
+            day = row.moved_to_date or row.original_date
+            if day >= datetime.date.today() and self._stored_venue(row) in self._excluded(series, day):
+                self._set_venue(row, series.group_id, None)
+                row.online_url = None
+
+    def _possible_venues(self, series, day=None):
         if not self._is_rotating(series) or series.group is None:
             return []
         church, _ = self._display_venue(CHURCH_VENUE_ID, LocationView())
@@ -199,7 +233,8 @@ class EventService:
         result.extend(venue_view(self.dao.db, venue) for venue in sorted(
             series.group.venues, key=lambda row: (row.name.casefold(), row.id),
         ))
-        return result
+        excluded = self._excluded(series, day) if day else set()
+        return [v for v in result if v.id not in excluded]
 
     @staticmethod
     def _stored_venue(row):
@@ -269,6 +304,12 @@ class EventService:
         """Change every occurrence of a series."""
         series = self._require_series(series_id)
         changes = payload.model_dump(exclude_unset=True)
+        if "rotation_changes" in changes:
+            if len(changes) != 1:
+                raise InvalidEventException("Save rotation changes separately")
+            self._edit_rotation(series, changes["rotation_changes"])
+            self.dao.save()
+            return self.series_view(self.dao.get_series(series.id))
         from src.app.notifications.service import schedule_snapshot, schedule_changes
         before = schedule_snapshot(self, series) if set(changes) & {"start_date", "start_time", "end_time", "all_day"} else {}
         if not series.frequency and "start_date" in changes:
@@ -758,6 +799,7 @@ class EventService:
             venue_id=venue.id if venue is not None else None,
             venue_mode=series.venue_mode or "fixed",
             possible_venues=self._possible_venues(series),
+            rotation_changes=series.rotation_changes or [],
             start_date=series.start_date,
             start_time=series.start_time,
             end_time=series.end_time,
@@ -861,7 +903,7 @@ class EventService:
             venue=venue,
             venue_id=venue.id if venue is not None else None,
             venue_mode=series.venue_mode or "fixed",
-            possible_venues=self._possible_venues(series),
+            possible_venues=self._possible_venues(series, day),
             venue_override=explicit_venue,
             is_recurring=bool(series.frequency),
             schedule_label=recurrence.describe(recurrence.schedule_from_series(series)),
@@ -1053,6 +1095,9 @@ class EventService:
         if "venue_id" in changes:
             self._set_venue(occurrence, series.group_id, changes["venue_id"])
         if self._is_rotating(series):
+            day = occurrence.moved_to_date or original_date
+            if self._stored_venue(occurrence) in self._excluded(series, day):
+                raise InvalidEventException("This venue is outside the rotation on that date")
             # Rotating dates can have only an approved venue, not a legacy free-form location.
             if "venue_id" in changes or "location" in changes:
                 venue_id = self._stored_venue(occurrence)
@@ -1151,6 +1196,8 @@ class EventService:
         if changes.get("venue_mode") is not None:
             series.venue_mode = changes["venue_mode"]
         rotating = self._is_rotating(series)
+        if not rotating or changes.get("group_id", series.group_id) != series.group_id:
+            series.rotation_changes = None
         self._apply_website(series, changes)
         if "event_type_id" in changes:
             series.event_type_id = self._require_type(changes["event_type_id"]).id
@@ -1322,6 +1369,7 @@ class EventService:
             venue=source.venue,
             venue_id=source.venue_id,
             venue_builtin=source.venue_builtin,
+            rotation_changes=source.rotation_changes,
             venue_mode=source.venue_mode or "fixed",
             online_url=source.online_url,
             start_date=source.start_date,

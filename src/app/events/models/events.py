@@ -113,7 +113,15 @@ class CreateEvent(BaseModel):
     }})
 
 
+class RotationChange(BaseModel):
+    effective_date: datetime.date
+    venue_id: int
+    included: bool
+
+
 class UpdateEventSeries(BaseModel):
+    rotation_changes: list[RotationChange] = Field(default_factory=list, max_length=102)
+
     event_type_id: Optional[int] = None
     title: Optional[str] = None
     description: Optional[str] = None
@@ -178,6 +186,7 @@ class DuplicateEvent(BaseModel):
 
 
 class SeriesView(BaseModel):
+    rotation_changes: list[RotationChange] = Field(default_factory=list)
     id: int
     title: str
     description: Optional[str] = None
