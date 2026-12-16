@@ -310,3 +310,51 @@ def test_old_event_picks_do_not_publish_and_window_is_validated(portal):
     with Session(portal[1]) as db:
         assert public_data(db, draft)["events"] == []
     assert client.request("PUT", "/website", headers=headers, params={"revision": 0}, json=draft).status_code == 422
+
+
+def test_visit_hours_publish_only_chosen_recurring_series(portal):
+    c, auth, draft = setup_site(portal)
+    day = date.today() + timedelta(days=7)
+    sunday = day + timedelta(days=(6 - day.weekday()) % 7)
+    with Session(portal[1]) as db:
+        kind = EventType(name="Service", has_order_of_service=True)
+        db.add_all([
+            EventSeries(id=1, title="Internal name", description="Internal notes", event_type=kind,
+                        start_date=sunday, start_time=time(9), end_time=time(10, 30),
+                        frequency="weekly", by_weekday="SU"),
+            EventSeries(id=2, title="Unselected", event_type=kind, start_date=sunday, frequency="weekly"),
+            EventSeries(id=3, title="Special gathering", event_type=kind, start_date=sunday),
+            EventSeries(id=4, title="Ended", event_type=kind, start_date=sunday - timedelta(days=28),
+                        frequency="weekly", until=sunday - timedelta(days=21)),
+            EventSeries(id=5, title="Public picnic", event_type=EventType(name="Event"),
+                        start_date=sunday, website_public=True),
+        ])
+        db.add(EventOccurrence(series_id=1, original_date=sunday, start_time=time(11), end_time=time(12)))
+        db.commit()
+    draft["listings"] = [
+        dict(kind="services", source=1, title="Sunday worship", details="Everyone welcome."),
+        dict(kind="services", source=3, title="Holiday service"),
+        dict(kind="services", source=4, title="Old service"),
+    ]
+    draft["pages"][7]["enabled"] = True
+    choices = c.get("/website", headers=auth).json()["regular_services"]
+    assert [item["source"] for item in choices] == [1, 2]
+    assert choices[0] == dict(source=1, day_label="Weekly on Sunday", start_time="09:00", end_time="10:30")
+    assert choices[1]["start_time"] is None and choices[1]["end_time"] is None
+    assert c.request("PUT", "/website", headers=auth, params={"revision": 0}, json=draft).status_code == 200
+    assert c.post("/website/publish", headers=auth, params={"revision": 1}).status_code == 200
+    live = c.get("/website-api/website").json()
+    assert live["regular_services"] == [dict(
+        day_label="Weekly on Sunday", start_time="09:00", end_time="10:30",
+        title="Sunday worship", details="Everyone welcome.", link=None,
+    )]
+    assert next(item for item in live["services"] if item["title"] == "Sunday worship")["time"] == "11:00"
+    assert [item["title"] for item in live["events"]] == ["Public picnic"]
+    assert "Internal notes" not in str(live)
+    draft["pages"][1]["enabled"] = False
+    assert c.request("PUT", "/website", headers=auth, params={"revision": 2}, json=draft).status_code == 200
+    assert c.post("/website/publish", headers=auth, params={"revision": 3}).status_code == 200
+    live = c.get("/website-api/website").json()
+    assert live["regular_services"] == []
+    assert live["services"] == []
+    assert [item["title"] for item in live["events"]] == ["Public picnic"]

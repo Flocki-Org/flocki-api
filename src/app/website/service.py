@@ -16,6 +16,7 @@ from src.app.events.models.database.models import (
 from src.app.events.permissions import has_global
 from src.app.events.recurrence import (
     dates_between,
+    describe,
     next_date,
     occurs_on,
     schedule_from_series,
@@ -233,6 +234,30 @@ def calendar(db, listings, now=None):
     return sorted(results, key=_chronological)
 
 
+def regular_services(db, source_ids, now=None):
+    """Normal recurring hours for known service selections, not occurrence overrides."""
+    if not source_ids:
+        return []
+    now = now or datetime.now(ZoneInfo(settings.flocki_website_timezone))
+    condition = (
+        EventSeries.id.in_(source_ids)
+        & EventSeries.frequency.is_not(None)
+        & EventSeries.event_type.has(EventType.has_order_of_service.is_(True))
+    )
+    result = []
+    for series in _active_series(db, now.date(), condition):
+        if not _upcoming(series, now, None, nearest=True):
+            continue
+        schedule = validate(schedule_from_series(series))
+        result.append({
+            "source": series.id,
+            "day_label": describe(schedule),
+            "start_time": series.start_time.strftime("%H:%M") if series.start_time and not series.all_day else None,
+            "end_time": series.end_time.strftime("%H:%M") if series.end_time and not series.all_day else None,
+        })
+    return sorted(result, key=lambda item: item["source"])
+
+
 def public_events(db, months, now=None, *, preview=False):
     """Only explicitly public series are eligible, including in preview."""
     now = now or datetime.now(ZoneInfo(settings.flocki_website_timezone))
@@ -267,7 +292,9 @@ def public_data(db, doc):
         else set()
     )
     messages = [m for m in site.pop("messages") if m["source"] in existing]
-    entries = calendar(db, site.pop("listings"))
+    listings = site.pop("listings")
+    entries = calendar(db, listings)
+    hours = {item["source"]: item for item in regular_services(db, [item["source"] for item in listings])}
     events = []
     if any(page["slug"] == "events" for page in site["pages"]):
         events = public_events(db, doc.get("event_window_months", 1))
@@ -280,4 +307,13 @@ def public_data(db, doc):
         "sermons": [clean(m) for m in sorted(messages, key=lambda m: m["day"] or "", reverse=True)],
         "events": events,
         "services": [clean(e) for e in entries[:12]],
+        "regular_services": [
+            {
+                **clean(hours[item["source"]]),
+                "title": item["title"],
+                "details": item["details"],
+                "link": item["link"],
+            }
+            for item in listings if item["source"] in hours
+        ],
     }
