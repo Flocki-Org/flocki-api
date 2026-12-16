@@ -6,7 +6,7 @@ Run the main API first. Its normal startup applies revisions 023 and 024 in the 
 
 - Give editors `website.edit`. Give publishers both `website.edit` and `website.publish`. Superadmins already have both.
 - Global `events.view` and `sermons.view` unlock the Visit service and sermon pickers respectively. The editor copies approved fields into editable public text. A ready sermon still needs explicit selection and publication. Deleting it or withdrawing readiness hides it. To refresh its text, remove and re-add it in the draft.
-- Visit service times remain separate, with up to 12 dates over 180 days. New service selections require an event type with an order of service.
+- Visit displays the normal hours of selected recurring services. The dated service feed stays separate, with up to 12 dates over 180 days, and can reflect one-off changes. New service selections require an event type with an order of service.
 - Enable the Events page in Website → Calendar and publish the window (1–12 months). It runs from today through the same day next month by default, clamped to month end in the church time zone (`FLOCKI_WEBSITE_TIMEZONE`, default Africa/Johannesburg).
 - Event editors control public visibility on each event or series. Saving updates the live feed immediately. Only the series title, date, time and dedicated public details appear. Show immediately bypasses the upper date limit and clears when visibility is switched off. Each series contributes its next available date after moves and cancellations.
 - Existing events start private. Manual event selections and their images in older publications are ignored. Review and opt in each event before relying on the new feed. Deploy the API migration before updating the visitor service and web app.
@@ -20,7 +20,7 @@ The authenticated editor uses /website. Visitors use GET only.
 
 | Path | Result |
 | --- | --- |
-| /website-api/website | Published site, visible pages and feeds |
+| /website-api/website | Published site, visible pages and feeds (including regular service hours) |
 | /website-api/website/images/{id} | A published website image |
 | /website-api/services | Next services |
 | /website-api/events | Upcoming events |

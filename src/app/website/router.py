@@ -22,6 +22,7 @@ from .service import (
     live_document,
     public_data,
     public_events,
+    regular_services,
     sources,
     validate_references,
     visible,
@@ -73,6 +74,7 @@ def editor(request: Request, db=Depends(get_db)):
         mode=live["mode"] if live else "disabled",
         external=live and live["external"],
         schedule=schedule,
+        regular_services=regular_services(db, list(options)),
         public_events=public_events(db, 12, preview=True),
         **choices,
         images=[
