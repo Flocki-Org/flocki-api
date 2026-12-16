@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     # Examples: require, prefer, disable. None = auto (require for *.render.com).
     flocki_api_db_sslmode: Optional[str] = None
 
+    flocki_serve_website_api: bool = True
+    flocki_public_origin: str = ""
+    flocki_website_timezone: str = "Africa/Johannesburg"
     flocki_app_port: int = 8000
     # Ephemeral for local execution only; Render requires a configured signing secret.
     flocki_secret_key: str = Field(default_factory=lambda: secrets.token_urlsafe(48))

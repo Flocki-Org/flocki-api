@@ -22,6 +22,8 @@ ENTITY_LABELS = {
 }
 ACTIONS = {"view": "View", "create": "Create", "edit": "Edit", "delete": "Delete"}
 EXTRAS = {
+    "website.edit": "Edit website drafts and images",
+    "website.publish": "Publish, switch and unpublish the church website",
     "people.sensitive_view": "View pastoral and sensitive personal information",
     "people.sensitive_edit": "Edit pastoral and sensitive personal information",
     "people.lookup": "Look up a person by name for planning",

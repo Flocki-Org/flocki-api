@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from src.app.access import directory as access_directory, router as access_router
 from src.app.access.policy import enforce_access
+from src.app.website import router as website
 from src.app.access.service import bootstrap_superadmin
 from src.app.church.routers import church
 from src.app.config import settings
@@ -112,6 +113,10 @@ app = FastAPI(
     lifespan=lifespan,
     dependencies=[Depends(enforce_access)],
 )
+
+app.include_router(website.router)
+if settings.flocki_serve_website_api:
+    app.include_router(website.public_router)
 app.include_router(catalogue.router)
 app.include_router(person.router)
 app.include_router(user.router)

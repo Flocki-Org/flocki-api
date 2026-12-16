@@ -13,6 +13,8 @@ from src.app.users.routers.login import get_current_user
 from src.app.users.services.authService import AuthService
 
 PUBLIC = {
+    ("GET", "/website-api/website"), ("GET", "/website-api/website/images/{image_id}"),
+    ("GET", "/website-api/events"), ("GET", "/website-api/services"), ("GET", "/website-api/sermons"),
     ("GET", "/"), ("GET", "/healthz"), ("GET", "/church/logo"),
     ("POST", "/login"), ("POST", "/login_with_google_token"),
     ("POST", "/auth/web-login"), ("POST", "/auth/refresh"),
@@ -35,6 +37,13 @@ INDEPENDENT = {
     "src.app.users.routers.user",
 }
 ROUTE_OVERRIDES = {
+    ("GET", "/website"): "website.edit",
+    ("PUT", "/website"): "website.edit",
+    ("GET", "/website/history/{version}"): "website.edit",
+    ("POST", "/website/images"): "website.edit",
+    ("GET", "/website/images/{image_id}"): "website.edit",
+    ("POST", "/website/publish"): "website.publish",
+    ("POST", "/website/unpublish"): "website.publish",
     ("POST", "/departments/{department_id}/leaders"): "departments.assign_leaders",
     ("DELETE", "/departments/{department_id}/leaders/{person_id}"): "departments.assign_leaders",
     ("PUT", "/people/{person_id}/home-address"): "authenticated",
