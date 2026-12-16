@@ -9,8 +9,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from src.app.access import directory as access_directory, router as access_router
 from src.app.access.policy import enforce_access
+from src.app.website import router as website
 from src.app.access.service import bootstrap_superadmin
 from src.app.church.routers import church
+from src.app.church.demo_logo import install_demo_logo
 from src.app.config import settings
 from src.app.database import SessionLocal, init_db, running_on_render
 from src.app.images.routers import image
@@ -88,6 +90,11 @@ async def lifespan(app: FastAPI):
         seed_dev_admin(db)
         bootstrap_superadmin(db)
         db.commit()
+    try:
+        with SessionLocal.begin() as db:
+            install_demo_logo(db)
+    except Exception:
+        logger.exception("Could not install demo branding. Will retry on next startup.")
     logger.info("Startup complete")
     stop_lyrics, lyric_task = lyric_index.start()
     try:
@@ -112,6 +119,10 @@ app = FastAPI(
     lifespan=lifespan,
     dependencies=[Depends(enforce_access)],
 )
+
+app.include_router(website.router)
+if settings.flocki_serve_website_api:
+    app.include_router(website.public_router)
 app.include_router(catalogue.router)
 app.include_router(person.router)
 app.include_router(user.router)

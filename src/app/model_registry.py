@@ -2,6 +2,7 @@
 
 
 def import_all_models() -> None:
+    from src.app.website import models as website_models  # noqa: F401
     from src.app.notifications import models as notification_models  # noqa: F401
     from src.app.rosters import models as roster_models  # noqa: F401
     from src.app.access import models as access_models  # noqa: F401
