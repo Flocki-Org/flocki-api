@@ -1,6 +1,6 @@
 # Flocki Slack (single-church pilot)
 
-Flocki writes outgoing tasks, notifications, comments and service-plan messages to its database in the same transaction as the change. The API polls every 10 seconds while running. It checks that the work is still current before sending, retries transient errors after at least three minutes (honouring Slack's longer Retry-After), and marks the job failed after three unsuccessful attempts. A known successful send to one destination isn't repeated when a different destination fails. An ambiguous network failure can still leave Slack's side of a send unconfirmed.
+Flocki writes outgoing tasks, notifications, comments and service-plan messages to its database in the same transaction as the change. The API polls every 30 seconds while running. It checks that the work is still current before sending, retries transient errors after at least three minutes (honouring Slack's longer Retry-After), and marks the job failed after three unsuccessful attempts. A known successful send to one destination isn't repeated when a different destination fails. An ambiguous network failure can still leave Slack's side of a send unconfirmed.
 
 The Worker and its queue only handle inbound Slack events and buttons. Render Free sleeps without inbound traffic; outgoing jobs remain in the database and resume when the API starts again. No separate cron, Worker trigger, or paid plan is required.
 
