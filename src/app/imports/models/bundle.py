@@ -3,6 +3,9 @@ from typing import Any, Optional
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
+from src.app.people.models.people import Gender
+
+
 class ImportRecord(BaseModel):
     external_id: str
     model_config = ConfigDict(extra="allow")
@@ -18,7 +21,7 @@ class ImportPerson(ImportRecord):
     email: Optional[str] = None
     mobile_number: Optional[str] = Field(None, validation_alias=AliasChoices("mobile_number", "mobile"))
     phone: Optional[str] = None
-    gender: Optional[str] = None
+    gender: Optional[Gender] = None
     marital_status: Optional[str] = None
     date_of_birth: Optional[str] = Field(None, validation_alias=AliasChoices("date_of_birth", "birthday"))
     marriage_date: Optional[str] = Field(None, validation_alias=AliasChoices("marriage_date", "anniversary"))
