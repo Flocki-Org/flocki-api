@@ -1,3 +1,4 @@
+from datetime import timedelta
 from fastapi import HTTPException
 from sqlalchemy import or_, select, func
 from src.app.access.models import AccountRole, Role
@@ -95,13 +96,30 @@ def steps(db, flow):
 def stage(s, manager=False):
     audience = sorted({key.split(":")[0] for a in s.actions if a["enabled"] for key in a["targets"]})
     result = dict(id=s.id, name=s.name, instructions=s.instructions, audience=audience)
+    result["due_days"] = s.due_days
     if manager:
+        result["owner"] = s.owner
         result["actions"] = s.actions
     return result
 
 
-def card(run, p, identity=True):
-    return dict(id=run.id, person=p.id, name=label(p) if identity else None, step=run.step, flow=run.flow,
+def task(db, run, names):
+    step = db.get(Step, run.step)
+    key = run.assignee or step.owner
+    if key and key not in names:
+        kind, raw = key.split(":")
+        obj = db.get(targets[kind][0], int(raw))
+        names[key] = (label(obj) if kind == "user" else obj.name) if obj else "Unavailable"
+    # Flow deadlines use South African calendar dates. Entry timestamps are UTC.
+    due = run.deadline
+    if due is None and step.due_days is not None:
+        due = (run.entered + timedelta(hours=2, days=step.due_days)).date()
+    return dict(owner_name=names.get(key), assignee=run.assignee, deadline=str(run.deadline) if run.deadline else None,
+                due=str(due) if due else None, overdue=bool(due and due < (now() + timedelta(hours=2)).date()))
+
+
+def card(db, run, p, identity=True, names=None):
+    return dict(**(task(db, run, names if names is not None else {}) if run.status == "active" else {}), id=run.id, person=p.id, name=label(p) if identity else None, step=run.step, flow=run.flow,
                 image=p.profile_images[0].image_id if identity and p.profile_images else None,
                 version=run.version, status=run.status, credits=run.credits,
                 entered=run.entered.isoformat()+"Z", ended=run.ended.isoformat()+"Z" if run.ended else None)

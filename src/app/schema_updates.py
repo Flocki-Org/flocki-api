@@ -53,6 +53,7 @@ REVISIONS = (
     "028_people_directory_views",
     "029_people_flows",
     "030_group_access_roles",
+    "031_flow_tasks",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"

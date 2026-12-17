@@ -1,4 +1,4 @@
-from sqlalchemy import (JSON, Column, DateTime, ForeignKey, ForeignKeyConstraint, Index,
+from sqlalchemy import (JSON, Date, Column, DateTime, ForeignKey, ForeignKeyConstraint, Index,
                         Integer, String, UniqueConstraint, event, DDL, text)
 from src.app.database import Base
 from src.app.notifications.models import now
@@ -25,6 +25,8 @@ class Step(Base):
     name = Column(String(120), nullable=False)
     instructions = Column(String, nullable=False)
     actions = Column(JSON, nullable=False)
+    owner = Column(String(32))
+    due_days = Column(Integer)
     __table_args__ = (UniqueConstraint("flow", "position"), UniqueConstraint("flow", "id"))
 
 
@@ -38,6 +40,8 @@ class Run(Base):
     status = Column(String, default="active", nullable=False)
     version = Column(Integer, default=1, nullable=False)
     entered = Column(DateTime, default=now, nullable=False)
+    assignee = Column(String(32))
+    deadline = Column(Date)
     ended = Column(DateTime)
     __table_args__ = (
         ForeignKeyConstraint(["flow", "step"], ["people_flow_steps.flow", "people_flow_steps.id"]),

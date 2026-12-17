@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, StringConstraints, model_validator
@@ -28,7 +29,21 @@ class Action(Input):
         return self
 
 
+Owner = Annotated[str, Field(pattern=r"^(user|group):[1-9][0-9]{0,8}$")]
+
+
+class Assignment(Input):
+    operation: Literal["assign"]
+    command: UUID
+    version: PositiveInt
+    revision: PositiveInt
+    assignee: Owner | None
+    deadline: date | None
+
+
 class Stage(Input):
+    owner: Owner | None = None
+    due_days: int | None = Field(None, ge=0, le=3650)
     id: int | None = None
     name: Name
     instructions: str = Field("", max_length=4000)
