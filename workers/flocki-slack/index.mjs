@@ -1,4 +1,7 @@
 const encoder = new TextEncoder()
+const eventPath = '/flocki-slack/v1/events'
+const actionPath = '/flocki-slack/v1/actions'
+const enqueuePath = '/flocki-slack/v1/enqueue'
 const reply = status => new Response(null, {status})
 async function key(secret) {
   if (!secret || secret.length < 32) throw Error('Missing signing key')
@@ -16,9 +19,9 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url)
     if (url.hostname !== 'slack.flocki.cloud' || req.method !== 'POST' ||
-        !['/actions','/events','/enqueue'].includes(url.pathname)) return reply(404)
+        ![eventPath, actionPath, enqueuePath].includes(url.pathname)) return reply(404)
     if (env.ENABLED !== 'true') return reply(503)
-    const job = url.pathname === '/enqueue'
+    const job = url.pathname === enqueuePath
     const ts = req.headers.get(job?'x-time':'x-slack-request-timestamp')
     const sig = req.headers.get(job?'x-mac':'x-slack-signature') || ''
     if (!/^\d{10}$/.test(ts) || Math.abs(Date.now()/1000-Number(ts))>300) return reply(401)
@@ -30,7 +33,7 @@ export default {
     if (!ok) return reply(401)
     let data
     try {
-      data = JSON.parse(url.pathname==='/actions'?new URLSearchParams(raw).get('payload'):raw)
+      data = JSON.parse(url.pathname===actionPath?new URLSearchParams(raw).get('payload'):raw)
     } catch {return reply(400)}
     let message
     if (job) {

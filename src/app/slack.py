@@ -247,7 +247,7 @@ def sign_job(job_id, delay):
 def enqueue(job_id,delay):
     try:
         body,headers=sign_job(job_id,delay)
-        r=requests.post("https://slack.flocki.cloud/enqueue",data=body,headers=headers,
+        r=requests.post("https://slack.flocki.cloud/flocki-slack/v1/enqueue",data=body,headers=headers,
                         timeout=4,allow_redirects=False)
         if r.status_code==200:
             with SessionLocal.begin() as db:
