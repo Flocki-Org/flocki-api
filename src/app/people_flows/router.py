@@ -7,7 +7,7 @@ from src.app.sermons.access import get_sermon_actor
 from .models import Flow, Step, Run, Entry, Revision
 from .schemas import Options, Definition, Move, Enrol, Assignment
 from .service import (Person, User, check, has, visible, live, person, targets, label, stage,
-                      steps, card, transition, notify, eligible)
+                      steps, card, transition, notify, eligible, notification_step)
 
 
 def private(response: Response):
@@ -79,15 +79,23 @@ def directory(db=DB, actor=Actor):
             for obj in db.scalars(select(model)):
                 key = f"{kind}:{obj.id}"
                 items.append(dict(key=key, name=label(obj) if model is User else obj.name,
-                                  available=bool(eligible(db, [key]))))
+                                  available=bool(eligible(db, [key])),
+                                  assignable=kind != "role" and bool(eligible(db, [key], assignment=True))))
     return items
 
 
 def validate_owner(db, actor, key):
     if key:
         kind = key.split(":")[0]
-        check(has(db, actor, targets[kind][1]) and eligible(db, [key]),
+        check(has(db, actor, targets[kind][1]) and eligible(db, [key], assignment=True),
               "Choose an available account or group with People Flows access", 422)
+
+
+@router.get("/people-flow-notices/{eid}")
+def notice_detail(eid: int, db=DB, actor=Actor):
+    detail = notification_step(db, actor, eid)
+    check(detail, "Step unavailable", 404)
+    return detail
 
 
 @router.get("/people-flows/my-tasks")

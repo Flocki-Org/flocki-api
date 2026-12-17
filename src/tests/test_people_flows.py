@@ -157,3 +157,65 @@ def test_tasks_follow_active_membership_and_permissions(sample):
     with pytest.raises(HTTPException) as exc:
         api.my_tasks(db, other)
     assert exc.value.status_code == 403
+
+
+def test_notification_only_recipient_is_scoped_to_delivery(sample):
+    db, actor, f = sample
+    recipient = db.get(User, 2)
+    db.delete(db.get(PersonRole, (2, 1)))
+    db.commit()
+    target = next(t for t in api.directory(db, actor) if t["key"] == "user:2")
+    assert target["available"] and not target["assignable"]
+    with pytest.raises(HTTPException):
+        api.validate_owner(db, actor, "user:2")
+    with pytest.raises(HTTPException):
+        api.board(f["id"], "", None, 0, db, recipient)
+    result = api.enrol(f["id"], Enrol(person=3, revision=2, command=uuid4()), db, actor)
+    eid = db.query(Notice).one().target_id
+    assert resolve_entry(db, recipient, eid)[1] == f"/notifications/flow-step/{eid}"
+    assert api.notice_detail(eid, db, recipient) == dict(
+        person="3", flow="Classes", step="Class 1", instructions="", due=None)
+    with pytest.raises(HTTPException):
+        api.notice_detail(eid, db, actor)
+    recipient.enabled = False
+    db.commit()
+    assert not resolve_entry(db, recipient, eid)
+    recipient.enabled = True
+    db.commit()
+    api.move(result["card"]["id"], Move(operation="advance", revision=2, version=1, command=uuid4()), db, actor)
+    with pytest.raises(HTTPException):
+        api.notice_detail(eid, db, recipient)
+
+
+def test_elder_gains_view_only_on_reseed(sample):
+    from src.app.access.service import bootstrap_superadmin
+    db, actor, f = sample
+    db.add(Role(id=10, key="elder", name="Elder", name_key="elder", system=True))
+    db.add(PersonRole(person_id=3, role_id=10))
+    elder = User(id=3, person_id=3)
+    db.add(elder)
+    db.commit()
+    actor.password = "test-only"
+    db.get(Role, 1).bootstrap_complete = True
+    bootstrap_superadmin(db, actor.id)
+    db.commit()
+    assert api.visible(db, elder)
+    assert not api.has(db, elder, "people_flows.progress")
+    assert not api.has(db, elder, "people_flows.manage")
+
+
+def test_group_only_notice_revoked_when_membership_ends(sample):
+    db, actor, f = sample
+    db.delete(db.get(PersonRole, (2, 1)))
+    api.edit(Definition(name="Welcome", revision=2, steps=[
+        dict(name="Visit", actions=[dict(targets=["group:1"])])]), f["id"], db, actor)
+    api.enrol(f["id"], Enrol(person=3, revision=3, command=uuid4()), db, actor)
+    eid = db.query(Notice).one().target_id
+    recipient = db.get(User, 2)
+    assert api.notice_detail(eid, db, recipient)["step"] == "Visit"
+    db.delete(db.query(GroupMembership).one())
+    db.commit()
+    assert resolve_entry(db, recipient, eid) is None
+    with pytest.raises(HTTPException) as denied:
+        api.notice_detail(eid, db, recipient)
+    assert denied.value.status_code == 404

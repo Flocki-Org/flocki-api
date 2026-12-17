@@ -37,6 +37,25 @@ def label(p):
     return " ".join(filter(None, [getattr(p, "preferred_name", None) or p.first_name, p.last_name])) or f"#{p.id}"
 
 
+def notification_step(db, user, eid):
+    """A delivery grants read-only access while this visit and its audience are current."""
+    row = db.execute(select(Person, Step, Flow, Run).select_from(Delivery)
+                     .join(Entry, Entry.id == Delivery.entry).join(Run, Run.id == Entry.run)
+                     .join(Person, Person.id == Run.person).join(Step, Step.id == Entry.destination)
+                     .join(Flow, Flow.id == Run.flow)
+                     .where(Delivery.entry == eid, Delivery.recipient == user.id, Delivery.notice.is_not(None),
+                            Run.status == "active", Run.step == Entry.destination, Entry.at >= Run.entered,
+                            *live)).first()
+    if not row:
+        return None
+    p, step, flow, run = row
+    keys = [k for action in step.actions if action["enabled"] for k in action["targets"]]
+    if not keys or not db.scalar(recipient_query(db, keys).where(User.id == user.id)):
+        return None
+    return dict(person=label(p), flow=flow.name, step=step.name,
+                instructions=step.instructions, due=due_date(run, step))
+
+
 def resolve_entry(db, user, eid):
     if visible(db, user):
         row = db.execute(select(Person, Step, Flow).select_from(Entry)
@@ -46,6 +65,11 @@ def resolve_entry(db, user, eid):
         if row:
             p, step, flow = row
             return f"{label(p)} · {flow.name} · {step.name}", f"/people/{p.id}"
+    else:
+        detail = notification_step(db, user, eid)
+        if detail:
+            return (f"{detail['person']} · {detail['flow']} · {detail['step']}",
+                    f"/notifications/flow-step/{eid}")
 
 
 targets = {"user": (User, "users.view"), "role": (Role, "roles.view"), "group": (Group, "groups.view")}
@@ -64,10 +88,14 @@ def members(db, key):
                               .where(Group.id == pk, Group.status == "active", GroupMembership.status == "active"))
 
 
-def eligible(db, keys):
-    query = select(User).where(User.enabled.is_(True), or_(*(members(db, key) for key in keys)),
+def recipient_query(db, keys):
+    return select(User).where(User.enabled.is_(True), or_(*(members(db, key) for key in keys)),
                                or_(User.person_id.is_(None), User.person_id.in_(select(Person.id).where(*live))))
-    return {user.id for user in db.scalars(query) if visible(db, user)}
+
+
+def eligible(db, keys, *, assignment=False):
+    return {user.id for user in db.scalars(recipient_query(db, keys))
+            if not assignment or visible(db, user)}
 
 
 def notify(db, entry, flow, step):
@@ -103,6 +131,14 @@ def stage(s, manager=False):
     return result
 
 
+def due_date(run, step):
+    # Flow deadlines use South African calendar dates. Entry timestamps are UTC.
+    due = run.deadline
+    if due is None and step.due_days is not None:
+        due = (run.entered + timedelta(hours=2, days=step.due_days)).date()
+    return due
+
+
 def task(db, run, names):
     step = db.get(Step, run.step)
     key = run.assignee or step.owner
@@ -110,10 +146,7 @@ def task(db, run, names):
         kind, raw = key.split(":")
         obj = db.get(targets[kind][0], int(raw))
         names[key] = (label(obj) if kind == "user" else obj.name) if obj else "Unavailable"
-    # Flow deadlines use South African calendar dates. Entry timestamps are UTC.
-    due = run.deadline
-    if due is None and step.due_days is not None:
-        due = (run.entered + timedelta(hours=2, days=step.due_days)).date()
+    due = due_date(run, step)
     return dict(owner_name=names.get(key), assignee=run.assignee, deadline=str(run.deadline) if run.deadline else None,
                 due=str(due) if due else None, overdue=bool(due and due < (now() + timedelta(hours=2)).date()))
 
