@@ -17,6 +17,7 @@ class Rule(Base):
     id = Column(Integer, primary_key=True)
     event_type = Column(String(64), ForeignKey("domain_event_types.key"), nullable=False)
     scope_id = Column(Integer, nullable=True)
+    scope_role_id = Column(Integer)
     target_kind = Column(String(12), nullable=False)
     target_id = Column(String(64), nullable=False)
     enabled = Column(Boolean, default=True, nullable=False)
@@ -33,6 +34,7 @@ class DomainEvent(Base):
     entity_id = Column(Integer, nullable=False)
     actor_id = Column(Integer)
     scope_id = Column(Integer)
+    scope_role_id = Column(Integer)
     created_at = Column(DateTime, default=now, nullable=False)
     rule_cursor = Column(Integer, default=0, nullable=False)
     audience_rule_id = Column(Integer)
@@ -49,13 +51,26 @@ class Delivery(Base):
     target_kind = Column(String(12), nullable=False)
     target_id = Column(String(64), nullable=False)
     status = Column(String(16), default="pending", nullable=False)
+    access_key = Column(String(64))
     next_attempt = Column(DateTime, default=now, nullable=False)
     attempts = Column(Integer, default=0, nullable=False)
     __table_args__ = (
         UniqueConstraint("event_id", "target_kind", "target_id"),
         Index("ix_domain_deliveries_due", "status", "next_attempt", "id"),
+        Index("ux_domain_deliveries_access_key", "access_key", unique=True),
     )
 
 
 # Avoid an ambiguous SQLAlchemy class registry alongside Calendar's EventType.
 EventType = DomainEventType
+
+
+class AccessRequest(Base):
+    __tablename__ = "domain_notification_access_requests"
+    id = Column(Integer, primary_key=True)
+    event_id = Column(Integer, ForeignKey("domain_events.id", ondelete="CASCADE"), nullable=False)
+    delivery_id = Column(Integer, ForeignKey("domain_notification_deliveries.id", ondelete="CASCADE"),
+                         unique=True, nullable=False)
+    requester_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    created_at = Column(DateTime, default=now, nullable=False)
+    __table_args__ = (UniqueConstraint("event_id", "requester_id"),)

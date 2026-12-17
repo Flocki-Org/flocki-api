@@ -774,8 +774,10 @@ class EventService:
             self.dao.db.flush()
             final_notice(self.dao.db, occurrence, previous_digest, self._plan_view(series, original_date, occurrence))
             if previous_digest is None:
+                # Finalisation is a church-wide event. The selected team is only a
+                # destination for the existing worship Slack path in final_notice.
                 domain_events.publish(self.dao.db, "service_plan.finalized", entity_id=occurrence.id,
-                        actor_id=actor.id if actor else None, scope_id=occurrence.worship_team_group_id)
+                                      actor_id=actor.id if actor else None, scope_id=None)
         self.dao.save()
         return self._plan_view(series, original_date, occurrence)
 

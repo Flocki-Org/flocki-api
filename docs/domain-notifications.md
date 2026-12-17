@@ -5,32 +5,32 @@ Notification Rules decide **when**, **who**, and **how** to notify. The Slack in
 ## Delivery flow
 
 1. The code handling a business change registers its stable event key in the code catalogue. Startup seeds the database catalogue, which powers the rule editor.
-2. The write adds a small envelope to the same transaction: event key, entity ID, optional actor and group IDs, and timestamp. It never copies person names, addresses, sermon content, or task instructions. Rollbacks publish nothing.
+2. The write adds a small envelope to the same transaction: event key, entity ID, optional actor ID and one actual group or role ID, and timestamp. It never copies person names, addresses, sermon content, or task instructions. Rollbacks publish nothing.
 3. An async task in the API lifespan polls work every 30 seconds, using an async database driver and a single connection. It claims rows with PostgreSQL `FOR UPDATE SKIP LOCKED`, and fans out in bounded batches. Duplicate destinations for the same event are coalesced; all distinct destinations are evaluated. New or changed rules apply to future events, not old backlog.
-4. A recipient receives a Flocki inbox item only if they can still see that source. The inbox rechecks access on read. Slack gets a generic label via the linked workspace, without a person name, private content, or link. Channel sharing and existing strict membership checks are enforced at send time. Inbox and Slack DM rules can address one person, a group, or a role. Group and role memberships are expanded a page at a time and checked again when sending; overlapping rules coalesce per person and delivery method. A Slack DM only reaches an account with a verified workspace link, Slack DMs enabled, and continuing permission to see the source. **Applies to** filters which activity starts the rule: **Whole church** covers all group and unscoped activity in that workspace, and a named group covers only activity tagged to that group. **Recipient** controls who receives it; selecting one person does not broadcast to the church.
+4. A configured inbox or Slack DM recipient can receive a generic notification regardless of source access. The private receipt link opens only for that signed-in recipient and rechecks current access. No title, content, or raw item ID is shown without access; the recipient can explicitly request it instead. This sends a Flocki inbox notice to authorised administrators who can see the source. It never grants access automatically. Slack channel posts still use a generic activity label, without any private details or item link. Channel sharing and existing strict membership checks are enforced at send time. Inbox and Slack DM rules can address one person, a group, or a role. Group and role memberships are expanded a page at a time and checked again when sending; overlapping rules coalesce per person and delivery method. A Slack DM only reaches an account with a verified workspace link and Slack DMs enabled; opening the item still enforces access. **Filter activity** controls which source activity triggers the rule, not its recipients. **Any** covers the workspace; optional filters only appear for the event types that declare them below. **Recipient** controls who receives it; selecting one person does not broadcast to the church.
 5. Transient Slack failures retry after at least three minutes (or a longer Slack rate-limit delay), with at most three attempts. Queued work survives process restarts. An ambiguous send can be retried; Slack doesn't guarantee exactly-once delivery. Terminal records and their rule-generated inbox items are retained for at least 30 days, then pruned in small batches. On Render Free, dispatch pauses when the API sleeps and resumes on wake; no keepalive is added.
 
 Admins can set church-wide rules. Delegated editors manage only qualifying groups; their authority, destination approvals and recipient access are checked again at dispatch. Nothing sends unless a matching rule exists. The existing personal inbox subscriptions, task notifications and Slack mappings keep working while this rolls out.
 
-## First event types
+## Predefined activity filters
 
-| Event key | Group scope |
+| Event key | Available filters |
 | --- | --- |
 | `sermon.created`, `sermon.share_ready` | None. Ready to share does not mean published publicly. |
 | `person.created` | None |
 | `calendar.event_created` | Owning group, if assigned |
-| `people_flow.enrolled`, `people_flow.task_assigned`, `people_flow.task_advanced`, `people_flow.task_completed` | Actual task owner group, where applicable |
-| `service_plan.finalized` | Worship team, where assigned |
+| `people_flow.enrolled`, `people_flow.task_assigned`, `people_flow.task_advanced`, `people_flow.task_completed` | Assigned group or role (not the recipients and not inferred from a person’s roles) |
+| `service_plan.finalized` | None. Finalisation is a church-wide change; choose Worship Team, Service Leaders or another audience as the recipient. |
 
 ## Developer rule
 
-When adding a meaningful domain transition, update the catalogue, call `publish(db, key, entity_id=…, actor_id=…, scope_id=…)` after validation and before the transaction commits, and add tests for the public write path, rollback and repeated no-op commands. Do not emit on reads, unsuccessful commands, harmless form saves or every individual low-level row write. Include the relevant visibility policy and tenant-local scope. Review high-volume imports deliberately. Use more specific business events rather than treating all writes as “updated”.
+When adding a meaningful domain transition, update the catalogue, call `publish(db, key, entity_id=…, actor_id=…, scope_id=…)` after validation and before the transaction commits, and add tests for the public write path, rollback and repeated no-op commands. Declare only filters the producer can tag reliably. Role filters are administrator-only; delegated editors still require a group they manage. Do not emit on reads, unsuccessful commands, harmless form saves or every individual low-level row write. Include the relevant visibility policy and tenant-local scope. Review high-volume imports deliberately. Use more specific business events rather than treating all writes as “updated”.
 
 Next passes: inventory remaining domain transitions and migrate existing notification producers deliberately; add searchable rule/delivery history UI and target-specific templates; add email or Teams adapters without changing producers. Kafka or another broker, if ever needed, consumes the same durable envelopes after commit rather than being called from API requests.
 
 ## Rollout
 
-Deploy the API before the editor. Start with a single Flocki inbox rule, exercise a real change, then test a Slack rule against an approved demo channel. No existing settings, subscriptions, or messages are converted automatically.
+Deploy the API before the editor. Start with a single Flocki inbox rule, exercise a real change, then test a Slack rule against an approved demo channel. A previously worship-filtered finalisation rule is paused and shown as needing review rather than broadened; an administrator can edit it, review the recipient and explicitly re-enable it. Other rules and previous messages are unchanged.
 
 ### Slack settings versus notification rules
 

@@ -401,12 +401,14 @@ def test_outbox_retries_only_the_failed_task_destination(sample, monkeypatch):
 
 
 def test_transition_domain_events_follow_effective_owner_and_command_idempotency(sample, monkeypatch):
+    from datetime import date
+
     from src.app.domain_events import registry
     from src.app.people_flows.models import Step
 
     db, actor, flow = sample
-    step = db.get(Step, flow["steps"][0]["id"])
-    step.owner = "group:1"
+    for stage, owner in zip(flow["steps"], ("group:1", "role:1", "group:1", "role:1")):
+        db.get(Step, stage["id"]).owner = owner
     db.commit()
     published = []
 
@@ -419,18 +421,33 @@ def test_transition_domain_events_follow_effective_owner_and_command_idempotency
     rid = api.enrol(flow["id"], enrol, db, actor)["card"]["id"]
     api.enrol(flow["id"], enrol, db, actor)
     assign = api.Assignment(operation="assign", version=1, revision=2, command=uuid4(),
-                            assignee="user:2", deadline=None)
+                            assignee="role:1", deadline=None)
     api.move(rid, assign, db, actor)
     api.move(rid, assign, db, actor)
-    api.move(rid, assign.model_copy(update={"version": 2, "command": uuid4()}), db, actor)
-    for version in (3, 4, 5, 6):
-        op = "complete" if version == 6 else "advance"
-        api.move(rid, Move(command=uuid4(), revision=2, version=version, operation=op), db, actor)
+    api.move(rid, assign.model_copy(update={
+        "version": 2, "command": uuid4(), "assignee": "user:2",
+    }), db, actor)
+    # User 2 is in both the group and the role. Neither gets tagged for an
+    # individual assignment, and changing only the deadline adds no event.
+    api.move(rid, assign.model_copy(update={
+        "version": 3, "command": uuid4(), "assignee": "user:2", "deadline": date(2026, 12, 24),
+    }), db, actor)
+    for version in (4, 5, 6):
+        api.move(rid, Move(command=uuid4(), revision=2, version=version, operation="advance"), db, actor)
+    api.move(rid, assign.model_copy(update={
+        "version": 7, "command": uuid4(), "assignee": "group:1",
+    }), db, actor)
+    api.move(rid, Move(command=uuid4(), revision=2, version=8, operation="complete"), db, actor)
 
-    assert [key for key, _ in published] == [
-        "people_flow.enrolled", "people_flow.task_assigned", "people_flow.task_advanced",
-        "people_flow.task_advanced", "people_flow.task_advanced", "people_flow.task_completed",
-    ]
-    assert published[0][1] == dict(entity_id=rid, actor_id=actor.id, scope_id=1)
-    assert all(ids == dict(entity_id=rid, actor_id=actor.id, scope_id=None)
-               for _, ids in published[1:])
+    assert published == [(key, dict(
+        entity_id=rid, actor_id=actor.id, scope_id=group_id, scope_role_id=role_id,
+    )) for key, group_id, role_id in [
+        ("people_flow.enrolled", 1, None),
+        ("people_flow.task_assigned", None, 1),
+        ("people_flow.task_assigned", None, None),
+        ("people_flow.task_advanced", None, 1),
+        ("people_flow.task_advanced", 1, None),
+        ("people_flow.task_advanced", None, 1),
+        ("people_flow.task_assigned", 1, None),
+        ("people_flow.task_completed", 1, None),
+    ]]

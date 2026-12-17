@@ -94,7 +94,7 @@ async def _check_trusted(
 
 async def send_notice(
     config: dict, channel: str, *, label: str, trusted_members: set[str] | None = None,
-    direct_message: bool = False,
+    direct_message: bool = False, open_link: str | None = None,
 ) -> None:
     """Send a generic server-side catalogue label, never an object or record title.
 
@@ -138,12 +138,15 @@ async def send_notice(
                 if trusted_members is not None:
                     await _check_trusted(client, channel, bot, trusted_members)
 
-            await _call(client, "chat.postMessage", payload={
-                "channel": channel,
-                "text": f"Flocki: {label}",
-                "mrkdwn": False,
-                "unfurl_links": False,
-                "unfurl_media": False,
-            })
+            payload = {
+                "channel": channel, "text": f"Flocki: {label}", "mrkdwn": False,
+                "unfurl_links": False, "unfurl_media": False,
+            }
+            if direct_message and open_link:
+                payload["blocks"] = [
+                    {"type": "section", "text": {"type": "plain_text", "text": payload["text"]}},
+                    {"type": "section", "text": {"type": "mrkdwn", "text": f"<{open_link}|Open in Flocki>"}},
+                ]
+            await _call(client, "chat.postMessage", payload=payload)
     except TimeoutError:
         raise SlackRetry() from None

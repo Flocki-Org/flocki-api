@@ -226,3 +226,51 @@ def test_group_and_role_recipient_queries_respect_scope_and_current_membership(c
         db.commit()
         for rule_id in scopes:
             assert not rule_contains_user(db, db.get(Rule, rule_id), 4)
+
+
+def test_activity_types_advertise_only_supported_filters(client_and_session):
+    client, session = client_and_session
+    with next(session()) as db:
+        db.add_all([
+            # The current code catalogue is authoritative during a rolling upgrade.
+            EventType(key="service_plan.finalized", label="Service plan marked final", scope_kind="optional"),
+            EventType(key="people_flow.task_assigned", label="People Flow task assigned", scope_kind="optional"),
+        ])
+        db.commit()
+    catalogue = {item["key"]: item for item in client.get(PATH, headers=ADMIN).json()["types"]}
+    assert catalogue["service_plan.finalized"]["filter_kinds"] == []
+    assert catalogue["calendar.event_created"]["filter_kinds"] == ["group"]
+    assert catalogue["people_flow.task_assigned"]["filter_kinds"] == ["group", "role"]
+    assert client.post(PATH, headers=ADMIN, json=payload(
+        event_type="service_plan.finalized", scope_id=1)).status_code == 422
+    assert client.post(PATH, headers=ADMIN, json=payload(
+        event_type="service_plan.finalized", scope_id=None)).status_code == 201
+    assert client.post(PATH, headers=ADMIN, json=payload(
+        event_type="calendar.event_created", scope_id=None, scope_role_id=2)).status_code == 422
+    role_filter = payload(event_type="people_flow.task_assigned", scope_id=None,
+                          scope_role_id=2, target_kind="group", target_id="2")
+    result = client.post(PATH, headers=ADMIN, json=role_filter)
+    assert result.status_code == 201
+    assert result.json()["scope_role_id"] == 2
+    assert result.json()["target_id"] == "2"
+    assert client.post(PATH, headers=LEADER, json=role_filter).status_code == 403
+    assert client.post(PATH, headers=ADMIN, json={**role_filter, "scope_id": 1}).status_code == 422
+    assert client.post(PATH, headers=ADMIN, json={**role_filter, "scope_role_id": 999}).status_code == 422
+
+
+def test_scoped_service_rule_is_flagged_for_review_without_broadening(client_and_session):
+    client, session = client_and_session
+    with next(session()) as db:
+        db.add(EventType(key="service_plan.finalized", label="Service plan marked final", scope_kind="global"))
+        row = Rule(event_type="service_plan.finalized", scope_id=1, target_kind="person",
+                   target_id="4", created_by=1, enabled=True)
+        db.add(row)
+        db.flush()
+        rule_id = row.id
+        db.commit()
+        assert not may_dispatch_rule(db, row)
+    saved, = client.get(PATH, headers=ADMIN).json()["rules"]
+    assert saved["scope_id"] == 1 and saved["needs_review"] and not saved["enabled"]
+    r = client.put(f"{PATH}/{rule_id}", headers=ADMIN,
+                   json=payload(event_type="service_plan.finalized", scope_id=None, enabled=True))
+    assert r.status_code == 200 and not r.json()["needs_review"] and r.json()["enabled"]
