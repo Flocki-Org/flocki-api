@@ -35,7 +35,8 @@ def apply_people_filters(query, filters):
             + " "
             + func.coalesce(person.last_name, "")
         )
-        query = query.filter(combined.contains(filters.full_name.lower()))
+        for word in filters.full_name.lower().split():
+            query = query.filter(combined.contains(word, autoescape=True))
     if filters.email:
         term = f"%{filters.email}%"
         query = query.filter(or_(

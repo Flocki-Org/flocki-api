@@ -174,8 +174,8 @@ def build_people_filters(
         phone: Optional[str] = None,
         gender: Optional[str] = None,
         marital_status: Optional[str] = None,
-        age_min: Optional[int] = None,
-        age_max: Optional[int] = None,
+        age_min: Optional[int] = Query(None, ge=0, le=150),
+        age_max: Optional[int] = Query(None, ge=0, le=150),
         date_of_birth: Optional[datetime.date] = None,
         birthday_month: Optional[int] = Query(None, ge=1, le=12),
         membership_status: Optional[str] = None,
@@ -190,6 +190,8 @@ def build_people_filters(
         sort: Optional[str] = None,
         direction: str = Query("asc", pattern="^(asc|desc)$"),
 ) -> PeopleSearchFilters:
+    if age_min is not None and age_max is not None and age_min > age_max:
+        raise HTTPException(422, "Minimum age cannot exceed maximum age")
     return PeopleSearchFilters(
         first_name=first_name,
         preferred_name=preferred_name,

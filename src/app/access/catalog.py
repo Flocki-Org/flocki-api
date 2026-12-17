@@ -26,6 +26,7 @@ EXTRAS = {
     "website.publish": "Publish, switch and unpublish the church website",
     "people.sensitive_view": "View pastoral and sensitive personal information",
     "people.sensitive_edit": "Edit pastoral and sensitive personal information",
+    "people.export": "Export the People directory as CSV",
     "people.lookup": "Look up a person by name for planning",
     "departments.assign_leaders": "Appoint and remove ministry leaders",
     "groups.assign_leaders": "Assign and remove group leaders",
