@@ -86,25 +86,29 @@ def deliver_inbox(db, user_id, event):
 
 
 def slack_destination(db, scope_id, channel):
+    from src.app.domain_events.router import configured_channel_routes
     from src.app.people_flows.service import eligible
-    from src.app.slack import links, read, trusted_only
+    from src.app.slack import links, read
 
     cfg = read(db)
     if not cfg.get("enabled") or not cfg.get("token") or not cfg.get("bot"):
         return None
-    route = [r for r in cfg.get("routes", []) if not r.get("private") and r.get("channel") == channel
-             and (scope_id is None or r.get("owner") == f"group:{scope_id}")]
-    if not route:
+    routes = [
+        mapping for mapping in configured_channel_routes(db, cfg)
+        if mapping["channel"] == channel and (scope_id is None or mapping["owner"] == f"group:{scope_id}")
+    ]
+    if not routes:
         return None
-    strict = [r for r in route if trusted_only(r)]
-    if not strict:
+    strict_owners = {mapping["owner"] for mapping in routes if mapping["trusted_only"]}
+    if not strict_owners:
         return cfg, None
     mapping = links(db, cfg)
-    trust = set.intersection(*({mapping[i] for i in eligible(db, [r["owner"]], assignment=r["kind"] == "task")
-                                if i in mapping} for r in strict))
-    if not trust:
-        return None
-    return cfg, trust
+    # A trusted mapping covers the currently eligible group/role membership.
+    # When several strict owners share an unscoped channel, everyone must be
+    # trusted by every applicable mapping; a relaxed sibling cannot weaken it.
+    trust = set.intersection(*({mapping[uid] for uid in eligible(db, [owner], assignment=False)
+                                if uid in mapping} for owner in strict_owners))
+    return (cfg, trust) if trust else None
 
 
 def slack_dm_destination(db, user_id, event):

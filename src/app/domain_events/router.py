@@ -164,15 +164,12 @@ def dm_targets(db, people):
     return recipients
 
 
-def configured_channel_routes(db):
-    """Current explicit Slack destinations only. Deliberately avoid Slack directory calls."""
-    config = read_slack(db)
-    if not config.get("install"):
-        return []
-    return [
-        route for route in config.get("routes", [])
-        if not route.get("private") and route.get("channel") and route.get("owner")
-    ]
+def configured_channel_routes(db, config=None):
+    """Current explicit Slack channel mappings, independent of notification triggers."""
+    from src.app.slack import channel_mappings
+
+    config = config if config is not None else read_slack(db)
+    return channel_mappings(config) if config.get("install") else []
 
 
 def channel_targets(db, access, groups):

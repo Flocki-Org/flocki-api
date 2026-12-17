@@ -31,3 +31,9 @@ Next passes: inventory remaining domain transitions and migrate existing notific
 ## Rollout
 
 Deploy the API before the editor. Start with a single Flocki inbox rule, exercise a real change, then test a Slack rule against an approved demo channel. No existing settings, subscriptions, or messages are converted automatically.
+
+### Slack settings versus notification rules
+
+**Slack → Channel mappings** approves group/role-to-channel connections and their membership policy. It never creates an event trigger. **Notification rules** decides which activity sends to an approved channel. The upgrade derives initial approvals from existing Slack routes, preserving distinct group/role and channel pairs.
+
+Existing service-plan and interactive People Flow routes keep running for continuity while their channel remains approved. Removing a mapping stops legacy sends to that channel and revokes access through its existing channel task buttons; it does not unlink Slack accounts. Avoid setting the same trigger and channel in both systems until interactive deliveries are migrated. Separating the triggers completely is a later cutover, not a destructive config migration.
