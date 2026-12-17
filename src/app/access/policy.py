@@ -70,6 +70,8 @@ ROUTE_OVERRIDES = {
     ("PUT", "/households/household_image"): "households.edit",
     ("GET", "/dashboard/summary"): "dashboard.view",
     ("POST", "/church"): "church.edit",
+    ("POST", "/people/merge/preview"): "superadmin",
+    ("POST", "/people/merge"): "superadmin",
     ("DELETE", "/church"): "superadmin",
 }
 ACTIONS = {"GET": "view", "HEAD": "view", "POST": "create", "PUT": "edit", "PATCH": "edit", "DELETE": "delete"}
@@ -98,6 +100,8 @@ def rule(method: str, path: str, module: str) -> str | None:
         return "people.lookup" if path.endswith("people") else "groups.lookup"
     if path == "/access/audit" and method == "GET":
         return "audit.view"
+    if path in {"/people/directory/views", "/people/directory/views/{view_id}", "/people/directory/export"}:
+        return "people.view"
     root = path.strip("/").split("/")[0]
     entity = ROOT_ENTITIES.get(root)
     action = ACTIONS.get(method)

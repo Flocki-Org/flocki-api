@@ -20,9 +20,11 @@ def sample():
     Base.metadata.create_all(engine)
     with Session(engine) as db:
         db.add_all([Person(id=i, first_name=str(i)) for i in range(1, 4)])
+        db.flush()
         db.add_all([User(id=i, person_id=i) for i in (1, 2)])
         db.add_all([Role(id=1, key="superadmin", name="Admin", name_key="admin"),
                     Group(id=1, name="Welcome"), GroupMembership(group_id=1, person_id=2)])
+        db.flush()
         db.add_all([PersonRole(person_id=i, role_id=1) for i in (1, 2)])
         db.commit()
         actor = db.get(User, 1)

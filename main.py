@@ -26,7 +26,7 @@ from src.app.groups import member_maps
 from src.app.navigation import router as navigation
 from src.app.groups.routers import group
 from src.app.imports.routers import importer
-from src.app.people.routers import address, catalogue, household, person
+from src.app.people.routers import address, catalogue, directory as people_directory, household, person
 from src.app.users.daos.userDAO import UserDAO
 from src.app.users.factories.userFactory import UserFactory
 from src.app.users.models.database.models import User
@@ -127,6 +127,7 @@ app.include_router(website.router)
 if settings.flocki_serve_website_api:
     app.include_router(website.public_router)
 app.include_router(catalogue.router)
+app.include_router(people_directory.router)
 app.include_router(person.router)
 app.include_router(user.router)
 app.include_router(account.router)

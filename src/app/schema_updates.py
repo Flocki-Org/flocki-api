@@ -50,6 +50,7 @@ REVISIONS = (
     "025_reusable_venues",
     "026_rotating_event_venues",
     "027_rotation_changes",
+    "028_people_directory_views",
     "029_people_flows",
 )
 REVISION = REVISIONS[-1]
