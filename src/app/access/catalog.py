@@ -78,8 +78,8 @@ def grant(*keys, scope="global"):
 
 STARTER_ROLES = {
     "superadmin": ("Superadmin", "Full access, including administration and private material.", ()),
-    "elder": ("Elder", "Appoint leaders across groups and ministries.", grant("people.view", "people_flows.view", "groups.view", "people.lookup", "groups.assign_leaders", "departments.view", "departments.assign_leaders")),
-    "deacon": ("Deacon", "Appoint leaders across groups.", grant("people.view", "people_flows.view", "groups.view", "people.lookup", "groups.assign_leaders")),
+    "elder": ("Elder", "Appoint leaders across groups and ministries.", grant("people.view", "people_flows.view", "people_flows.progress", "people_flows.manage", "groups.view", "people.lookup", "groups.assign_leaders", "departments.view", "departments.assign_leaders")),
+    "deacon": ("Deacon", "Appoint leaders across groups.", grant("people.view", "people_flows.view", "people_flows.progress", "people_flows.manage", "groups.view", "people.lookup", "groups.assign_leaders")),
     "church-office": ("Church Office", "Manage the directory, groups and calendar.", grant(
         "people.view", "people.create", "people.edit",
         "households.view", "households.create", "households.edit",
@@ -101,4 +101,3 @@ STARTER_ROLES = {
                     grant("services.view", "service_booklets.view", scope="assigned")
                     + grant("services.view", "service_booklets.view", scope="team")),
 }
-

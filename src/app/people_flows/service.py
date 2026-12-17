@@ -147,7 +147,7 @@ def task(db, run, names):
         obj = db.get(targets[kind][0], int(raw))
         names[key] = (label(obj) if kind == "user" else obj.name) if obj else "Unavailable"
     due = due_date(run, step)
-    return dict(owner_name=names.get(key), assignee=run.assignee, deadline=str(run.deadline) if run.deadline else None,
+    return dict(owner_key=key, owner_name=names.get(key), assignee=run.assignee, deadline=str(run.deadline) if run.deadline else None,
                 due=str(due) if due else None, overdue=bool(due and due < (now() + timedelta(hours=2)).date()))
 
 

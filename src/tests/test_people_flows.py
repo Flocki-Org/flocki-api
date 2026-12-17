@@ -188,7 +188,7 @@ def test_notification_only_recipient_is_scoped_to_delivery(sample):
 
 
 @pytest.mark.parametrize("role_key", ["elder", "deacon"])
-def test_office_role_gains_view_only_on_reseed(sample, role_key):
+def test_office_role_gains_full_flow_access_on_reseed(sample, role_key):
     from src.app.access.service import bootstrap_superadmin
     db, actor, f = sample
     db.add(Role(id=10, key=role_key, name=role_key.title(), name_key=role_key, system=True))
@@ -204,12 +204,10 @@ def test_office_role_gains_view_only_on_reseed(sample, role_key):
     assert api.has(db, officeholder, "people_flows.view")
     assert api.listing(db, officeholder)[0]["id"] == f["id"]
     assert len(api.board(f["id"], "", None, 0, db, officeholder)["columns"]) == 4
-    with pytest.raises(HTTPException) as exc:
-        api.enrol(f["id"], Enrol(person=2, revision=2, command=uuid4()), db, officeholder)
-    assert exc.value.status_code == 403
-    with pytest.raises(HTTPException) as exc:
-        api.edit(Definition(name="Not allowed", steps=[dict(name="Start")]), None, db, officeholder)
-    assert exc.value.status_code == 403
+    rid = api.enrol(f["id"], Enrol(person=2, revision=2, command=uuid4()), db, officeholder)["card"]["id"]
+    result = api.move(rid, Move(operation="advance", revision=2, version=1, command=uuid4()), db, officeholder)
+    assert result["card"]["step"] == f["steps"][1]["id"]
+    assert api.edit(Definition(name="New", steps=[dict(name="Start")]), None, db, officeholder)["id"]
     assert not api.has(db, officeholder, "people.sensitive_view")
 
 
@@ -228,3 +226,44 @@ def test_group_only_notice_revoked_when_membership_ends(sample):
     with pytest.raises(HTTPException) as denied:
         api.notice_detail(eid, db, recipient)
     assert denied.value.status_code == 404
+
+
+def test_card_thread_follows_steps_and_isolates_runs(sample):
+    db, actor, f = sample
+    def enrol(pid):
+        return api.enrol(f["id"], Enrol(person=pid, revision=2, command=uuid4()), db, actor)["card"]["id"]
+
+    rid, other = enrol(3), enrol(2)
+    first = api.add_comment(rid, api.CommentInput(body="  Phoned  ", version=1), db, actor)
+    assert first["body"] == "Phoned" and first["step"] == "Class 1"
+    assert not api.comments(other, None, db, actor)["items"]
+    api.move(rid, Move(operation="advance", revision=2, version=1, command=uuid4()), db, actor)
+    with pytest.raises(HTTPException) as stale:
+        api.add_comment(rid, api.CommentInput(body="Stale", version=1), db, actor)
+    assert stale.value.status_code == 409
+    second = api.add_comment(rid, api.CommentInput(body="Visited", version=2), db, actor)
+    assert api.comments(rid, None, db, actor)["items"] == [second, first]
+    assert api.comments(rid, second["id"], db, actor)["items"] == [first]
+    with pytest.raises(ValueError):
+        api.CommentInput(body="  ", version=2)
+
+
+@pytest.mark.parametrize("key", ["user:2", "group:1", "role:1"])
+def test_current_assignee_can_comment_without_progress(sample, monkeypatch, key):
+    db, actor, f = sample
+    other = db.get(User, 2)
+    api.edit(Definition(name="Care", revision=2, steps=[
+        dict(name="Call", owner=key, instructions="Arrange a visit")]), f["id"], db, actor)
+    rid = api.enrol(f["id"], Enrol(person=3, revision=3, command=uuid4()), db, actor)["card"]["id"]
+    assert api.my_tasks(db, other)[0]["owner_key"] == key
+    monkeypatch.setattr(api, "has", lambda db, user, permission: False)
+    data = api.CommentInput(body="Called", version=1)
+    assert api.add_comment(rid, data, db, other)["body"] == "Called"
+    monkeypatch.setattr(api, "assignment_keys", lambda db, user: [])
+    with pytest.raises(HTTPException) as denied:
+        api.add_comment(rid, data, db, other)
+    assert denied.value.status_code == 403
+    other.enabled = False
+    with pytest.raises(HTTPException) as hidden:
+        api.comments(rid, None, db, other)
+    assert hidden.value.status_code == 403
