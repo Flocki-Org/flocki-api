@@ -94,7 +94,7 @@ def slack_destination(db, scope_id, channel):
     if not strict:
         return cfg, None
     mapping = links(db, cfg)
-    trust = set.intersection(*({mapping[i] for i in eligible(db, [r["owner"]], assignment=True)
+    trust = set.intersection(*({mapping[i] for i in eligible(db, [r["owner"]], assignment=r["kind"] == "task")
                                 if i in mapping} for r in strict))
     if not trust:
         return None
