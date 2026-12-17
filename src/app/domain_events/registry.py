@@ -17,17 +17,35 @@ class Definition:
     target_type: str | None = None
     legacy_kind: str | None = None
 
+    @property
+    def filter_kinds(self):
+        return {
+            "global": (),
+            "optional": ("group",),
+            "group": ("group",),
+            "party": ("group", "role"),
+        }[self.scope_kind]
+
+    def accepts_filter(self, group_id, role_id):
+        if group_id is not None and role_id is not None:
+            return False
+        if group_id is not None:
+            return "group" in self.filter_kinds
+        if role_id is not None:
+            return "role" in self.filter_kinds
+        return self.scope_kind != "group"
+
 
 CATALOG = {
     "sermon.created": Definition("Sermon created", "global", "sermons.view", "sermons", "sermon", "sermon_created"),
     "sermon.share_ready": Definition("Sermon ready to share", "global", "sermons.view", "sermons", "sermon"),
     "person.created": Definition("Person added", "global", "people.view", "people", "person", "person_created"),
     "calendar.event_created": Definition("Calendar event created", "optional", "events.view", "calendar", "series", "event_created"),
-    "people_flow.enrolled": Definition("Person entered a People Flow", "optional", "people_flows.view", "people_flows"),
-    "people_flow.task_assigned": Definition("People Flow task assigned", "optional", "people_flows.view", "people_flows"),
-    "people_flow.task_advanced": Definition("People Flow task moved", "optional", "people_flows.view", "people_flows"),
-    "people_flow.task_completed": Definition("People Flow task completed", "optional", "people_flows.view", "people_flows"),
-    "service_plan.finalized": Definition("Service plan marked final", "optional", "services.view", "services", "occurrence", "service_final"),
+    "people_flow.enrolled": Definition("Person entered a People Flow", "party", "people_flows.view", "people_flows"),
+    "people_flow.task_assigned": Definition("People Flow task assigned", "party", "people_flows.view", "people_flows"),
+    "people_flow.task_advanced": Definition("People Flow task moved", "party", "people_flows.view", "people_flows"),
+    "people_flow.task_completed": Definition("People Flow task completed", "party", "people_flows.view", "people_flows"),
+    "service_plan.finalized": Definition("Service plan marked final", "global", "services.view", "services", "occurrence", "service_final"),
 }
 
 
@@ -43,13 +61,14 @@ def seed_catalogue(db):
                    .on_conflict_do_update(index_elements=[EventType.key], set_=values))
 
 
-def publish(db, event_type, *, entity_id, actor_id=None, scope_id=None):
+def publish(db, event_type, *, entity_id, actor_id=None, scope_id=None, scope_role_id=None):
     """Add one envelope to the caller's transaction without fan-out or external I/O."""
     definition = CATALOG[event_type]
     if (type(entity_id) is not int or entity_id <= 0
             or any(value is not None and (type(value) is not int or value <= 0)
-                   for value in (actor_id, scope_id))):
+                   for value in (actor_id, scope_id, scope_role_id))):
         raise ValueError("Domain event requires positive database identifiers")
-    if scope_id is not None and definition.scope_kind == "global":
-        raise ValueError("Event does not accept a group scope")
-    db.add(DomainEvent(event_type=event_type, entity_id=entity_id, actor_id=actor_id, scope_id=scope_id))
+    if not definition.accepts_filter(scope_id, scope_role_id):
+        raise ValueError("Event does not accept this activity party")
+    db.add(DomainEvent(event_type=event_type, entity_id=entity_id, actor_id=actor_id,
+                       scope_id=scope_id, scope_role_id=scope_role_id))

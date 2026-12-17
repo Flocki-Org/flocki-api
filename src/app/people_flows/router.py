@@ -308,8 +308,15 @@ def record(db, actor, data, fid=None, rid=None):
         "assign": "people_flow.task_assigned" if owner != previous_owner else None,
     }.get(op)
     if kind:
-        scope_id = int(owner.split(":")[1]) if owner and owner.startswith("group:") else None
-        domain_events.publish(db, kind, entity_id=run.id, actor_id=actor.id, scope_id=scope_id)
+        # Completion describes the task we left; advancement and assignment
+        # describe the resulting owner. Individual membership isn't an assignment.
+        scope_owner = previous_owner if op == "complete" else owner
+        owner_kind, _, owner_id = (scope_owner or "").partition(":")
+        domain_events.publish(
+            db, kind, entity_id=run.id, actor_id=actor.id,
+            scope_id=int(owner_id) if owner_kind == "group" else None,
+            scope_role_id=int(owner_id) if owner_kind == "role" else None,
+        )
     db.commit()
     return result
 

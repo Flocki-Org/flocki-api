@@ -1268,7 +1268,8 @@ def test_calendar_creation_and_first_service_finalisation_publish_domain_events(
     occurrence = events.dao.get_occurrence(series.id, day)
     events.save_plan(series.id, day, PlanInput(status="draft", items=[]))
     events.save_plan(series.id, day, PlanInput(status="final", items=[]))
+    assert occurrence.worship_team_group_id == team.id
     assert published == [
         ("calendar.event_created", dict(entity_id=series.id, actor_id=None, scope_id=team.id)),
-        ("service_plan.finalized", dict(entity_id=occurrence.id, actor_id=None, scope_id=team.id)),
+        ("service_plan.finalized", dict(entity_id=occurrence.id, actor_id=None, scope_id=None)),
     ]

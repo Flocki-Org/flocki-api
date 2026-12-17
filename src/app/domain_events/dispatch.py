@@ -128,6 +128,7 @@ def matching_rules(event, *, after=0):
         Rule.id > after, Rule.event_type == event.event_type, Rule.enabled.is_(True),
         Rule.updated_at <= event.created_at,
         or_(Rule.scope_id.is_(None), Rule.scope_id == event.scope_id),
+        or_(Rule.scope_role_id.is_(None), Rule.scope_role_id == event.scope_role_id),
     ).order_by(Rule.id)
 
 

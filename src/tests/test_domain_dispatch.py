@@ -242,3 +242,53 @@ def test_group_and_role_fanout_is_paged_deduplicated_and_rechecked(database, mon
         await engine.dispose()
 
     asyncio.run(verify())
+
+
+def test_role_group_and_any_activity_filters_are_distinct(database):
+    change = "people_flow.task_assigned"
+
+    async def verify():
+        engine = dispatch.make_engine(database.url)
+        sessions = async_sessionmaker(engine)
+        with Session(database) as db:
+            db.add_all([
+                Rule(event_type=change, target_kind="person", target_id="1"),
+                Rule(event_type=change, scope_id=7, target_kind="person", target_id="2"),
+                Rule(event_type=change, scope_role_id=7, target_kind="person", target_id="3"),
+            ])
+            db.flush()
+            publish(db, change, entity_id=1, scope_role_id=7)
+            publish(db, change, entity_id=2, scope_id=7)
+            publish(db, change, entity_id=3)
+            db.commit()
+        for _ in range(3):
+            async with sessions.begin() as db:
+                assert await dispatch.fan_out_one(db)
+        async with sessions() as db:
+            rows = await db.execute(select(DomainEvent.entity_id, Delivery.target_id)
+                                    .join(Delivery, Delivery.event_id == DomainEvent.id))
+            assert set(rows) == {(1, "1"), (1, "3"), (2, "1"), (2, "2"), (3, "1")}
+        await engine.dispose()
+
+    asyncio.run(verify())
+
+
+def test_filter_migration_does_not_broaden_existing_service_rules(database):
+    from sqlalchemy import text
+    from src.app.schema_updates import apply_schema_updates
+
+    apply_schema_updates(database)
+    with Session(database) as db:
+        db.add_all([
+            Rule(event_type="service_plan.finalized", scope_id=2, target_kind="person", target_id="1"),
+            Rule(event_type="service_plan.finalized", target_kind="person", target_id="1"),
+            Rule(event_type="calendar.event_created", scope_id=2, target_kind="person", target_id="1"),
+        ])
+        db.execute(text("DELETE FROM schema_migrations WHERE version = :revision"),
+                   {"revision": "034_notification_activity_filters"})
+        db.commit()
+    apply_schema_updates(database)
+    apply_schema_updates(database)
+    with Session(database) as db:
+        rows = list(db.scalars(select(Rule).order_by(Rule.id)))
+        assert [(r.scope_id, r.enabled) for r in rows] == [(2, False), (None, True), (2, True)]

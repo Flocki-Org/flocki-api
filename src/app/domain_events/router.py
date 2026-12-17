@@ -36,6 +36,7 @@ class RuleInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     event_type: Annotated[str, Field(min_length=1, max_length=64)]
     scope_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
+    scope_role_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
     target_kind: Literal["person", "group", "role", "channel", "slack_dm", "slack_dm_group", "slack_dm_role"]
     target_id: Annotated[str, Field(min_length=1, max_length=32)]
     enabled: bool = True
@@ -311,31 +312,29 @@ def may_dispatch_rule(db, rule):
     """Revalidate saved authority and destination after queues/revocations/settings changes."""
     if not rule.enabled or rule.created_by is None or rule.event_type not in CATALOG:
         return False
-    if not access_for(db, db.get(User, rule.created_by)).covers(rule.scope_id):
+    access = access_for(db, db.get(User, rule.created_by))
+    if not access.covers(rule.scope_id) or (rule.scope_role_id is not None and not access.admin):
         return False
     if rule.scope_id is not None and not group_active(db, rule.scope_id):
         return False
-    event_type = db.get(EventType, rule.event_type)
-    return bool(event_type and valid_scope(event_type, rule.scope_id)
-                and target_allowed(db, rule.target_kind, rule.target_id, rule.scope_id))
-
-
-def valid_scope(event_type, scope_id):
-    return (
-        event_type.scope_kind == "optional"
-        or (event_type.scope_kind == "global" and scope_id is None)
-        or (event_type.scope_kind == "group" and scope_id is not None)
-    )
+    if rule.scope_role_id is not None and not db.get(Role, rule.scope_role_id):
+        return False
+    definition = CATALOG[rule.event_type]
+    return (definition.accepts_filter(rule.scope_id, rule.scope_role_id)
+            and target_allowed(db, rule.target_kind, rule.target_id, rule.scope_id))
 
 
 def validate_rule(db, access, data):
-    if not access.covers(data.scope_id):
+    if not access.covers(data.scope_id) or (data.scope_role_id is not None and not access.admin):
         raise HTTPException(403, "Choose a group you manage")
     if data.scope_id is not None and not group_active(db, data.scope_id):
         raise HTTPException(422, "Choose an active group")
-    event_type = db.get(EventType, data.event_type)
-    if data.event_type not in CATALOG or not event_type or not valid_scope(event_type, data.scope_id):
-        raise HTTPException(422, "Choose a registered event type and a compatible group scope")
+    definition = CATALOG.get(data.event_type)
+    if not (definition and db.get(EventType, data.event_type)
+            and definition.accepts_filter(data.scope_id, data.scope_role_id)):
+        raise HTTPException(422, "Choose a filter supported for this activity")
+    if data.scope_role_id is not None and not db.get(Role, data.scope_role_id):
+        raise HTTPException(422, "Choose an existing role")
     if not target_allowed(db, data.target_kind, data.target_id, data.scope_id):
         raise HTTPException(422, "Choose an available recipient or mapped Slack channel")
     if not access.admin and data.target_kind in ROLE_RECIPIENTS:
@@ -344,8 +343,11 @@ def validate_rule(db, access, data):
 
 
 def describe(rule):
+    definition = CATALOG.get(rule.event_type)
+    needs_review = bool(definition and not definition.accepts_filter(rule.scope_id, rule.scope_role_id))
     return {"id": rule.id, "event_type": rule.event_type, "scope_id": rule.scope_id,
-            "target_kind": rule.target_kind, "target_id": rule.target_id, "enabled": rule.enabled}
+            "scope_role_id": rule.scope_role_id, "target_kind": rule.target_kind, "target_id": rule.target_id,
+            "enabled": rule.enabled and not needs_review, "needs_review": needs_review}
 
 
 def existing_rule(db, access, rule_id):
@@ -366,12 +368,14 @@ def list_rules(capability_only: bool = False, db=DB, actor=Actor):
     event_types = select(EventType).where(EventType.key.in_(CATALOG)).order_by(EventType.label, EventType.key)
     rules = select(Rule).order_by(Rule.id)
     if not access.admin:
-        event_types = event_types.where(EventType.scope_kind.in_(("group", "optional")))
+        event_types = event_types.where(EventType.key.in_(
+            key for key, definition in CATALOG.items() if "group" in definition.filter_kinds))
         rules = rules.where(Rule.scope_id.in_(access.group_ids))
     people = person_targets(db, access)
     return dict(
         can_manage=True, admin=access.admin,
-        types=[dict(key=t.key, label=t.label, scope_kind=t.scope_kind) for t in db.scalars(event_types)],
+        types=[dict(key=t.key, label=t.label, scope_kind=CATALOG[t.key].scope_kind,
+                    filter_kinds=list(CATALOG[t.key].filter_kinds)) for t in db.scalars(event_types)],
         rules=[describe(rule) for rule in db.scalars(rules)],
         groups=[dict(id=i, label=name) for i, name in groups.items()],
         people=people,

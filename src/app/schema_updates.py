@@ -56,6 +56,7 @@ REVISIONS = (
     "031_flow_tasks",
     "032_slack_outbox",
     "033_domain_notifications",
+    "034_notification_activity_filters",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -78,6 +79,14 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
                 _apply_sql_file(connection, SQL_DIR / f"{revision}.sql")
         _sync_missing_columns(connection)
         _sync_missing_indexes(connection)
+        if "034_notification_activity_filters" in pending:
+            # Never turn an old worship-scoped rule into a church-wide send.
+            # Keep the old filter visible for an administrator to review.
+            from src.app.domain_events.models import Rule
+            connection.execute(Rule.__table__.update().where(
+                Rule.event_type == "service_plan.finalized",
+                Rule.scope_id.is_not(None),
+            ).values(enabled=False))
         if "019_ministry_types_and_features" in pending:
             from src.app.departments.ministry_types import backfill_ministry_types
             backfill_ministry_types(connection)
