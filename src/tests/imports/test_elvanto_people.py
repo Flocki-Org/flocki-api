@@ -176,3 +176,11 @@ def test_corrected_source_archive_status_restores_only_source_archived_person(im
     with Session(engine) as db:
         ref = ImportDAO(db).get_reference("elvanto", "person", "source-row")
         assert db.get(Person, ref.entity_id).lifecycle_status == "archived"
+
+def test_malformed_import_does_not_return_the_original_people_record(importer):
+    _, _, post = importer
+    response = post({"people": [{"firstname": "Do not repeat this name", "home_address": "Private fixture"}]})
+    assert response.status_code == 422
+    assert response.headers.get("cache-control") == "private, no-store"
+    assert response.json()["detail"][0]["loc"] == ["body", "people", 0, "external_id"]
+    assert "Do not repeat this name" not in response.text and "Private fixture" not in response.text
