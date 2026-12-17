@@ -2,12 +2,12 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import event, inspect, and_, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.app.access.catalog import CATALOGUE, STARTER_ROLES
-from src.app.access.models import AccountRole, PersonRole, Role, RoleGrant
+from src.app.access.models import GroupAccessRole, AccountRole, PersonRole, Role, RoleGrant
 from src.app.audit.daos.auditDAO import AuditDAO
 from src.app.people.models.database.models import Person
 from src.app.users.models.database.models import User
@@ -85,6 +85,26 @@ def _person_roles(db, person_id):
                            .where(PersonRole.person_id == person_id).order_by(Role.name_key)))
 
 
+def inherited_roles():
+    from src.app.groups.models.database.models import Group, GroupMembership
+    return (select(GroupMembership.person_id, GroupAccessRole.role_id)
+            .select_from(GroupMembership)
+            .join(Group, Group.id == GroupMembership.group_id)
+            .join(GroupAccessRole, GroupAccessRole.group_id == Group.id)
+            .join(Role, Role.id == GroupAccessRole.role_id)
+            .where(Group.status == "active", GroupMembership.status == "active", Role.key != SUPERADMIN))
+
+
+def effective_roles():
+    return select(PersonRole.person_id, PersonRole.role_id).union(inherited_roles()).subquery()
+
+
+def _effective(db, person_id):
+    assignments = effective_roles()
+    return list(db.scalars(select(Role).join(assignments, assignments.c.role_id == Role.id)
+                           .where(assignments.c.person_id == person_id).order_by(Role.name_key)))
+
+
 def _account_roles(db, user_id):
     if user_id is None:
         return []
@@ -95,7 +115,7 @@ def _account_roles(db, user_id):
 
 
 def load_roles(db: Session, person_id: int | None, *, user_id: int | None = None) -> list[RoleView]:
-    roles = _person_roles(db, person_id) if person_id is not None else _account_roles(db, user_id)
+    roles = _effective(db, person_id) if person_id is not None else _account_roles(db, user_id)
     return [get_role_view(role) for role in roles]
 
 
@@ -110,7 +130,7 @@ def _aggregate(roles):
 
 def load_grants(db: Session, person_id: int | None, *, user_id: int | None = None) -> list[Grant]:
     if person_id is not None:
-        return _aggregate(_person_roles(db, person_id))
+        return _aggregate(_effective(db, person_id))
     return [grant for grant in _aggregate(_account_roles(db, user_id)) if grant.scope == "global"]
 
 
@@ -132,9 +152,10 @@ def scopes_for(db: Session, person_id: int | None, permission: str, *, user_id: 
             .where(User.id == user_id, User.person_id.is_(None), Role.key != SUPERADMIN,
                    RoleGrant.permission == permission, RoleGrant.scope == "global").limit(1))
         return {"global"} if entry is not None else set()
-    rows = db.execute(select(Role.key, RoleGrant.scope).join(PersonRole, PersonRole.role_id == Role.id)
+    assignments = effective_roles()
+    rows = db.execute(select(Role.key, RoleGrant.scope).join(assignments, assignments.c.role_id == Role.id)
                       .outerjoin(RoleGrant, and_(RoleGrant.role_id == Role.id, RoleGrant.permission == permission))
-                      .where(PersonRole.person_id == person_id,
+                      .where(assignments.c.person_id == person_id,
                              or_(Role.key == SUPERADMIN, RoleGrant.scope.in_(allowed)))).all()
     if any(key == SUPERADMIN for key, _ in rows):
         return {"global"}
@@ -246,8 +267,8 @@ def require_can_manage_person(db, actor_person_id: int | None, target_person_id:
 def get_person_access(db, person_id) -> PersonAccessView:
     if db.get(Person, person_id) is None:
         raise HTTPException(404, "Person not found")
-    roles = _person_roles(db, person_id)
-    return PersonAccessView(person_id=person_id, role_ids=[r.id for r in roles],
+    roles = _effective(db, person_id)
+    return PersonAccessView(person_id=person_id, role_ids=[r.id for r in _person_roles(db, person_id)],
                             roles=[get_role_view(r) for r in roles], effective_permissions=_aggregate(roles))
 
 
@@ -304,7 +325,8 @@ def delete_role(db, actor, role_id):
     require_global(db, actor.person_id, "roles.delete", user_id=actor.user_id)
     role = _require_custom_role(db, role_id)
     _has_ceiling(db, actor.person_id, role.grants, actor_user_id=actor.user_id)
-    if (db.scalar(select(PersonRole.person_id).where(PersonRole.role_id == role_id).limit(1)) is not None
+    if (db.scalar(select(GroupAccessRole.group_id).where(GroupAccessRole.role_id == role_id).limit(1)) is not None
+            or db.scalar(select(PersonRole.person_id).where(PersonRole.role_id == role_id).limit(1)) is not None
             or db.scalar(select(AccountRole.user_id).where(AccountRole.role_id == role_id).limit(1)) is not None):
         raise HTTPException(409, "Remove this role from people and accounts before deleting it")
     AuditDAO(db).record("access_role", role_id, "delete", actor_user_id=actor.user_id)
@@ -398,3 +420,56 @@ def set_standalone_roles(db, actor, user_id: int, ids: list[int]) -> StandaloneA
                             {"role_ids_before": sorted(before), "role_ids_after": sorted(after)}, actor_user_id=actor.user_id)
     _commit(db)
     return get_standalone_access(db, user_id)
+
+
+def require_group_admin(db, actor):
+    if not is_superadmin(db, actor.person_id):
+        raise HTTPException(403, "Only a Superadmin can manage group access roles")
+
+
+def assign_group_access(db, actor, group_id, ids):
+    from src.app.groups.models.database.models import Group
+    lock_access_changes(db)
+    require_group_admin(db, actor)
+    group = db.get(Group, group_id)
+    if not group:
+        raise HTTPException(404, "Group not found")
+    before = set(db.scalars(select(GroupAccessRole.role_id).where(GroupAccessRole.group_id == group_id)))
+    after = set(ids)
+    if after - before and group.status != "active":
+        raise HTTPException(409, "Restore the group before assigning roles")
+    if after != set(db.scalars(select(Role.id).where(Role.id.in_(after), Role.key != SUPERADMIN))):
+        raise HTTPException(422, "Unknown role or Superadmin assignment")
+    for rid in before - after:
+        db.delete(db.get(GroupAccessRole, (group_id, rid)))
+    for rid in after - before:
+        db.add(GroupAccessRole(group_id=group_id, role_id=rid))
+    if before != after:
+        AuditDAO(db).record("group_access", group_id, "assign_roles",
+                            {"role_ids_before": sorted(before), "role_ids_after": sorted(after)},
+                            actor_user_id=actor.user_id)
+    _commit(db)
+    return {"role_ids": sorted(after)}
+
+
+@event.listens_for(Session, "before_flush")
+def protect_access_membership(db, context, instances):
+    # Also cover changes through ministries, imports and other ORM writers.
+    from src.app.groups.models.database.models import Group, GroupMembership
+    groups = set()
+    for obj in db.new | db.dirty | db.deleted:
+        if isinstance(obj, GroupMembership):
+            groups.add(obj.group_id)
+            groups.update(inspect(obj).attrs.group_id.history.deleted)
+        elif isinstance(obj, Group) and (obj in db.deleted or inspect(obj).attrs.status.history.has_changes()):
+            groups.add(obj.id)
+    groups.discard(None)
+    if not groups:
+        return
+    lock_access_changes(db)
+    if db.scalar(select(GroupAccessRole.group_id).where(GroupAccessRole.group_id.in_(groups)).limit(1)) is None:
+        return
+    uid = db.info.get("notification_actor")
+    actor = db.get(User, uid) if uid else None
+    if not actor or not actor.enabled or not is_superadmin(db, actor.person_id):
+        raise HTTPException(403, "Only a Superadmin can change membership or status of a group granting access")
