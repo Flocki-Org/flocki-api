@@ -1,0 +1,2 @@
+ALTER TABLE saved_people_views ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE saved_people_views FROM PUBLIC;
