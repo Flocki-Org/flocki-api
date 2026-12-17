@@ -187,21 +187,30 @@ def test_notification_only_recipient_is_scoped_to_delivery(sample):
         api.notice_detail(eid, db, recipient)
 
 
-def test_elder_gains_view_only_on_reseed(sample):
+@pytest.mark.parametrize("role_key", ["elder", "deacon"])
+def test_office_role_gains_view_only_on_reseed(sample, role_key):
     from src.app.access.service import bootstrap_superadmin
     db, actor, f = sample
-    db.add(Role(id=10, key="elder", name="Elder", name_key="elder", system=True))
+    db.add(Role(id=10, key=role_key, name=role_key.title(), name_key=role_key, system=True))
     db.add(PersonRole(person_id=3, role_id=10))
-    elder = User(id=3, person_id=3)
-    db.add(elder)
+    officeholder = User(id=3, person_id=3)
+    db.add(officeholder)
     db.commit()
     actor.password = "test-only"
     db.get(Role, 1).bootstrap_complete = True
     bootstrap_superadmin(db, actor.id)
     db.commit()
-    assert api.visible(db, elder)
-    assert not api.has(db, elder, "people_flows.progress")
-    assert not api.has(db, elder, "people_flows.manage")
+    assert api.has(db, officeholder, "people.view")
+    assert api.has(db, officeholder, "people_flows.view")
+    assert api.listing(db, officeholder)[0]["id"] == f["id"]
+    assert len(api.board(f["id"], "", None, 0, db, officeholder)["columns"]) == 4
+    with pytest.raises(HTTPException) as exc:
+        api.enrol(f["id"], Enrol(person=2, revision=2, command=uuid4()), db, officeholder)
+    assert exc.value.status_code == 403
+    with pytest.raises(HTTPException) as exc:
+        api.edit(Definition(name="Not allowed", steps=[dict(name="Start")]), None, db, officeholder)
+    assert exc.value.status_code == 403
+    assert not api.has(db, officeholder, "people.sensitive_view")
 
 
 def test_group_only_notice_revoked_when_membership_ends(sample):
