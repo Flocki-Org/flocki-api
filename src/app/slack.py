@@ -66,8 +66,12 @@ def setting(name):
 def slack(c, method, **payload):
     token = Fernet(setting("KEY")).decrypt(c["token"].encode()).decode()
     try:
-        response = requests.post("https://slack.com/api/"+method, timeout=6, allow_redirects=False,
-                                 headers={"Authorization":"Bearer "+token}, json=payload)
+        url = "https://slack.com/api/"+method
+        headers = {"Authorization":"Bearer "+token}
+        if method in {"users.list", "users.conversations", "conversations.info", "conversations.members"}:
+            response = requests.get(url, timeout=6, allow_redirects=False, headers=headers, params=payload)
+        else:
+            response = requests.post(url, timeout=6, allow_redirects=False, headers=headers, json=payload)
         if response.status_code == 429:
             raise HTTPException(429, "Slack busy", headers={"Retry-After":response.headers.get("Retry-After","60")})
         result = response.json()
@@ -150,6 +154,10 @@ def save(data:Config, db=DB, actor=Actor):
     admin(db,actor)
     c=read(db,lock=True)
     check(c,"Connect first")
+    if data.enabled:
+        for key in ("PRODUCER_KEY","CONSUMER_KEY"):
+            check(len(setting(key))>=32,"Slack signing keys are missing",503)
+        check(setting("WEB_ORIGIN").startswith("https://"),"Set HTTPS web origin",503)
     check(len(set((r.owner,r.kind) for r in data.routes))==len(data.routes),"Duplicate routing rule")
     for r in data.routes:
         check(r.private or r.channel,"Choose a channel")
@@ -198,6 +206,7 @@ def change(op:str, data:dict, db=DB, actor=Actor):
         slack(c,"auth.revoke")
         put(db,"config",{})
     elif op=="test" and c:
+        check(data.get("channel") in directory(db,actor)["channels"],"Unavailable channel",422)
         slack(c,"chat.postMessage",channel=data["channel"],text="Flocki test message")
     elif op=="review" and c:
         r=Route.model_validate(data)
@@ -212,6 +221,7 @@ def change(op:str, data:dict, db=DB, actor=Actor):
             check(member in directory(db,actor)["members"] and db.get(User,user),"Account unavailable")
             check(not any(x.data.get("install")==c["install"] and x.data.get("member")==member and x.key!=key
                           for x in db.scalars(select(State).where(State.key.like("link:%")))),"Already linked")
+            check(not read(db,"mute:"+str(user)).get("value"),"Direct messages disabled",422)
             code=secrets.token_hex(10)
             slack(c,"chat.postMessage",channel=member,text="Enter this code in Flocki Slack settings: "+code)
             put(db,key,dict(uid=user,install=c["install"],member=member,expires=time.time()+600,
@@ -300,7 +310,7 @@ def publish(db,c,j):
     data=j.data
     origin=setting("WEB_ORIGIN").rstrip("/")
     if j.kind=="plan":
-        plan=db.get(EventOccurrence,j.target)
+        plan=db.get(EventOccurrence,j.target,with_for_update=True)
         if not current(plan,data["digest"]) or read(db,"latest:"+str(j.target)).get("id")!=j.id:
             return "obsolete"
         owner="group:"+str(plan.worship_team_group_id)
@@ -339,7 +349,9 @@ def publish(db,c,j):
     if j.kind=="comment":
         from src.app.people_flows.models import CardComment
         item=db.get(CardComment,data["comment"])
-        if not item or "comments" not in fields or prior.get("version")!=run.version or prior.get("install")!=c["install"]:
+        if not share_available(db,run) or not item or "comments" not in fields or prior.get("version")!=run.version or prior.get("install")!=c["install"]:
+            return "obsolete"
+        if prior.get("job") and db.get(Job,prior["job"]).data["generation"]!=c["generation"]:
             return "obsolete"
         for msg in prior["messages"]:
             if msg["channel"] in channels:
