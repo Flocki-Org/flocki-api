@@ -16,7 +16,9 @@ from src.app.access.service import bootstrap_superadmin
 from src.app.church.routers import church
 from src.app.church.demo_logo import install_demo_logo
 from src.app.config import settings
-from src.app.database import SessionLocal, init_db, running_on_render
+from src.app.database import SessionLocal, engine, init_db, running_on_render
+from src.app.domain_events import dispatch as domain_dispatch
+from src.app.domain_events.registry import seed_catalogue
 from src.app.images.routers import image
 from src.app.media.routers import media
 from src.app.customfields.routers import customField
@@ -92,6 +94,7 @@ async def lifespan(app: FastAPI):
     with SessionLocal() as db:
         seed_dev_admin(db)
         bootstrap_superadmin(db)
+        seed_catalogue(db)
         db.commit()
     try:
         with SessionLocal.begin() as db:
@@ -100,6 +103,8 @@ async def lifespan(app: FastAPI):
         logger.exception("Could not install demo branding. Will retry on next startup.")
     logger.info("Startup complete")
     stop_lyrics, lyric_task = lyric_index.start()
+    stop_domain = asyncio.Event()
+    domain_task = asyncio.create_task(domain_dispatch.run(stop_domain, domain_dispatch.make_engine(engine.url)))
     stop_slack = asyncio.Event()
     slack_task = asyncio.create_task(run_outbox(stop_slack)) if os.getenv("FLOCKI_SLACK_KEY") else None
     try:
@@ -107,6 +112,8 @@ async def lifespan(app: FastAPI):
     finally:
         stop_lyrics.set()
         lyric_task.cancel()
+        stop_domain.set()
+        await domain_task
         if slack_task:
             stop_slack.set()
             await slack_task
@@ -144,6 +151,8 @@ app.include_router(global_search.router)
 app.include_router(notifications.router)
 from src.app.slack import router as slack_router, run_outbox
 app.include_router(slack_router)
+from src.app.domain_events.router import router as domain_notification_router
+app.include_router(domain_notification_router)
 app.include_router(people_flows.router)
 app.include_router(profile.router)
 app.include_router(household.router)

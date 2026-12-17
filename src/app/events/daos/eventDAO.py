@@ -5,6 +5,7 @@ from fastapi import Depends
 from sqlalchemy import and_, case, distinct, func, or_, select
 from sqlalchemy.orm import joinedload
 
+from src.app.domain_events import registry as domain_events
 from src.app.church.models.database.models import Church
 from src.app.database import SessionLocal, get_db
 from src.app.events.models.database import models
@@ -133,8 +134,10 @@ class EventDAO:
 
     def add_series(self, series):
         self.db.add(series)
-        self.db.commit()
-        return self.get_series(series.id)
+        self.db.flush()
+        domain_events.publish(self.db, "calendar.event_created", entity_id=series.id,
+                actor_id=series.created_by_user_id, scope_id=series.group_id)
+        return series
 
     def save_series(self, series):
         series.updated_at = datetime.now()

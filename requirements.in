@@ -3,8 +3,11 @@ uvicorn
 pydantic[email]
 pydantic-settings
 fastapi-pagination
-sqlalchemy
+sqlalchemy[asyncio]
 psycopg2-binary
+psycopg[binary]
+aiosqlite
+httpx
 boto3
 openpyxl
 python-multipart

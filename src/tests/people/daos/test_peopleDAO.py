@@ -883,3 +883,19 @@ def test_find_all_people_with_anniversary_before_date_in_the_following_year(mock
     assert len(people) == 2
     assert people[0].id == new_person_nov_15.id
     assert people[1].id == new_person_jan_23.id
+
+
+def test_person_creation_rolls_back_if_event_cannot_be_written(test_db, monkeypatch):
+    from src.app.domain_events import registry
+
+    def publish(session, kind, **ids):
+        assert kind == "person.created"
+        assert ids["actor_id"] == 6 and ids["scope_id"] is None
+        assert session.get(Person, ids["entity_id"]).first_name == "Rollback"
+        raise RuntimeError("event insert failed")
+
+    monkeypatch.setattr(registry, "publish", publish)
+    with pytest.raises(RuntimeError, match="event insert failed"):
+        peopleDAO.create_person(models.Person(first_name="Rollback"), actor_user_id=6)
+    peopleDAO.db.rollback()
+    assert peopleDAO.db.query(Person).filter_by(first_name="Rollback").count() == 0

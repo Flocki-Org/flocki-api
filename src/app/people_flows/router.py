@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, Response, Query
 from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
 
+from src.app.domain_events import registry as domain_events
 from src.app.database import get_db
 from src.app.sermons.access import get_sermon_actor
 from .models import Flow, Step, Run, Entry, Revision, CardComment
@@ -264,6 +265,7 @@ def record(db, actor, data, fid=None, rid=None):
     check(f.revision == data.revision)
     order = steps(db, f)
     previous = run.step if run else None
+    previous_owner = (run.assignee or db.get(Step, run.step).owner) if run else None
     if run:
         if isinstance(data, Assignment):
             check(run.status == "active" and run.version == data.version)
@@ -298,6 +300,16 @@ def record(db, actor, data, fid=None, rid=None):
     capture(db, "task", run.id, version=run.version, revision=f.revision, done=op in ("advance", "complete"))
     for uid in sorted(recipients):
         capture(db, "step_notice", run.id, version=run.version, revision=f.revision, entry=event.id, recipient=uid)
+    owner = run.assignee or step.owner
+    kind = {
+        "enrol": "people_flow.enrolled",
+        "advance": "people_flow.task_advanced",
+        "complete": "people_flow.task_completed",
+        "assign": "people_flow.task_assigned" if owner != previous_owner else None,
+    }.get(op)
+    if kind:
+        scope_id = int(owner.split(":")[1]) if owner and owner.startswith("group:") else None
+        domain_events.publish(db, kind, entity_id=run.id, actor_id=actor.id, scope_id=scope_id)
     db.commit()
     return result
 

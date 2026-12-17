@@ -55,6 +55,7 @@ REVISIONS = (
     "030_group_access_roles",
     "031_flow_tasks",
     "032_slack_outbox",
+    "033_domain_notifications",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"

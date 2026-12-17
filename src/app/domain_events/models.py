@@ -1,0 +1,59 @@
+"""Persistent catalogue, event envelopes and notification delivery records."""
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
+
+from src.app.database import Base
+from src.app.notifications.models import now
+
+
+class DomainEventType(Base):
+    __tablename__ = "domain_event_types"
+    key = Column(String(64), primary_key=True)
+    label = Column(String(120), nullable=False)
+    scope_kind = Column(String(16), nullable=False)
+
+
+class Rule(Base):
+    __tablename__ = "domain_notification_rules"
+    id = Column(Integer, primary_key=True)
+    event_type = Column(String(64), ForeignKey("domain_event_types.key"), nullable=False)
+    scope_id = Column(Integer, nullable=True)
+    target_kind = Column(String(12), nullable=False)
+    target_id = Column(String(64), nullable=False)
+    enabled = Column(Boolean, default=True, nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at = Column(DateTime, default=now, nullable=False)
+    updated_at = Column(DateTime, default=now, onupdate=now, nullable=False)
+    __table_args__ = (Index("ix_domain_rules_type_enabled", "event_type", "enabled"),)
+
+
+class DomainEvent(Base):
+    __tablename__ = "domain_events"
+    id = Column(Integer, primary_key=True)
+    event_type = Column(String(64), ForeignKey("domain_event_types.key"), nullable=False)
+    entity_id = Column(Integer, nullable=False)
+    actor_id = Column(Integer)
+    scope_id = Column(Integer)
+    created_at = Column(DateTime, default=now, nullable=False)
+    rule_cursor = Column(Integer, default=0, nullable=False)
+    dispatched_at = Column(DateTime)
+    __table_args__ = (Index("ix_domain_events_pending", "dispatched_at", "id"),)
+
+
+class Delivery(Base):
+    __tablename__ = "domain_notification_deliveries"
+    id = Column(Integer, primary_key=True)
+    event_id = Column(Integer, ForeignKey("domain_events.id", ondelete="CASCADE"), nullable=False)
+    rule_id = Column(Integer)
+    target_kind = Column(String(12), nullable=False)
+    target_id = Column(String(64), nullable=False)
+    status = Column(String(16), default="pending", nullable=False)
+    next_attempt = Column(DateTime, default=now, nullable=False)
+    attempts = Column(Integer, default=0, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("event_id", "target_kind", "target_id"),
+        Index("ix_domain_deliveries_due", "status", "next_attempt", "id"),
+    )
+
+
+# Avoid an ambiguous SQLAlchemy class registry alongside Calendar's EventType.
+EventType = DomainEventType

@@ -284,8 +284,12 @@ def test_sermon_series_conflict_and_stale_edits_preserve_saved_sermon(portal):
     assert client.get(url, headers=admin).json()["title"] == "Hope renewed"
 
 
-def test_sermon_marked_share_ready_keeps_private_notes_and_image_authorized(portal):
+def test_sermon_marked_share_ready_keeps_private_notes_and_image_authorized(portal, monkeypatch):
+    from src.app.domain_events import registry
     from src.app.sermons import router
+
+    emitted = []
+    monkeypatch.setattr(registry, "publish", lambda db, kind, **ids: emitted.append((kind, ids)))
 
     client, _, _, _ = portal
     client.app.include_router(router.router)
@@ -298,6 +302,9 @@ def test_sermon_marked_share_ready_keeps_private_notes_and_image_authorized(port
     assert notes.status_code == 200 and notes.headers["cache-control"] == "private, no-store"
     status = client.request("PUT", url + "/share-status", headers=admin, json={"ready": True})
     assert status.status_code == 200 and status.json()["share_ready"]
+    assert client.request("PUT", url + "/share-status", headers=admin, json={"ready": True}).status_code == 200
+    assert [key for key, _ in emitted] == ["sermon.created", "sermon.share_ready"]
+    assert all(ids["entity_id"] == created.json()["id"] and ids["scope_id"] is None for _, ids in emitted)
     assert "Local-only material" not in status.text
     assert client.get(url + "/image", headers=admin).status_code == 404
     for suffix in ("", "/private-notes", "/image"):
@@ -417,7 +424,7 @@ def test_elvanto_http_responses_expose_only_public_import_messages(portal, monke
         dao.add_error("sample", "person", "legacy-public", missing_name, {})
         session.commit()
 
-    def validation_failure(self, source, record):
+    def validation_failure(self, source, record, *, actor_user_id=None):
         # Only the enum reason controls public output, even if an exception
         # renders as an unrelated, otherwise approved message.
         class NoisyValidationError(ImportRowError):

@@ -221,7 +221,7 @@ class PeopleService:
                 self.household_DAO.remove_person_from_household(self.household_DAO.get_household_by_id(household_id),
                                                                 personToUpdate)
 
-    def create_person(self, person: CreatePerson, create_login: Union[bool, None] = False):
+    def create_person(self, person: CreatePerson, create_login: Union[bool, None] = False, *, actor_user_id=None):
         self.validate_households(person.household_ids)
         # validate address ids
         self.validate_addresses(person.addresses)
@@ -239,7 +239,7 @@ class PeopleService:
         if new_person.registered_date is None:
             new_person.registered_date = DateUtils.get_current_datetime()
 
-        created_person = self.peopleDAO.create_person(new_person, image_entity)
+        created_person = self.peopleDAO.create_person(new_person, image_entity, actor_user_id=actor_user_id)
         if person.household_ids is not None:
             self.add_person_to_households(created_person, person.household_ids)
         self._apply_new_person_links(created_person, person)

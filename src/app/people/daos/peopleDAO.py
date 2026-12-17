@@ -8,6 +8,7 @@ from fastapi_pagination import Page, Params
 
 from sqlalchemy.orm import selectinload
 
+from src.app.domain_events import registry as domain_events
 from src.app.database import get_db, SessionLocal
 from src.app.people.daos.peopleQuery import apply_people_filters, exclude_closed_records, month_day_filter
 from src.app.people.models.database import models
@@ -74,11 +75,9 @@ class PeopleDAO:
 
     # TODO figure out what to do with household_entities
     # TODO create person should be responsible for creating social media links as well as household entities so rollback can happen in one method
-    def create_person(self, new_person, image_entity=None):
-
+    def create_person(self, new_person, image_entity=None, *, actor_user_id=None):
         self.db.add(new_person)
-        self.db.commit()
-        self.db.refresh(new_person)
+        self.db.flush()
 
         if image_entity is not None:
             person_image = PersonImage(
@@ -87,9 +86,11 @@ class PeopleDAO:
                 created=datetime.now(),
             )
             self.db.add(person_image)
-            self.db.commit()
-            self.db.refresh(new_person)
 
+        domain_events.publish(self.db, "person.created", entity_id=new_person.id,
+                actor_id=actor_user_id, scope_id=None)
+        self.db.commit()
+        self.db.refresh(new_person)
         return new_person
 
     def add_person_image(self, personToUpdate, image_entity):

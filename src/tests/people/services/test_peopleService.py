@@ -542,7 +542,7 @@ def test_create_person(mock_validate_households, mock_validate_addresses, mock_v
     mock_get_current_datetime.assert_called_once()
     mock_add_person_to_households.assert_called_once()
     mock_create_person.assert_called_once()
-    mock_create_person.assert_called_with(create_entity, image_to_link)
+    mock_create_person.assert_called_with(create_entity, image_to_link, actor_user_id=None)
     mock_create_person_from_person_entity.assert_called_once()
     mock_add_person_to_households.assert_called_once()
     mock_add_person_to_households.assert_called_with(created_person, [1,2])
