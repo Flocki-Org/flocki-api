@@ -23,3 +23,4 @@ def import_all_models() -> None:
     from src.app.sermons import models as sermon_models  # noqa: F401
     from src.app.users.models.database import models as user_models  # noqa: F401
     from src.app.worship.models.database import models as worship_models  # noqa: F401
+    from src.app.people_flows import models as flow_models  # noqa: F401

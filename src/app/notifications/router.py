@@ -124,6 +124,9 @@ def audiences(db, actor, service):
         return target_cache[key]
 
     def lookup(kind, id, action):
+        if kind == "flow_entry":
+            from src.app.people_flows.service import resolve_entry
+            return resolve_entry(db, actor, id)
         if kind in specs:
             model, permission, name, route = specs[kind]
             if "global" not in scopes(permission):
@@ -178,6 +181,7 @@ def audiences(db, actor, service):
 
 
 TITLES = {
+    "flow_entered": "Entered a People Flow step",
     "service_created": "New service", "service_final": "Service plan marked final",
     "service_final_updated": "Final service plan updated", "event_created": "New calendar event",
     "rescheduled": "Schedule changed", "cancelled": "Cancelled", "restored": "Back on the calendar",
@@ -214,7 +218,7 @@ def inbox(before: int | None = Query(None, gt=0), limit: int = Query(20, ge=1, l
             cursor = items[-1]["id"]
             break
         label, link = result
-        items.append({"id": item.id, "section": SECTIONS[item.section][0], "title": TITLES[item.kind],
+        items.append({"id": item.id, "section": "People Flows" if item.section == "people_flows" else SECTIONS[item.section][0], "title": TITLES[item.kind],
                       "detail": label, "path": link, "created_at": item.created_at.replace(tzinfo=timezone.utc),
                       "read": item.read_at is not None})
     return {"items": items, "unread_count": unread_count, "next_before": cursor}

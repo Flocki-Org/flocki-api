@@ -31,6 +31,7 @@ INDEPENDENT = {
     "src.app.events.routers.planning_songs",
     "src.app.sermons.router",
     "src.app.notifications.router",
+    "src.app.people_flows.router",
     "src.app.access.router",
     "src.app.groups.member_maps",
     "src.app.users.routers.account",
@@ -97,8 +98,6 @@ def rule(method: str, path: str, module: str) -> str | None:
         return "people.lookup" if path.endswith("people") else "groups.lookup"
     if path == "/access/audit" and method == "GET":
         return "audit.view"
-    if path in {"/people/directory/views", "/people/directory/views/{view_id}", "/people/directory/export"}:
-        return "people.view"
     root = path.strip("/").split("/")[0]
     entity = ROOT_ENTITIES.get(root)
     action = ACTIONS.get(method)
