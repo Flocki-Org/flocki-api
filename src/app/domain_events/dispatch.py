@@ -1,0 +1,279 @@
+"""Async event fan-out and delivery. No per-event tasks or thread executor."""
+import asyncio
+import logging
+from datetime import timedelta
+from types import SimpleNamespace
+
+from sqlalchemy import delete, exists, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from src.app.domain_events.models import Delivery, DomainEvent, Rule
+from src.app.domain_events.registry import CATALOG
+from src.app.notifications.models import Notice, now
+
+log = logging.getLogger(__name__)
+POLL_SECONDS = 30
+EVENT_BATCH = 20
+RULE_BATCH = 50
+SEND_BATCH = 20
+MAX_ATTEMPTS = 3
+RETRY_SECONDS = 180
+AUDIENCES = {"group": "person", "role": "person",
+             "slack_dm_group": "slack_dm", "slack_dm_role": "slack_dm"}
+
+
+def make_engine(url):
+    if url.get_backend_name() == "sqlite":
+        return create_async_engine(url.set(drivername="sqlite+aiosqlite"))
+    # Session and transaction-pooler endpoints both work without prepared statements.
+    return create_async_engine(url.set(drivername="postgresql+psycopg"), pool_size=1,
+                               max_overflow=0, pool_pre_ping=True,
+                               connect_args={"prepare_threshold": None})
+
+
+def inbox_target(db, actor, event, lookup):
+    """Resolve with the current domain's own rules, not the rule author's grants."""
+    from src.app.events.permissions import active_groups, grant_scopes
+    from src.app.people_flows.models import Run
+
+    definition = CATALOG.get(event.event_type)
+    if not definition or not actor.enabled:
+        return None
+    if definition.target_type:
+        return lookup(definition.target_type, event.entity_id, definition.legacy_kind or event.event_type)
+    if "global" not in grant_scopes(db, actor, definition.permission):
+        return None
+    if event.scope_id is not None and event.scope_id not in active_groups(db, actor):
+        return None
+    if not db.get(Run, event.entity_id):
+        return None
+    return None, "/people/flows"
+
+
+def visible_to_recipient(db, user_id, event):
+    from src.app.events.daos.eventDAO import EventDAO
+    from src.app.events.services.eventService import EventService
+    from src.app.notifications.router import audiences
+    from src.app.users.models.database.models import User
+
+    user = db.get(User, user_id)
+    if not user:
+        return False
+    lookup = audiences(db, user, EventService(EventDAO(db)))
+    return bool(inbox_target(db, user, event,
+                             lambda kind, pk, action: lookup(SimpleNamespace(target_type=kind, target_id=pk, kind=action))))
+
+
+def deliver_inbox(db, user_id, event):
+    if not visible_to_recipient(db, user_id, event):
+        return "blocked"
+    definition = CATALOG[event.event_type]
+    if definition.legacy_kind:
+        legacy_kinds = ("event_created", "service_created") if event.event_type == "calendar.event_created" else (definition.legacy_kind,)
+        # Don't double-notify a person who already received the built-in subscription.
+        recent = db.scalar(select(Notice.id).where(
+            Notice.user_id == user_id, Notice.kind.in_(legacy_kinds),
+            Notice.target_type == definition.target_type, Notice.target_id == event.entity_id,
+            Notice.created_at >= event.created_at - timedelta(seconds=2),
+            Notice.created_at <= event.created_at + timedelta(seconds=2)).limit(1))
+        if recent:
+            return "skipped"
+    db.add(Notice(user_id=user_id, section=definition.section, kind=event.event_type,
+                  target_id=event.id, target_type="domain_event"))
+    return "sent"
+
+
+def slack_destination(db, scope_id, channel):
+    from src.app.domain_events.router import configured_channel_routes
+    from src.app.people_flows.service import eligible
+    from src.app.slack import links, read
+
+    cfg = read(db)
+    if not cfg.get("enabled") or not cfg.get("token") or not cfg.get("bot"):
+        return None
+    routes = [
+        mapping for mapping in configured_channel_routes(db, cfg)
+        if mapping["channel"] == channel and (scope_id is None or mapping["owner"] == f"group:{scope_id}")
+    ]
+    if not routes:
+        return None
+    strict_owners = {mapping["owner"] for mapping in routes if mapping["trusted_only"]}
+    if not strict_owners:
+        return cfg, None
+    mapping = links(db, cfg)
+    # A trusted mapping covers the currently eligible group/role membership.
+    # When several strict owners share an unscoped channel, everyone must be
+    # trusted by every applicable mapping; a relaxed sibling cannot weaken it.
+    trust = set.intersection(*({mapping[uid] for uid in eligible(db, [owner], assignment=False)
+                                if uid in mapping} for owner in strict_owners))
+    return (cfg, trust) if trust else None
+
+
+def slack_dm_destination(db, user_id, event):
+    from src.app.domain_events.router import dm_member
+    from src.app.slack import read
+
+    config = read(db)
+    if not config.get("enabled") or not config.get("token"):
+        return None
+    member = dm_member(db, user_id, config)
+    return (config, member) if member and visible_to_recipient(db, user_id, event) else None
+
+
+def matching_rules(event, *, after=0):
+    # An explicit subscription starts when configured. It never replays historic events.
+    return select(Rule).where(
+        Rule.id > after, Rule.event_type == event.event_type, Rule.enabled.is_(True),
+        Rule.updated_at <= event.created_at,
+        or_(Rule.scope_id.is_(None), Rule.scope_id == event.scope_id),
+    ).order_by(Rule.id)
+
+
+def audience_targets(db, rule, *, after):
+    from src.app.domain_events.router import dm_targets, may_dispatch_rule, recipient_user_ids
+
+    if not may_dispatch_rule(db, rule):
+        return [], None
+    people = recipient_user_ids(db, rule, after=after, limit=RULE_BATCH)
+    next_cursor = people[-1] if len(people) == RULE_BATCH else None
+    if AUDIENCES[rule.target_kind] == "slack_dm":
+        # Only queue currently linked/opted-in members; verify again at send.
+        return [r["id"] for r in dm_targets(db, [{"id": str(uid)} for uid in people])], next_cursor
+    return [str(uid) for uid in people], next_cursor
+
+
+async def fan_out_one(session):
+    event = await session.scalar(select(DomainEvent).where(DomainEvent.dispatched_at.is_(None))
+                                 .order_by(DomainEvent.id).limit(1).with_for_update(skip_locked=True))
+    if not event:
+        return False
+    rules = list(await session.scalars(matching_rules(event, after=event.rule_cursor).limit(RULE_BATCH)))
+    rows = []
+
+    def add_targets(rule, kind, ids):
+        rows.extend({"event_id": event.id, "rule_id": rule.id, "target_kind": kind, "target_id": target}
+                    for target in ids)
+
+    for rule in rules:
+        kind = AUDIENCES.get(rule.target_kind)
+        if kind:
+            after = (event.audience_cursor or 0) if rule.id == event.audience_rule_id else 0
+            targets, resume = await session.run_sync(audience_targets, rule, after=after)
+            add_targets(rule, kind, targets)
+            event.audience_rule_id = rule.id if resume is not None else None
+            event.audience_cursor = resume
+            if resume is None:
+                event.rule_cursor = rule.id
+            # Bound each transaction to at most one page of group/role recipients.
+            break
+        add_targets(rule, rule.target_kind, [rule.target_id])
+        event.rule_cursor = rule.id
+    else:
+        if len(rules) < RULE_BATCH:
+            event.dispatched_at = now()
+    if rows:
+        insert = sqlite_insert if session.get_bind().dialect.name == "sqlite" else pg_insert
+        await session.execute(insert(Delivery).values(rows)
+                              .on_conflict_do_nothing(index_elements=[Delivery.event_id, Delivery.target_kind,
+                                                                      Delivery.target_id]))
+    return True
+
+
+def authorized_rule(db, job, event):
+    from src.app.domain_events.router import may_dispatch_rule, rule_contains_user
+
+    # If one overlapping rule was removed, another valid rule can still cover the recipient.
+    criteria = (Rule.target_kind == job.target_kind) & (Rule.target_id == job.target_id)
+    expanded = [rule_kind for rule_kind, delivery_kind in AUDIENCES.items() if delivery_kind == job.target_kind]
+    if expanded:
+        criteria = or_(criteria, Rule.target_kind.in_(expanded))
+    rules = matching_rules(event).where(criteria)
+    return next((rule for rule in db.scalars(rules.execution_options(yield_per=RULE_BATCH))
+                 if may_dispatch_rule(db, rule)
+                 and (rule.target_kind not in AUDIENCES or rule_contains_user(db, rule, int(job.target_id)))), None)
+
+
+async def deliver_one(session, *, at=None):
+    from src.app.domain_events.slack_transport import SlackBlocked, SlackRetry, send_notice
+
+    at = at or now()
+    job = await session.scalar(select(Delivery).join(DomainEvent).where(
+        Delivery.status == "pending", Delivery.next_attempt <= at, DomainEvent.dispatched_at.is_not(None))
+        .order_by(Delivery.next_attempt, Delivery.id).limit(1).with_for_update(of=Delivery, skip_locked=True))
+    if not job:
+        return False
+    event = await session.get(DomainEvent, job.event_id)
+    rule = await session.run_sync(authorized_rule, job, event)
+    if not rule or event.event_type not in CATALOG:
+        job.status = "obsolete"
+    elif job.target_kind == "person":
+        job.status = await session.run_sync(deliver_inbox, int(job.target_id), event)
+    else:
+        try:
+            label = CATALOG[event.event_type].label
+            if job.target_kind == "slack_dm":
+                destination = await session.run_sync(slack_dm_destination, int(job.target_id), event)
+                if not destination:
+                    job.status = "blocked"
+                    return True
+                config, member = destination
+                await send_notice(config, member, label=label, direct_message=True)
+            else:
+                destination = await session.run_sync(slack_destination, rule.scope_id, job.target_id)
+                if not destination:
+                    job.status = "blocked"
+                    return True
+                config, trust = destination
+                await send_notice(config, job.target_id, label=label, trusted_members=trust)
+        except SlackBlocked:
+            job.status = "blocked"
+        except SlackRetry as exc:
+            job.attempts += 1
+            if job.attempts >= MAX_ATTEMPTS:
+                job.status = "failed"
+            else:
+                job.next_attempt = at + timedelta(seconds=max(RETRY_SECONDS, exc.retry_after or 0))
+        else:
+            job.status = "sent"
+    return True
+
+
+async def prune(session):
+    ids = list(await session.scalars(select(DomainEvent.id).where(
+        DomainEvent.dispatched_at < now() - timedelta(days=30),
+        ~exists().where(Delivery.event_id == DomainEvent.id, Delivery.status == "pending"))
+        .order_by(DomainEvent.id).limit(100)))
+    if ids:
+        await session.execute(delete(Notice).where(Notice.target_type == "domain_event", Notice.target_id.in_(ids)))
+        await session.execute(delete(Delivery).where(Delivery.event_id.in_(ids)))
+        await session.execute(delete(DomainEvent).where(DomainEvent.id.in_(ids)))
+
+
+async def run(stop, engine):
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    next_prune = now()
+    try:
+        while not stop.is_set():
+            try:
+                for handler, limit in ((fan_out_one, EVENT_BATCH), (deliver_one, SEND_BATCH)):
+                    for _ in range(limit):
+                        if stop.is_set():
+                            break
+                        async with sessions.begin() as session:
+                            if not await handler(session):
+                                break
+                if not stop.is_set() and now() >= next_prune:
+                    async with sessions.begin() as session:
+                        await prune(session)
+                    next_prune = now() + timedelta(minutes=30)
+            except Exception as exc:
+                # Don't log payloads, credentials or private event details.
+                log.error("Domain notification dispatcher paused until next poll (%s)", type(exc).__name__)
+            try:
+                await asyncio.wait_for(stop.wait(), POLL_SECONDS)
+            except TimeoutError:
+                pass
+    finally:
+        await engine.dispose()

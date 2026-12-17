@@ -25,6 +25,7 @@ ENTITY_LABELS = {
 ACTIONS = {"view": "View", "create": "Create", "edit": "Edit", "delete": "Delete"}
 EXTRAS = {
     "integrations.manage": "Manage integrations",
+    "notifications.manage": "Manage notification rules",
     "people_flows.view": "View People Flows and progress",
     "people_flows.progress": "Enrol and progress people",
     "people_flows.manage": "Manage People Flows and settings",
@@ -54,6 +55,7 @@ EXTRAS = {
     "audit.view": "View administrative audit history",
 }
 SCOPES = {
+    "notifications.manage": ("global", "group"),
     "services.view": ("global", "assigned", "team"),
     "services.edit": ("global", "assigned"),
     "services.finalise": ("global", "assigned"),
@@ -80,7 +82,7 @@ def grant(*keys, scope="global"):
 
 STARTER_ROLES = {
     "superadmin": ("Superadmin", "Full access, including administration and private material.", ()),
-    "elder": ("Elder", "Appoint leaders across groups and ministries.", grant("people.view", "people_flows.view", "people_flows.progress", "people_flows.manage", "groups.view", "people.lookup", "groups.assign_leaders", "departments.view", "departments.assign_leaders")),
+    "elder": ("Elder", "Appoint leaders across groups and ministries.", grant("people.view", "people_flows.view", "people_flows.progress", "people_flows.manage", "groups.view", "people.lookup", "groups.assign_leaders", "departments.view", "departments.assign_leaders") + grant("notifications.manage", scope="group")),
     "deacon": ("Deacon", "Appoint leaders across groups.", grant("people.view", "people_flows.view", "people_flows.progress", "people_flows.manage", "groups.view", "people.lookup", "groups.assign_leaders")),
     "church-office": ("Church Office", "Manage the directory, groups and calendar.", grant(
         "people.view", "people.create", "people.edit",

@@ -2,6 +2,7 @@
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from src.app.domain_events import registry as domain_events
 from src.app.events.models.database.models import EventOccurrence, ServicePlanItem
 from src.app.people.models.database.models import Person
 from src.app.sermons.access import is_admin
@@ -54,6 +55,12 @@ def can_link(actor, sermon):
             or is_unassigned_author(actor, sermon))
 
 
+def save_new_sermon(db, sermon):
+    db.add(sermon)
+    db.flush()
+    domain_events.publish(db, "sermon.created", entity_id=sermon.id, actor_id=sermon.created_by_user_id, scope_id=None)
+
+
 def sync_plan_sermons(db, occurrence, inputs, rows, actor, *, full_editor=False):
     existing_rows = list(db.scalars(select(ServicePlanItem).where(
         ServicePlanItem.occurrence_id == occurrence.id, ServicePlanItem.item_type == "sermon",
@@ -87,8 +94,7 @@ def sync_plan_sermons(db, occurrence, inputs, rows, actor, *, full_editor=False)
                 sermon.revision += 1
         elif any(value is not None for value in fields.values()):
             sermon = Sermon(created_by_user_id=actor.id if actor else None, **fields)
-            db.add(sermon)
-            db.flush()
+            save_new_sermon(db, sermon)
         else:
             continue
         row.sermon_id = sermon.id

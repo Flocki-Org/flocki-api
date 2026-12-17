@@ -183,12 +183,13 @@ def links(db, c):
         State.key.like("link:%"))) if x.data.get("install")==c["install"] and x.data.get("verified")}
 
 
-def inspect_channel(db, c, owner, channel, sensitive=True):
+def inspect_channel(db, c, owner, channel, sensitive=True, *, assignment=None):
     info = slack(c,"conversations.info",channel=channel)["channel"]
-    check(info.get("is_member") and not info.get("is_archived") and not info.get("is_shared")
+    unsafe = ("is_archived", "is_shared", "is_ext_shared", "is_org_shared", "is_pending_ext_shared", "is_im", "is_mpim")
+    check(info.get("is_member") and not any(info.get(flag) for flag in unsafe)
           and (not sensitive or info.get("is_private")), "Channel unavailable or unsafe", 422)
     actual = set(pages(c,"conversations.members","members",channel=channel))-{c["bot"]}
-    return compare(eligible(db,[owner],assignment=sensitive),links(db,c),actual)
+    return compare(eligible(db,[owner],assignment=sensitive if assignment is None else assignment),links(db,c),actual)
 
 
 @router.get("")
@@ -200,6 +201,7 @@ def status(db=DB, actor=Actor):
                   muted=read(db,"mute:"+str(actor.id)).get("value",False))
     if result["manage"]:
         result.update(email_matching=email_matching(c), enabled=c.get("enabled",False), routes=c.get("routes",[]), fields=c.get("fields",{}),
+                      channel_mappings=channel_mappings(c),
                       accounts=links(db,c) if c else {},
                       users={u.id:label(u) for u in db.scalars(select(User).where(User.enabled.is_(True)))},
                       owners={f"{kind}:{x.id}":kind+" · "+x.name for kind,model in
@@ -227,6 +229,71 @@ class Route(BaseModel):
     recipients: list[int] = Field(default_factory=list)
     private: bool = False
     trusted_only: bool | None = None
+
+
+class ChannelMapping(BaseModel):
+    owner: str = Field(pattern=r"^(group|role):[1-9][0-9]{0,9}$")
+    channel: str = Field(pattern=r"^[CG][A-Z0-9]{1,32}$")
+    trusted_only: bool = True
+
+
+class ChannelMappingsInput(BaseModel):
+    mappings: list[ChannelMapping] = Field(max_length=200)
+
+
+def channel_mappings(config):
+    """Read approvals; old task/plan routes are migration input, not new triggers."""
+    if "channel_mappings" in config:
+        return config["channel_mappings"]
+    approvals = {}
+    for route in config.get("routes", []):
+        owner, channel = route.get("owner"), route.get("channel")
+        if route.get("private") or not owner or not channel:
+            continue
+        key = (owner, channel)
+        strict = trusted_only(route) or approvals.get(key, {}).get("trusted_only", False)
+        approvals[key] = dict(owner=owner, channel=channel, trusted_only=strict)
+    return list(approvals.values())
+
+
+def mapped_channel(config, owner, channel):
+    return next((row for row in channel_mappings(config)
+                 if row["owner"] == owner and row["channel"] == channel), None)
+
+
+def validate_mapping_owner(db, owner):
+    kind, raw_id = owner.split(":", 1)
+    pk = int(raw_id)
+    check(pk <= 2_147_483_647, "Choose an active Flocki group or role", 422)
+    row = db.get(Group if kind == "group" else Role, pk)
+    check(row and (kind == "role" or (row.status == "active" and not row.archived_at)),
+          "Choose an active Flocki group or role", 422)
+
+
+@router.post("/settings/channel-mappings")
+def save_channel_mappings(data: ChannelMappingsInput, db=DB, actor=Actor):
+    admin(db, actor)
+    config = read(db, lock=True)
+    check(config.get("install"), "Connect Slack first", 422)
+    check(len({(m.owner, m.channel) for m in data.mappings}) == len(data.mappings),
+          "This group or role is already mapped to that channel", 422)
+    for owner in {m.owner for m in data.mappings}:
+        validate_mapping_owner(db, owner)
+    mappings = [mapping.model_dump() for mapping in data.mappings]
+    # Do not rotate the old task generation or create event routes. Delivery and
+    # existing button callbacks verify the current approval when used.
+    put(db, "config", {**config, "channel_mappings": mappings})
+    db.commit()
+    return {"channel_mappings": mappings}
+
+
+@router.post("/settings/review-mapping")
+def review_channel_mapping(data: ChannelMapping, db=DB, actor=Actor):
+    admin(db, actor)
+    config = read(db)
+    check(config.get("install"), "Connect Slack first", 422)
+    validate_mapping_owner(db, data.owner)
+    return inspect_channel(db, config, data.owner, data.channel, data.trusted_only, assignment=False)
 
 
 class Config(BaseModel):
@@ -363,7 +430,7 @@ def channel_rule(c, kind, owner):
 
 def trusted_only(route):
     value = route.get("trusted_only")
-    return route["kind"] == "task" if value is None else value
+    return route.get("kind") != "plan" if value is None else value
 
 
 def audience(db,c,kind,owner):
@@ -377,7 +444,10 @@ def audience(db,c,kind,owner):
             return []
         if not route["private"]:
             channel=route["channel"]
-            strict = trusted_only(route)
+            approval = mapped_channel(c, owner, channel)
+            if not approval:
+                return []
+            strict = trusted_only(route) or ("channel_mappings" in c and approval["trusted_only"])
             diff=inspect_channel(db,c,owner,channel,kind=="task" and strict)
             if strict and diff["extra"]:
                 raise ChannelMembershipMismatch(channel)
@@ -559,6 +629,8 @@ def interact(db,c,data):
     flow=db.get(Flow,run.flow)
     check(flow.revision==job.data["revision"],"Workflow changed")
     if data.get("button"):
+        if channel.startswith(("C", "G")):
+            check(channel in audience(db, c, "task", owner), "Channel no longer approved", 403)
         check(data["button"]==job.id,"Stale button")
         operation="complete" if len(steps(db,flow))-len(run.credits)==1 else "advance"
         flows.record(db,actor,Move(command=UUID(job.id),version=run.version,

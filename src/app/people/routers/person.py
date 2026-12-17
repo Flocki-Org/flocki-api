@@ -265,7 +265,7 @@ def add_person(create_login: Union[bool, None], person: CreatePerson,
         raise HTTPException(status_code=409, detail="Invite this person from Users & Access after creating their record")
     check_private_write(people_service.peopleDAO.db, current_user, person)
     try:
-        return people_service.create_person(person, create_login)
+        return people_service.create_person(person, create_login, actor_user_id=current_user.user_id)
     except (NoHouseholdExceptionForPersonCreation, UnableToRemoveLeaderFromHouseholdException, NoAddressException,
             NoMediaItemException) as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.args[0])

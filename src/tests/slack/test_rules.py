@@ -116,3 +116,67 @@ def test_task_channel_accepts_an_eligible_subset_but_rejects_outsiders(monkeypat
             slack.audience(None, config, "task", "group:4")
         assert error.value.status_code == 422
         members.remove(outsider)
+
+
+def test_legacy_channel_approvals_keep_every_owner_channel_pair():
+    from src.app import slack
+
+    config = {"routes": [
+        {"owner": "group:1", "kind": "plan", "channel": "C1", "private": False},
+        {"owner": "group:1", "kind": "task", "channel": "C2", "private": False},
+        {"owner": "group:2", "kind": "plan", "channel": "C1", "private": False},
+        {"owner": "role:1", "kind": "task", "channel": "", "private": True},
+    ]}
+    assert slack.channel_mappings(config) == [
+        dict(owner="group:1", channel="C1", trusted_only=False),
+        dict(owner="group:1", channel="C2", trusted_only=True),
+        dict(owner="group:2", channel="C1", trusted_only=False),
+    ]
+    assert slack.channel_mappings({**config, "channel_mappings": []}) == []
+
+
+def test_approving_a_channel_is_not_a_trigger_and_revoking_it_stops_legacy_channel_delivery(monkeypatch):
+    from src.app import slack
+
+    checked = []
+    monkeypatch.setattr(slack, "links", lambda *_: {})
+    monkeypatch.setattr(slack, "eligible", lambda *a, **kw: {1})
+    monkeypatch.setattr(slack, "inspect_channel", lambda *a: checked.append(a[-2]) or {"extra": []})
+    mapping = dict(owner="group:1", channel="C2", trusted_only=True)
+    config = {"channel_mappings": [mapping], "routes": []}
+    assert slack.audience(None, config, "task", "group:1") == []
+    assert checked == []
+    config["routes"] = [dict(owner="group:1", kind="task", channel="C2", private=False)]
+    assert slack.audience(None, config, "task", "group:1") == ["C2"]
+    assert checked == ["C2"]
+    config["channel_mappings"] = []
+    assert slack.audience(None, config, "task", "group:1") == []
+    assert checked == ["C2"]
+
+
+def test_mapping_save_is_separate_from_legacy_trigger_config(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    from src.app import slack
+
+    config = {"install": "demo", "generation": "same", "enabled": True,
+              "routes": [dict(owner="group:1", kind="task", channel="C1", private=False)],
+              "fields": {"5": ["instructions"]}}
+    writes = []
+    checked = []
+    monkeypatch.setattr(slack, "admin", lambda *_: None)
+    monkeypatch.setattr(slack, "read", lambda db, **kw: config)
+    monkeypatch.setattr(slack, "put", lambda db, key, value: writes.append(value))
+    monkeypatch.setattr(slack, "validate_mapping_owner", lambda db, owner: checked.append(owner))
+    db = SimpleNamespace(commit=lambda: None)
+    mapping = slack.ChannelMapping(owner="group:1", channel="C2", trusted_only=True)
+    other = slack.ChannelMapping(owner="group:1", channel="C1", trusted_only=False)
+    payload = slack.ChannelMappingsInput(mappings=[mapping, other])
+    assert slack.save_channel_mappings(payload, db=db, actor=None) == {
+        "channel_mappings": [mapping.model_dump(), other.model_dump()]
+    }
+    assert writes == [{**config, "channel_mappings": [mapping.model_dump(), other.model_dump()]}]
+    assert checked == ["group:1"]
+    with pytest.raises(HTTPException) as error:
+        slack.save_channel_mappings(slack.ChannelMappingsInput(mappings=[mapping, mapping]), db=db, actor=None)
+    assert error.value.status_code == 422

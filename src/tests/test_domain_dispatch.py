@@ -1,0 +1,244 @@
+import asyncio
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from src.app.database import Base
+from src.app.domain_events import dispatch, slack_transport
+from src.app.domain_events.models import Delivery, DomainEvent, EventType, Rule
+from src.app.domain_events.registry import CATALOG, publish, seed_catalogue
+from src.app.model_registry import import_all_models
+from src.app.notifications.models import Notice, now
+from src.app.people.models.database.models import Person
+from src.app.users.models.database.models import User
+
+
+@pytest.fixture
+def database(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'domain.db'}")
+    import_all_models()
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        seed_catalogue(db)
+        seed_catalogue(db)
+        db.add(Person(id=1, first_name="Test"))
+        db.flush()
+        db.add(User(id=1, person_id=1, enabled=True))
+        db.commit()
+    yield engine
+    engine.dispose()
+
+
+def test_canonical_catalogue_and_rollback(database):
+    with Session(database) as db:
+        assert set(db.scalars(select(EventType.key))) == set(CATALOG)
+        publish(db, "person.created", entity_id=1)
+        db.rollback()
+        assert not db.scalar(select(DomainEvent))
+        with pytest.raises(KeyError):
+            publish(db, "unregistered.event", entity_id=1)
+        with pytest.raises(ValueError):
+            publish(db, "person.created", entity_id=1, scope_id=1)
+
+
+def test_older_rules_only_and_duplicate_destinations_act_once(database, monkeypatch):
+    from src.app.domain_events import router
+
+    monkeypatch.setattr(router, "may_dispatch_rule", lambda *_: True)
+    monkeypatch.setattr(dispatch, "deliver_inbox", lambda db, target, event: "sent")
+    monkeypatch.setattr(dispatch, "RULE_BATCH", 1)
+
+    async def verify():
+        engine = dispatch.make_engine(database.url)
+        sessions = async_sessionmaker(engine)
+        stamp = now()
+        async with sessions.begin() as db:
+            db.add_all([
+                Rule(event_type="person.created", target_kind="person", target_id="1", enabled=True,
+                     updated_at=stamp-timedelta(seconds=1)),
+                Rule(event_type="person.created", target_kind="person", target_id="1", enabled=True,
+                     updated_at=stamp-timedelta(seconds=1)),
+                Rule(event_type="person.created", target_kind="person", target_id="2", enabled=True,
+                     updated_at=stamp+timedelta(seconds=1)),
+                DomainEvent(event_type="person.created", entity_id=1, created_at=stamp),
+            ])
+        for _ in range(3):
+            async with sessions.begin() as db:
+                assert await dispatch.fan_out_one(db)
+        async with sessions.begin() as db:
+            assert not await dispatch.fan_out_one(db)
+            assert await dispatch.deliver_one(db)
+            assert not await dispatch.deliver_one(db)
+        async with sessions() as db:
+            delivery, = list(await db.scalars(select(Delivery)))
+            assert (delivery.target_id, delivery.status) == ("1", "sent")
+        await engine.dispose()
+
+    asyncio.run(verify())
+
+
+def test_slack_retry_is_persistent_and_independent_of_inbox(database, monkeypatch):
+    from src.app.domain_events import router
+
+    monkeypatch.setattr(router, "may_dispatch_rule", lambda *_: True)
+    monkeypatch.setattr(dispatch, "slack_destination", lambda *_: ({}, None))
+    monkeypatch.setattr(dispatch, "deliver_inbox", lambda db, target, event: "sent")
+    calls = []
+
+    async def pretend(config, channel, *, label, trusted_members):
+        calls.append((channel, label))
+        raise slack_transport.SlackRetry(240)
+
+    monkeypatch.setattr(slack_transport, "send_notice", pretend)
+
+    async def verify():
+        engine = dispatch.make_engine(database.url)
+        sessions = async_sessionmaker(engine)
+        with Session(database) as db:
+            db.add_all([
+                Rule(event_type="person.created", target_kind="person", target_id="1", enabled=True),
+                Rule(event_type="person.created", target_kind="channel", target_id="C123", enabled=True),
+            ])
+            db.flush()
+            publish(db, "person.created", entity_id=1)
+            db.commit()
+        async with sessions.begin() as db:
+            assert await dispatch.fan_out_one(db)
+        t = now()
+        for offset in [0, 0, 240, 480]:
+            async with sessions.begin() as db:
+                assert await dispatch.deliver_one(db, at=t+timedelta(seconds=offset))
+        async with sessions.begin() as db:
+            assert not await dispatch.deliver_one(db, at=t+timedelta(seconds=720))
+            deliveries = {row.target_kind: row for row in await db.scalars(select(Delivery))}
+            assert deliveries["person"].status == "sent"
+            assert deliveries["channel"].status == "failed"
+        assert calls == [("C123", "Person added")] * 3
+        await engine.dispose()
+
+    asyncio.run(verify())
+
+
+def test_inbox_does_not_reveal_a_person_after_access_is_revoked(database, monkeypatch):
+    from src.app.events import permissions
+    from src.app.notifications import router
+
+    original = router.grant_scopes
+    with Session(database) as db:
+        event = DomainEvent(event_type="person.created", entity_id=1)
+        db.add(event)
+        db.flush()
+        assert dispatch.deliver_inbox(db, 1, event) == "blocked"
+        monkeypatch.setattr(router, "grant_scopes",
+                            lambda *a: {"global"} if a[-1] == "people.view" else original(*a))
+        assert dispatch.deliver_inbox(db, 1, event) == "sent"
+        db.flush()
+        notice = db.scalar(select(Notice))
+        service = dispatch_inbox_service(db)
+        assert router.audiences(db, db.get(User, 1), service)(notice) == (None, "/people/1")
+        monkeypatch.setattr(router, "grant_scopes", permissions.grant_scopes)
+        assert router.audiences(db, db.get(User, 1), service)(notice) is None
+
+
+def dispatch_inbox_service(db):
+    from src.app.events.daos.eventDAO import EventDAO
+    from src.app.events.services.eventService import EventService
+
+    return EventService(EventDAO(db))
+
+
+def test_whole_church_dm_addresses_only_the_selected_linked_account(database, monkeypatch):
+    from src.app.domain_events import router
+    from src.app.slack import put as put_slack
+
+    monkeypatch.setattr(router, "may_dispatch_rule", lambda *_: True)
+    monkeypatch.setattr(dispatch, "visible_to_recipient", lambda db, uid, event: event.entity_id != 9)
+    calls = []
+
+    async def send(config, member, **options):
+        calls.append((member, options))
+
+    monkeypatch.setattr(slack_transport, "send_notice", send)
+
+    async def verify():
+        engine = dispatch.make_engine(database.url)
+        sessions = async_sessionmaker(engine)
+        with Session(database) as db:
+            put_slack(db, "config", dict(install="one", enabled=True, token="mock-token"))
+            put_slack(db, "link:1", dict(install="one", verified=True, uid=1, member="USELECTED"))
+            put_slack(db, "link:2", dict(install="one", verified=True, uid=2, member="UOTHER"))
+            db.add(Rule(event_type="person.created", target_kind="slack_dm", target_id="1", enabled=True))
+            db.flush()
+            publish(db, "person.created", entity_id=1)
+            publish(db, "person.created", entity_id=9)
+            db.commit()
+        for _ in range(2):
+            async with sessions.begin() as db:
+                assert await dispatch.fan_out_one(db)
+        for _ in range(2):
+            async with sessions.begin() as db:
+                assert await dispatch.deliver_one(db)
+        async with sessions.begin() as db:
+            assert not await dispatch.deliver_one(db)
+            assert [d.status for d in await db.scalars(select(Delivery).order_by(Delivery.id))] == ["sent", "blocked"]
+        assert calls == [("USELECTED", {"label": "Person added", "direct_message": True})]
+        await engine.dispose()
+
+    asyncio.run(verify())
+
+
+def test_group_and_role_fanout_is_paged_deduplicated_and_rechecked(database, monkeypatch):
+    from src.app.domain_events import router
+
+    members = {"group": [1, 2, 3], "role": [2, 4], "slack_dm_group": [1, 2, 3],
+               "slack_dm_role": [2, 4]}
+    cursors = []
+    delivered = []
+
+    def eligible(db, rule, *, after, limit):
+        cursors.append((rule.target_kind, after, limit))
+        return [u for u in members[rule.target_kind] if u > after][:limit]
+
+    monkeypatch.setattr(router, "may_dispatch_rule", lambda *_: True)
+    monkeypatch.setattr(router, "recipient_user_ids", eligible)
+    monkeypatch.setattr(router, "rule_contains_user", lambda db, rule, uid: uid in members[rule.target_kind])
+    monkeypatch.setattr(router, "dm_targets", lambda db, people: [p for p in people if p["id"] in ("2", "4")])
+    monkeypatch.setattr(dispatch, "RULE_BATCH", 2)
+    monkeypatch.setattr(dispatch, "deliver_inbox",
+                        lambda db, uid, event: delivered.append(("inbox", uid)) or "sent")
+    monkeypatch.setattr(dispatch, "slack_dm_destination", lambda db, uid, event: ({}, f"UUSER{uid}"))
+
+    async def send(config, user, **options):
+        assert options["direct_message"]
+        delivered.append(("dm", int(user.removeprefix("UUSER"))))
+
+    monkeypatch.setattr(slack_transport, "send_notice", send)
+
+    async def verify():
+        engine = dispatch.make_engine(database.url)
+        sessions = async_sessionmaker(engine)
+        with Session(database) as db:
+            db.add_all([Rule(event_type="person.created", enabled=True, target_kind=kind, target_id=str(i))
+                        for i, kind in enumerate(members, 7)])
+            db.flush()
+            publish(db, "person.created", entity_id=1)
+            db.commit()
+        for _ in range(10):
+            async with sessions.begin() as db:
+                if not await dispatch.fan_out_one(db):
+                    break
+        # User 3 leaves the group after fan-out; they shouldn't receive this older job.
+        members["group"].remove(3)
+        for _ in range(10):
+            async with sessions.begin() as db:
+                if not await dispatch.deliver_one(db):
+                    break
+        assert ("group", 2, 2) in cursors
+        assert ("slack_dm_group", 2, 2) in cursors
+        assert sorted(delivered) == [("dm", 2), ("dm", 4), ("inbox", 1), ("inbox", 2), ("inbox", 4)]
+        await engine.dispose()
+
+    asyncio.run(verify())

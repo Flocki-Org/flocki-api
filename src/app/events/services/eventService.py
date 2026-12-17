@@ -4,6 +4,7 @@ from fastapi import Depends
 from sqlalchemy import func, update
 from sqlalchemy.exc import IntegrityError
 
+from src.app.domain_events import registry as domain_events
 from src.app.venues.models import Venue
 from src.app.venues.service import (
     BUILTINS, CHURCH_VENUE_ID, ONLINE_VENUE_ID, allowed_for_group, church_venue, online_venue, venue_view,
@@ -303,7 +304,9 @@ class EventService:
             self._set_venue(series, payload.group_id, payload.venue_id)
         self._apply_schedule(series, schedule)
         self._initial_rotation(series, payload.excluded_venue_ids)
-        saved = self.series_view(self.dao.add_series(series))
+        self.dao.add_series(series)
+        self.dao.save()
+        saved = self.series_view(self.dao.get_series(series.id))
         return CreatedSeriesView(
             **saved.model_dump(),
             first_occurrence_date=recurrence.next_date(schedule, schedule.start_date),
@@ -770,6 +773,9 @@ class EventService:
             from src.app.notifications.service import final_notice
             self.dao.db.flush()
             final_notice(self.dao.db, occurrence, previous_digest, self._plan_view(series, original_date, occurrence))
+            if previous_digest is None:
+                domain_events.publish(self.dao.db, "service_plan.finalized", entity_id=occurrence.id,
+                        actor_id=actor.id if actor else None, scope_id=occurrence.worship_team_group_id)
         self.dao.save()
         return self._plan_view(series, original_date, occurrence)
 

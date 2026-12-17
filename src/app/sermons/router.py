@@ -7,6 +7,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
+from src.app.domain_events import registry as domain_events
 from src.app.access.service import load_grants
 from src.app.church.models.database.models import Church
 from src.app.database import get_db
@@ -22,7 +23,7 @@ from src.app.events.permissions import (
 from src.app.sermons.models import Sermon, SermonSeries
 from src.app.sermons.schemas import PrivateNotes, SermonInput, SeriesInput, ServiceLink, ShareStatus
 from src.app.sermons.service import (
-    clean, display_name, linked_row, lock_occurrence, sermon_for_update,
+    clean, display_name, linked_row, lock_occurrence, save_new_sermon, sermon_for_update,
     verify_preacher, verify_series,
 )
 
@@ -98,8 +99,10 @@ def view(db, item, actor, row=None, *, grants=None):
     }
 
 
-def finish(db):
+def finish(db, *, new_sermon=None):
     try:
+        if new_sermon is not None:
+            save_new_sermon(db, new_sermon)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
@@ -247,8 +250,7 @@ def create(payload: SermonInput, service: EventService = Depends(EventService),
         forbid()
     if payload.service:
         return attach_to_service(None, payload.service, service, db, actor, new_sermon=item)
-    db.add(item)
-    finish(db)
+    finish(db, new_sermon=item)
     return view(db, item, actor)
 
 
@@ -323,8 +325,7 @@ def attach_to_service(id, payload, service, db, actor, *, new_sermon=None):
             if new_sermon is None:
                 item.revision += 1
     if new_sermon is not None:
-        db.add(item)
-        db.flush()
+        save_new_sermon(db, item)
     row.sermon_id = item.id
     finish(db)
     return view(db, item, actor, row)
@@ -377,7 +378,10 @@ def share_status(id: int, payload: ShareStatus, db: Session = Depends(get_db), a
     require_permission(db, actor, "sermons.edit")
     if payload.ready and not clean(item.title):
         raise HTTPException(422, "Add a title before marking this sermon ready")
+    became_ready = payload.ready and not item.share_ready
     item.share_ready = int(payload.ready)
+    if became_ready:
+        domain_events.publish(db, "sermon.share_ready", entity_id=item.id, actor_id=actor.id, scope_id=None)
     finish(db)
     # Marking ready never makes this record or its image publicly accessible.
     return view(db, item, actor, linked_row(db, id))

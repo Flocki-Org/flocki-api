@@ -1248,3 +1248,27 @@ def test_public_event_settings(events, db):
     assert not saved.website_public and not saved.website_immediate
     with pytest.raises(InvalidEventException):
         events.update_series(series.id, UpdateEventSeries(website_immediate=True))
+
+
+def test_calendar_creation_and_first_service_finalisation_publish_domain_events(events, db, monkeypatch):
+    from src.app.domain_events import registry
+
+    published = []
+
+    def publish(session, key, **ids):
+        assert session is db and session.in_transaction()
+        published.append((key, ids))
+
+    monkeypatch.setattr(registry, "publish", publish)
+    team, = worship_groups(db, "New Worship Team")
+    series = _sunday_service(events, db, group_id=team.id)
+    day = D(2026, 11, 1)
+    events.save_plan(series.id, day, PlanInput(status="draft", items=[]))
+    events.save_plan(series.id, day, PlanInput(status="final", worship_team_group_id=team.id, items=[]))
+    occurrence = events.dao.get_occurrence(series.id, day)
+    events.save_plan(series.id, day, PlanInput(status="draft", items=[]))
+    events.save_plan(series.id, day, PlanInput(status="final", items=[]))
+    assert published == [
+        ("calendar.event_created", dict(entity_id=series.id, actor_id=None, scope_id=team.id)),
+        ("service_plan.finalized", dict(entity_id=occurrence.id, actor_id=None, scope_id=team.id)),
+    ]

@@ -53,7 +53,7 @@ def import_elvanto(bundle: ImportBundle, service: ImportService = Depends(Import
         require_global(service.db, current_user.person_id, "people.sensitive_edit", user_id=current_user.user_id)
     if bundle.memberships:
         require_global(service.db, current_user.person_id, "groups.assign_leaders", user_id=current_user.user_id)
-    return service.import_bundle(bundle)
+    return service.import_bundle(bundle, actor_user_id=current_user.user_id)
 
 
 @router.get("/imports/errors")

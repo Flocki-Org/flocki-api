@@ -124,6 +124,11 @@ def audiences(db, actor, service):
         return target_cache[key]
 
     def lookup(kind, id, action):
+        if kind == "domain_event":
+            from src.app.domain_events.dispatch import inbox_target
+            from src.app.domain_events.models import DomainEvent
+            published = db.get(DomainEvent, id)
+            return inbox_target(db, actor, published, lookup) if published else None
         if kind == "flow_entry":
             from src.app.people_flows.service import resolve_entry
             return resolve_entry(db, actor, id)
@@ -210,6 +215,7 @@ def inbox(before: int | None = Query(None, gt=0), limit: int = Query(20, ge=1, l
     query = select(Notice).where(owner).order_by(Notice.id.desc())
     if before:
         query = query.where(Notice.id < before)
+    from src.app.domain_events.registry import CATALOG
     for item in db.scalars(query).yield_per(100):
         result = resolve(item)
         if not result:
@@ -218,7 +224,7 @@ def inbox(before: int | None = Query(None, gt=0), limit: int = Query(20, ge=1, l
             cursor = items[-1]["id"]
             break
         label, link = result
-        items.append({"id": item.id, "section": "People Flows" if item.section == "people_flows" else SECTIONS[item.section][0], "title": TITLES[item.kind],
+        items.append({"id": item.id, "section": "People Flows" if item.section == "people_flows" else SECTIONS[item.section][0], "title": CATALOG[item.kind].label if item.kind in CATALOG else TITLES[item.kind],
                       "detail": label, "path": link, "created_at": item.created_at.replace(tzinfo=timezone.utc),
                       "read": item.read_at is not None})
     return {"items": items, "unread_count": unread_count, "next_before": cursor}

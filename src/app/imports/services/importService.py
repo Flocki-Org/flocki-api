@@ -6,6 +6,7 @@ from enum import Enum
 
 from fastapi import Depends
 
+from src.app.domain_events import registry as domain_events
 from src.app.audit.daos.auditDAO import ImportDAO
 from src.app.customfields.models.database.models import CustomFieldDefinition, CustomFieldOption
 from src.app.customfields.models.fields import CustomFieldValueInput
@@ -76,11 +77,14 @@ class ImportService:
         self.custom_field_service = custom_field_service
         self.group_service = group_service
 
-    def import_bundle(self, bundle: ImportBundle):
+    def import_bundle(self, bundle: ImportBundle, *, actor_user_id=None):
         source = bundle.source or "elvanto"
         # Categories must exist before assigning a person's source category.
         categories = self._each(source, "category", bundle.categories, self._upsert_category)
-        people = self._each(source, "person", bundle.people, self._upsert_person)
+        people = self._each(
+            source, "person", bundle.people,
+            lambda source, record: self._upsert_person(source, record, actor_user_id=actor_user_id),
+        )
         warnings = self._people_warnings(source, bundle.people, people["errors"])
         households = self._each(source, "household", bundle.households, self._upsert_household)
         if source.casefold() == "elvanto":
@@ -135,7 +139,7 @@ class ImportService:
                 errors.append({"external_id": external_id, "message": message})
         return {"created": created, "updated": updated, "errors": errors}
 
-    def _upsert_person(self, source, record):
+    def _upsert_person(self, source, record, *, actor_user_id=None):
         if not any([record.first_name, record.last_name, record.preferred_name]):
             raise ImportRowError(ImportProblem.PERSON_NAME_REQUIRED)
         ref = self.import_dao.get_reference(source, "person", record.external_id)
@@ -163,6 +167,8 @@ class ImportService:
         # account status is provenance only, never an invitation or permission.
         self.import_dao.save_reference(source, "person", person.id, record.external_id,
                                        {**prior, **self._raw(record, only_supplied=True)})
+        if not ref:
+            domain_events.publish(self.db, "person.created", entity_id=person.id, actor_id=actor_user_id, scope_id=None)
         return "updated" if ref else "created"
 
     def _person_payload(self, record):

@@ -398,3 +398,39 @@ def test_outbox_retries_only_the_failed_task_destination(sample, monkeypatch):
     assert calls == ["U1", "U2", "U2"]
     thread = slack.read(db, "thread:"+str(result["card"]["id"]))
     assert {m["channel"] for m in thread["messages"]} == {"DU1", "DU2"}
+
+
+def test_transition_domain_events_follow_effective_owner_and_command_idempotency(sample, monkeypatch):
+    from src.app.domain_events import registry
+    from src.app.people_flows.models import Step
+
+    db, actor, flow = sample
+    step = db.get(Step, flow["steps"][0]["id"])
+    step.owner = "group:1"
+    db.commit()
+    published = []
+
+    def publish(session, key, **ids):
+        assert session is db and session.in_transaction()
+        published.append((key, ids))
+
+    monkeypatch.setattr(registry, "publish", publish)
+    enrol = Enrol(person=3, revision=2, command=uuid4())
+    rid = api.enrol(flow["id"], enrol, db, actor)["card"]["id"]
+    api.enrol(flow["id"], enrol, db, actor)
+    assign = api.Assignment(operation="assign", version=1, revision=2, command=uuid4(),
+                            assignee="user:2", deadline=None)
+    api.move(rid, assign, db, actor)
+    api.move(rid, assign, db, actor)
+    api.move(rid, assign.model_copy(update={"version": 2, "command": uuid4()}), db, actor)
+    for version in (3, 4, 5, 6):
+        op = "complete" if version == 6 else "advance"
+        api.move(rid, Move(command=uuid4(), revision=2, version=version, operation=op), db, actor)
+
+    assert [key for key, _ in published] == [
+        "people_flow.enrolled", "people_flow.task_assigned", "people_flow.task_advanced",
+        "people_flow.task_advanced", "people_flow.task_advanced", "people_flow.task_completed",
+    ]
+    assert published[0][1] == dict(entity_id=rid, actor_id=actor.id, scope_id=1)
+    assert all(ids == dict(entity_id=rid, actor_id=actor.id, scope_id=None)
+               for _, ids in published[1:])
