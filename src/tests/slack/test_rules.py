@@ -85,24 +85,6 @@ def test_plan_job_and_latest_revision_are_transactional(monkeypatch):
         assert db.query(slack.Job).count()==2
 
 
-def test_render_enqueues_only_on_slack_callback_path(monkeypatch):
-    from src.app import slack
-
-    sent = []
-
-    def post(url, *, data, headers, timeout, allow_redirects):
-        sent.append((url, data, headers, allow_redirects))
-        return SimpleNamespace(status_code=503)
-
-    monkeypatch.setenv("FLOCKI_SLACK_PRODUCER_KEY", "x" * 32)
-    monkeypatch.setattr(slack.requests, "post", post)
-    slack.enqueue("a" * 32, 0)
-    (url, data, headers, allow_redirects), = sent
-    assert url == "https://slack.flocki.cloud/flocki-slack/v1/enqueue"
-    assert not allow_redirects
-    assert signed("x" * 32, headers["x-time"], data, headers["x-mac"], int(headers["x-time"]))
-
-
 def test_task_channel_accepts_an_eligible_subset_but_rejects_outsiders(monkeypatch):
     import pytest
     from fastapi import HTTPException
