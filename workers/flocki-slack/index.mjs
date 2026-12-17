@@ -61,8 +61,9 @@ export default {
       const body=JSON.stringify(m.body)
       const ts=String(Math.floor(Date.now()/1000))
       try {
+        // Never forward signed headers to a redirect target. A 3xx remains a failed delivery.
         const res=await fetch(env.API_ORIGIN+'/integrations/slack/deliver',{
-          method:'POST',redirect:'error',body,
+          method:'POST',redirect:'manual',body,
           headers:{'content-type':'application/json','x-time':ts,'x-mac':await sign(env.CONSUMER_KEY,ts+':'+body)}
         })
         if (res.ok) m.ack()
