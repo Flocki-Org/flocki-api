@@ -114,3 +114,46 @@ def test_flexible(sample):
         run = api.move(run["id"], Move(command=uuid4(), version=i, revision=3, operation=op,
                        credit=third if i == 1 else None), db, a)["card"]
     assert run["step"] == f["steps"][3]["id"]
+
+
+def test_shared_task_override_and_advance(sample):
+    db, actor, f = sample
+    other = db.get(User, 2)
+    fid = f["id"]
+    api.edit(Definition(name="Visit", revision=2, steps=[
+        dict(name="Call", owner="group:1", due_days=0),
+        dict(name="Visit", owner="user:2")]), fid, db, actor)
+    rid = api.enrol(fid, Enrol(person=3, revision=3, command=uuid4()), db, actor)["card"]["id"]
+    assert not api.my_tasks(db, actor)
+    task, = api.my_tasks(db, other)
+    assert task["due"] and not task["overdue"] and task["owner_name"] == "Welcome"
+    change = api.Assignment(operation="assign", version=1, revision=3, command=uuid4(),
+                            assignee="user:1", deadline="2000-01-01")
+    api.move(rid, change, db, actor)
+    assert api.my_tasks(db, actor)[0]["overdue"]
+    assert not api.my_tasks(db, other)
+    with pytest.raises(HTTPException):
+        api.move(rid, change.model_copy(update={"command": uuid4()}), db, actor)
+    api.move(rid, Move(operation="advance", version=2, revision=3, command=uuid4()), db, actor)
+    assert not api.my_tasks(db, actor)
+    assert api.my_tasks(db, other)[0]["due"] is None
+    api.move(rid, Move(operation="complete", version=3, revision=3, command=uuid4()), db, actor)
+    assert not api.my_tasks(db, other)
+
+
+def test_tasks_follow_active_membership_and_permissions(sample):
+    db, actor, f = sample
+    other = db.get(User, 2)
+    rid = api.enrol(f["id"], Enrol(person=3, revision=2, command=uuid4()), db, actor)["card"]["id"]
+    change = api.Assignment(operation="assign", version=1, revision=2, command=uuid4(),
+                            assignee="group:1", deadline=None)
+    api.move(rid, change, db, actor)
+    assert len(api.my_tasks(db, other)) == 1
+    db.delete(db.query(GroupMembership).one())
+    db.commit()
+    assert not api.my_tasks(db, other)
+    db.delete(db.get(PersonRole, (2, 1)))
+    db.commit()
+    with pytest.raises(HTTPException) as exc:
+        api.my_tasks(db, other)
+    assert exc.value.status_code == 403

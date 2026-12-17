@@ -5,7 +5,7 @@ from sqlalchemy.orm import selectinload
 from src.app.database import get_db
 from src.app.sermons.access import get_sermon_actor
 from .models import Flow, Step, Run, Entry, Revision
-from .schemas import Options, Definition, Move, Enrol
+from .schemas import Options, Definition, Move, Enrol, Assignment
 from .service import (Person, User, check, has, visible, live, person, targets, label, stage,
                       steps, card, transition, notify, eligible)
 
@@ -83,6 +83,32 @@ def directory(db=DB, actor=Actor):
     return items
 
 
+def validate_owner(db, actor, key):
+    if key:
+        kind = key.split(":")[0]
+        check(has(db, actor, targets[kind][1]) and eligible(db, [key]),
+              "Choose an available account or group with People Flows access", 422)
+
+
+@router.get("/people-flows/my-tasks")
+def my_tasks(db=DB, actor=Actor):
+    from src.app.groups.models.database.models import Group, GroupMembership
+
+    guard(db, actor)
+    keys = [f"user:{actor.id}"]
+    if actor.person_id:
+        person(db, actor.person_id)
+        groups = select(Group.id).join(GroupMembership, Group.id == GroupMembership.group_id).where(
+            GroupMembership.person_id == actor.person_id, Group.status == "active", GroupMembership.status == "active")
+        keys.extend(f"group:{gid}" for gid in db.scalars(groups))
+    query = runs().join(Step, Run.step == Step.id).add_columns(Person, Step).where(
+        Run.status == "active", func.coalesce(Run.assignee, Step.owner).in_(keys)
+    ).options(selectinload(Person.profile_images)).order_by(Run.entered, Run.id)
+    names = {}
+    cards = [card(db, r, p, names=names) for r, p, step in db.execute(query).all()]
+    return sorted(cards, key=lambda c: c["due"] or "9999-12-31")
+
+
 @router.get("/people-flows/candidates")
 def candidates(q: str = Query(min_length=1), db=DB, actor=Actor):
     guard(db, actor)
@@ -129,6 +155,12 @@ def edit(data: Definition, fid: int | None = None, db=DB, actor=Actor):
                 model, permission = targets[kind]
                 check(has(db, actor, permission) and db.get(model, int(raw)), "Recipient unavailable", 422)
         s = old[i] if locked else Step(flow=f.id, position=i+1)
+        if item.owner != s.owner:
+            validate_owner(db, actor, item.owner)
+        if "owner" in item.model_fields_set:
+            s.owner = item.owner
+        if "due_days" in item.model_fields_set:
+            s.due_days = item.due_days
         s.name, s.instructions, s.actions = item.name, item.instructions, [a.model_dump() for a in item.actions]
         db.add(s)
     return save(db, actor, f)
@@ -143,7 +175,7 @@ def lifecycle(fid: int, operation: str, revision: int, db=DB, actor=Actor):
         db.add(copy)
         db.flush()
         for s in steps(db, f):
-            db.add(Step(flow=copy.id, name=s.name, position=s.position, instructions=s.instructions, actions=s.actions))
+            db.add(Step(flow=copy.id, name=s.name, position=s.position, instructions=s.instructions, actions=s.actions, owner=s.owner, due_days=s.due_days))
         return save(db, actor, copy)
     check((operation == "publish" and f.state == "draft" and steps(db, f)) or
           (operation == "archive" and f.state != "archived"))
@@ -162,6 +194,7 @@ def board(fid: int, q: str = "", step: int | None = None, cursor: int = Query(0,
     guard(db, actor)
     flow = find(db, fid)
     check(flow.state != "draft", "Flow unavailable", 404)
+    names = {}
     columns = []
     for s in steps(db, flow):
         if step and s.id != step:
@@ -170,7 +203,7 @@ def board(fid: int, q: str = "", step: int | None = None, cursor: int = Query(0,
         count = db.scalar(query.with_only_columns(func.count(Run.id)))
         rows = db.execute(query.add_columns(Person).options(selectinload(Person.profile_images))
                           .order_by(Run.entered, Run.id).offset(cursor).limit(40))
-        columns.append(dict(step=s.id, count=count, cards=[card(r, p) for r, p in rows]))
+        columns.append(dict(step=s.id, count=count, cards=[card(db, r, p, names=names) for r, p in rows]))
     return dict(revision=flow.revision, columns=columns)
 
 
@@ -179,8 +212,8 @@ def profile(person_id: int, cursor: int = Query(0, ge=0), db=DB, actor=Actor):
     guard(db, actor)
     p = person(db, person_id)
     query = select(Run).where(Run.person == p.id).order_by(Run.id.desc())
-    return dict(active=[card(r, p) for r in db.scalars(query.where(Run.status == "active"))],
-                history=[card(r, p) for r in db.scalars(query.where(Run.status != "active").offset(cursor).limit(25))])
+    return dict(active=[card(db, r, p) for r in db.scalars(query.where(Run.status == "active"))],
+                history=[card(db, r, p) for r in db.scalars(query.where(Run.status != "active").offset(cursor).limit(25))])
 
 
 @router.get("/people-flow-enrolments/{rid}/history")
@@ -196,7 +229,7 @@ def record(db, actor, data, fid=None, rid=None):
     guard(db, actor)
     guard(db, actor, "progress")
     if rid is not None:
-        if data.operation == "correct_previous":
+        if data.operation in ("correct_previous", "assign"):
             guard(db, actor, "manage")
         fid = db.scalar(runs().with_only_columns(Run.flow).where(Run.id == rid))
         check(fid, "Run unavailable", 404)
@@ -212,7 +245,16 @@ def record(db, actor, data, fid=None, rid=None):
     order = steps(db, f)
     previous = run.step if run else None
     if run:
-        transition(run, [s.id for s in order], f.options, data)
+        if isinstance(data, Assignment):
+            check(run.status == "active" and run.version == data.version)
+            if data.assignee != run.assignee:
+                validate_owner(db, actor, data.assignee)
+            run.assignee, run.deadline = data.assignee, data.deadline
+            run.version += 1
+        else:
+            transition(run, [s.id for s in order], f.options, data)
+            if previous != run.step:
+                run.assignee = run.deadline = None
     else:
         check(f.state == "published", "Flow is closed")
         prior_runs = select(Run.id).where(Run.flow == fid, Run.person == p.id)
@@ -228,7 +270,7 @@ def record(db, actor, data, fid=None, rid=None):
     db.add(event)
     db.flush()
     outcome = notify(db, event, f, db.get(Step, run.step)) if op in ("enrol", "advance") else {}
-    result = dict(card=card(run, p, False), **outcome)
+    result = dict(card=card(db, run, p, False), **outcome)
     event.result = result
     db.commit()
     return result
@@ -240,6 +282,6 @@ def enrol(fid: int, data: Enrol, db=DB, actor=Actor):
 
 
 @router.post("/people-flow-enrolments/{rid}/transitions")
-def move(rid: int, data: Move, db=DB, actor=Actor):
+def move(rid: int, data: Move | Assignment, db=DB, actor=Actor):
     return record(db, actor, data, rid=rid)
 router.post("/people-flows/{fid}/{operation}")(lifecycle)
