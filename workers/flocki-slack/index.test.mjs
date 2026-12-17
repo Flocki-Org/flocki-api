@@ -4,7 +4,7 @@ import worker,{sign} from './index.mjs'
 const secret='x'.repeat(32)
 const ts=String(Math.floor(Date.now()/1000))
 const body=JSON.stringify({type:'event_callback',event:{type:'message',user:'U',text:'ok',thread_ts:'1'}})
-const env={ENABLED:'true',SLACK_SECRET:secret,PRODUCER_KEY:'p'.repeat(32)}
+const env={ENABLED:'true',SLACK_SECRET:secret}
 function post(path,body,headers,send){
  return worker.fetch(new Request('https://slack.flocki.cloud'+path,{method:'POST',body,headers}),{...env,JOBS:{send}})
 }
@@ -19,10 +19,12 @@ test('acknowledges only accepted Slack events',async()=>{
  assert.equal((await post('/flocki-slack/v1/events',body,h,()=>{throw Error('quota')})).status,503)
  assert.equal((await post('/flocki-slack/v1/events',body,h,m=>assert.equal(m.text,'ok'))).status,200)
 })
-test('authenticated delayed job',async()=>{
+test('outgoing enqueue has been removed',async()=>{
  const data=JSON.stringify({id:'a'.repeat(32),delay:600})
- const result=await post('/flocki-slack/v1/enqueue',data,{'x-time':ts,'x-mac':await sign(env.PRODUCER_KEY,ts+':'+data)},(_,opts)=>assert.equal(opts.delaySeconds,600))
- assert.equal(result.status,200)
+ const producerKey='p'.repeat(32)
+ const result=await post('/flocki-slack/v1/enqueue',data,
+  {'x-time':ts,'x-mac':await sign(producerKey,ts+':'+data)},assert.fail)
+ assert.equal(result.status,404)
 })
 
 test('legacy and out-of-namespace paths cannot enqueue even with valid signatures',async()=>{
@@ -49,7 +51,7 @@ test('namespaced actions route verifies the signed form and enqueues a supported
 
 test('queue uses manual redirect handling and only acknowledges 2xx callbacks',async t=>{
  const fake={...env,API_ORIGIN:'https://api.example.test',CONSUMER_KEY:'c'.repeat(32)}
- const msg={id:'a'.repeat(32)}
+ const msg={team:'T1',user:'U1',channel:'C1',ts:'1',button:'demo'}
  const body=JSON.stringify(msg)
  for(const [status,delay] of [[200,null],[302,30],[401,30],[503,45]]){
   const calls=[]

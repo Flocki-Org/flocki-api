@@ -1,7 +1,9 @@
 """Single church per configured schema. No ambient tenant selection."""
+import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import time
@@ -13,7 +15,7 @@ import requests
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import Column, Integer, String, JSON, select, event, or_
+from sqlalchemy import Column, Integer, String, JSON, Index, func, select, or_
 
 from src.app.database import Base, SessionLocal, get_db
 from src.app.sermons.access import get_sermon_actor
@@ -27,6 +29,10 @@ DB = Depends(get_db)
 Actor = Depends(get_sermon_actor)
 BASE_SCOPES = "chat:write,channels:read,groups:read,users:read,groups:history"
 EMAIL_SCOPE = "users:read.email"
+OUTBOX_POLL_SECONDS = 30
+OUTBOX_RETRY_SECONDS = 180
+OUTBOX_MAX_ATTEMPTS = 3
+log = logging.getLogger(__name__)
 
 
 class State(Base):
@@ -44,6 +50,10 @@ class Job(Base):
     created = Column(Integer, nullable=False)
     status = Column(String, index=True, nullable=False)
     data = Column(JSON, nullable=False)
+    # Nullable for existing rows and rolling deploys; legacy rows are normalised on pickup.
+    next_attempt = Column(Integer)
+    attempts = Column(Integer)
+    __table_args__ = (Index("ix_slack_delivery_due", "status", "next_attempt"),)
 
 
 def read(db, key="config", lock=False):
@@ -216,6 +226,7 @@ class Route(BaseModel):
     channel: str = Field("",pattern="^([CG][A-Z0-9]+)?$")
     recipients: list[int] = Field(default_factory=list)
     private: bool = False
+    trusted_only: bool | None = None
 
 
 class Config(BaseModel):
@@ -230,8 +241,7 @@ def save(data:Config, db=DB, actor=Actor):
     c=read(db,lock=True)
     check(c,"Connect first")
     if data.enabled:
-        for key in ("PRODUCER_KEY","CONSUMER_KEY"):
-            check(len(setting(key))>=32,"Slack signing keys are missing",503)
+        check(len(setting("CONSUMER_KEY"))>=32,"Slack callback signing key is missing",503)
         check(setting("WEB_ORIGIN").startswith("https://"),"Set HTTPS web origin",503)
     check(len(set((r.owner,r.kind) for r in data.routes))==len(data.routes),"Duplicate routing rule")
     for r in data.routes:
@@ -299,7 +309,7 @@ def change(op:str, data:dict, db=DB, actor=Actor):
         slack(c,"chat.postMessage",channel=data["channel"],text="Flocki test message")
     elif op=="review" and c:
         r=Route.model_validate(data)
-        return inspect_channel(db,c,r.owner,r.channel,r.kind=="task")
+        return inspect_channel(db,c,r.owner,r.channel,r.kind=="task" and trusted_only(r.model_dump()))
     elif op in ("link","unlink") and c:
         user=int(data["uid"])
         key="link:"+str(user)
@@ -317,49 +327,13 @@ def change(op:str, data:dict, db=DB, actor=Actor):
                             code=hashlib.sha256(code.encode()).hexdigest()))
     elif op=="retry" and c:
         row=db.get(Job,data["id"],with_for_update=True)
-        check(row and row.status in ("pending","blocked") and row.installation==c["install"],"Cannot retry")
+        check(row and row.status in ("pending","blocked","failed") and row.installation==c["install"],"Cannot retry")
         row.status="pending"
-        schedule(db,row.id)
+        row.next_attempt=int(time.time())
+        row.attempts=0
     else:
         raise HTTPException(404)
     db.commit()
-
-
-def sign_job(job_id, delay):
-    body=json.dumps(dict(id=job_id,delay=delay)).encode()
-    stamp=str(int(time.time()))
-    key=setting("PRODUCER_KEY").encode()
-    mac=hmac.new(key,stamp.encode()+b":"+body,hashlib.sha256).hexdigest()
-    return body,{"x-time":stamp,"x-mac":mac}
-
-
-def enqueue(job_id,delay):
-    try:
-        body,headers=sign_job(job_id,delay)
-        r=requests.post("https://slack.flocki.cloud/flocki-slack/v1/enqueue",data=body,headers=headers,
-                        timeout=4,allow_redirects=False)
-        if r.status_code==200:
-            with SessionLocal.begin() as db:
-                db.query(Job).filter_by(id=job_id,status="pending").update({"status":"queued"})
-    except Exception:
-        import logging
-        logging.getLogger(__name__).warning("Slack handoff pending %s",job_id)
-
-
-def schedule(db,job_id,delay=0):
-    db.info.setdefault("slack_jobs",[]).append((job_id,delay))
-
-
-@event.listens_for(SessionLocal,"after_commit")
-def handoff(db):
-    if not db.in_nested_transaction():
-        for job_id,delay in db.info.pop("slack_jobs",[]):
-            enqueue(job_id,delay)
-
-
-@event.listens_for(SessionLocal,"after_rollback")
-def rollback(db):
-    db.info.pop("slack_jobs",None)
 
 
 def capture(db,kind,target,delay=0,**data):
@@ -371,9 +345,25 @@ def capture(db,kind,target,delay=0,**data):
     job_id=uuid4().hex
     if kind=="plan":
         put(db,"latest:"+str(target),{"id":job_id})
-    db.add(Job(id=job_id,installation=c["install"],kind=kind,target=target,created=int(time.time()),
-               status="pending",data=dict(**data,generation=c["generation"],delay=delay)))
-    schedule(db,job_id,delay)
+    now = int(time.time())
+    db.add(Job(id=job_id,installation=c["install"],kind=kind,target=target,created=now,
+               status="pending", next_attempt=now+delay, attempts=0,
+               data=dict(**data,generation=c["generation"])))
+
+
+class ChannelMembershipMismatch(HTTPException):
+    def __init__(self, channel):
+        super().__init__(422, "Membership mismatch")
+        self.channel = channel
+
+
+def channel_rule(c, kind, owner):
+    return next((r for r in c["routes"] if r["owner"] == owner and r["kind"] == kind), None)
+
+
+def trusted_only(route):
+    value = route.get("trusted_only")
+    return route["kind"] == "task" if value is None else value
 
 
 def audience(db,c,kind,owner):
@@ -382,14 +372,16 @@ def audience(db,c,kind,owner):
     if owner.startswith("user:"):
         recipients=allowed
     else:
-        route=next((r for r in c["routes"] if r["owner"]==owner and r["kind"]==kind),None)
+        route=channel_rule(c,kind,owner)
         if not route:
             return []
         if not route["private"]:
             channel=route["channel"]
-            diff=inspect_channel(db,c,owner,channel,kind=="task")
-            # Slack may reach a subset of eligible people. Never post personal data to outsiders.
-            check(kind!="task" or (allowed and not diff["extra"]),"Membership mismatch",422)
+            strict = trusted_only(route)
+            diff=inspect_channel(db,c,owner,channel,kind=="task" and strict)
+            if strict and diff["extra"]:
+                raise ChannelMembershipMismatch(channel)
+            check(not strict or allowed, "Membership mismatch", 422)
             return [channel]
         recipients=allowed.intersection(route["recipients"])
     return sorted(mapping[i] for i in recipients if i in mapping and not read(db,"mute:"+str(i)).get("value"))
@@ -477,9 +469,30 @@ def publish(db,c,j):
         if "instructions" in fields:
             text+="\n"+step.instructions
         path="/people/my-tasks"
-    channels=audience(db,c,"plan" if j.kind=="plan" else "task",owner)
+    kind = "plan" if j.kind == "plan" else "task"
+    route = channel_rule(c, kind, owner)
+    relaxed_task = kind == "task" and route and not route["private"] and not trusted_only(route)
+    if relaxed_task and j.kind == "comment":
+        return "obsolete"
+    try:
+        channels=audience(db,c,kind,owner)
+    except ChannelMembershipMismatch as exc:
+        # Only an eligible channel mapping can receive the warning; never include task details.
+        if j.kind in ("plan", "task") and j.data.get("membership_notice") != exc.channel:
+            slack(c, "chat.postMessage", channel=exc.channel,
+                  text="Flocki hid a message because this channel’s membership doesn’t match the Flocki group or role. Ask a Flocki admin to review the Slack channel mapping.",
+                  mrkdwn=False, unfurl_links=False, unfurl_media=False)
+            j.data = {**j.data, "membership_notice": exc.channel}
+        return "blocked"
     if not channels:
         return "blocked"
+    if relaxed_task:
+        slack(c, "chat.postMessage", channel=channels[0],
+              text="There’s a People Flow task to review in Flocki.",
+              blocks=[section("There’s a People Flow task to review in Flocki."),
+                      open_link(origin, "/people/my-tasks")],
+              unfurl_links=False, unfurl_media=False)
+        return "sent"
     if j.kind=="comment":
         from src.app.people_flows.models import CardComment
         item=db.get(CardComment,data["comment"])
@@ -487,13 +500,18 @@ def publish(db,c,j):
             return "obsolete"
         if prior.get("job") and db.get(Job,prior["job"]).data["generation"]!=c["generation"]:
             return "obsolete"
+        posted = set(j.data.get("posted_replies", []))
         for msg in prior["messages"]:
-            if msg["channel"] in channels:
+            if msg["channel"] in channels and msg["channel"] not in posted:
                 slack(c,"chat.postMessage",channel=msg["channel"],thread_ts=msg["ts"],
                       text=item.body,mrkdwn=False,parse="none",unfurl_links=False,unfurl_media=False)
+                posted.add(msg["channel"])
+                j.data = {**j.data, "posted_replies": sorted(posted)}
         return "sent"
-    messages=[]
+    posted = j.data.get("posted_tasks", {})
     for dest in channels:
+        if j.kind == "task" and dest in posted:
+            continue
         sent_key=f"sent:{j.target}:{dest}:{c['install']}"
         if j.kind=="plan" and read(db,sent_key).get("digest")==data["digest"]:
             continue
@@ -504,13 +522,16 @@ def publish(db,c,j):
                           value=j.id,text=dict(type="plain_text",text="Task complete"))]))
         res=slack(c,"chat.postMessage",channel=dest,blocks=blocks,text="Flocki update",
                   unfurl_links=False,unfurl_media=False)
-        messages.append(dict(channel=res["channel"],ts=res["ts"]))
         if j.kind=="plan":
             put(db,sent_key,{"digest":data["digest"]})
-    if j.kind=="task":
-        put(db,thread_key,dict(install=c["install"],version=run.version,messages=messages,job=j.id))
-        for m in messages:
-            put(db,"msg:"+m["channel"]+":"+m["ts"],{"run":run.id})
+        if j.kind=="task":
+            message = dict(channel=res["channel"],ts=res["ts"])
+            posted = {**posted, dest: message}
+            j.data = {**j.data, "posted_tasks": posted}
+            # Keep acknowledged destinations recoverable if another destination fails.
+            put(db,thread_key,dict(install=c["install"],version=run.version,
+                                   messages=list(posted.values()),job=j.id))
+            put(db,"msg:"+message["channel"]+":"+message["ts"],{"run":run.id})
     return "sent"
 
 
@@ -562,34 +583,86 @@ async def deliver(request:Request,db=DB):
     return await run_in_threadpool(process,db,json.loads(body))
 
 
-def process(db,data):
-    c=read(db)
+def process(db, data):
+    # Already-enqueued outbound callbacks from the old Worker can be acknowledged
+    # during rollout. Only the outbox may deliver these rows now.
+    if not isinstance(data, dict) or "id" in data:
+        return {"status": "ignored"}
+    c = read(db)
     if not c.get("enabled"):
-        return {"status":"paused"}
-    j=None
+        return {"status": "paused"}
     try:
-        if "id" not in data:
-            interact(db,c,data)
-            return {"status":"processed"}
-        j=db.get(Job,data["id"],with_for_update=True)
-        if not j or j.status not in ("pending","queued"):
-            return {"status":"ignored"}
-        if j.installation!=c["install"] or j.data["generation"]!=c["generation"]:
-            j.status="obsolete"
-        elif j.created+j.data["delay"]>time.time():
-            raise HTTPException(503,"Not due",headers={"Retry-After":str(j.created+j.data["delay"]-int(time.time()))})
-        else:
-            j.status=publish(db,c,j)
+        interact(db, c, data)
     except HTTPException as exc:
-        if exc.status_code>=500 or exc.status_code==429:
+        if exc.status_code >= 500 or exc.status_code == 429:
             raise
-        if not j:
-            db.rollback()
-            return {"status":"denied"}
-        j.status="blocked"
-    status=j.status
-    db.commit()
-    return {"status":status}
+        db.rollback()
+        return {"status": "denied"}
+    return {"status": "processed"}
+
+
+def process_outbox_one(db, now=None):
+    now = int(time.time()) if now is None else now
+    c = read(db)
+    if not c.get("enabled"):
+        return None
+    due = func.coalesce(Job.next_attempt, Job.created)
+    job = db.scalar(select(Job).where(Job.status.in_(("pending", "queued")), due <= now)
+                    .order_by(due, Job.created, Job.id).limit(1)
+                    .with_for_update(skip_locked=True))
+    if not job:
+        return None
+    if job.installation != c["install"] or job.data["generation"] != c["generation"]:
+        job.status = "obsolete"
+        return job.status
+    if job.next_attempt is None and job.created + job.data.get("delay", 0) > now:
+        job.next_attempt = job.created + job.data["delay"]
+        return "deferred"
+
+    retry_after = None
+    try:
+        with db.begin_nested():
+            try:
+                job.status = publish(db, c, job)
+            except HTTPException as exc:
+                if exc.status_code >= 500 or exc.status_code == 429:
+                    delay = str((exc.headers or {}).get("Retry-After", ""))
+                    retry_after = max(OUTBOX_RETRY_SECONDS, int(delay)) if delay.isascii() and delay.isdecimal() and len(delay) <= 9 else OUTBOX_RETRY_SECONDS
+                else:
+                    job.status = "blocked"
+    except Exception as exc:
+        # Do not log payloads, tokens or private Slack content.
+        log.error("Slack outbox job %s failed (%s)", job.id, type(exc).__name__)
+        retry_after = OUTBOX_RETRY_SECONDS
+    if retry_after is not None:
+        job.attempts = (job.attempts or 0) + 1
+        if job.attempts >= OUTBOX_MAX_ATTEMPTS:
+            job.status = "failed"
+        else:
+            job.status = "pending"
+            job.next_attempt = now + retry_after
+    return job.status
+
+
+def drain_outbox(stop):
+    for _ in range(20):
+        if stop.is_set():
+            break
+        with SessionLocal.begin() as db:
+            if process_outbox_one(db) is None:
+                break
+
+
+async def run_outbox(stop):
+    while not stop.is_set():
+        try:
+            await asyncio.to_thread(drain_outbox, stop)
+        except Exception as exc:
+            log.error("Slack outbox poll failed (%s)", type(exc).__name__)
+        try:
+            await asyncio.wait_for(stop.wait(), OUTBOX_POLL_SECONDS)
+        except TimeoutError:
+            pass
 
 
 def share_available(db,run):

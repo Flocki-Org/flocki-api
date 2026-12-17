@@ -1,7 +1,6 @@
 const encoder = new TextEncoder()
 const eventPath = '/flocki-slack/v1/events'
 const actionPath = '/flocki-slack/v1/actions'
-const enqueuePath = '/flocki-slack/v1/enqueue'
 const reply = status => new Response(null, {status})
 async function key(secret) {
   if (!secret || secret.length < 32) throw Error('Missing signing key')
@@ -19,27 +18,22 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url)
     if (url.hostname !== 'slack.flocki.cloud' || req.method !== 'POST' ||
-        ![eventPath, actionPath, enqueuePath].includes(url.pathname)) return reply(404)
+        ![eventPath, actionPath].includes(url.pathname)) return reply(404)
     if (env.ENABLED !== 'true') return reply(503)
-    const job = url.pathname === enqueuePath
-    const ts = req.headers.get(job?'x-time':'x-slack-request-timestamp')
-    const sig = req.headers.get(job?'x-mac':'x-slack-signature') || ''
+    const ts = req.headers.get('x-slack-request-timestamp')
+    const sig = req.headers.get('x-slack-signature') || ''
     if (!/^\d{10}$/.test(ts) || Math.abs(Date.now()/1000-Number(ts))>300) return reply(401)
     if (+req.headers.get('content-length')>60000) return reply(413)
     const raw = await req.text()
     if (encoder.encode(raw).length>60000) return reply(413)
-    const ok = job ? await valid(env.PRODUCER_KEY,ts+':'+raw,sig)
-      : sig.startsWith('v0=') && await valid(env.SLACK_SECRET,'v0:'+ts+':'+raw,sig.slice(3))
+    const ok = sig.startsWith('v0=') && await valid(env.SLACK_SECRET,'v0:'+ts+':'+raw,sig.slice(3))
     if (!ok) return reply(401)
     let data
     try {
       data = JSON.parse(url.pathname===actionPath?new URLSearchParams(raw).get('payload'):raw)
     } catch {return reply(400)}
     let message
-    if (job) {
-      if (!/^[a-f0-9]{32}$/.test(data.id)) return reply(400)
-      message = {id:data.id}
-    } else if (data.type==='url_verification') {
+    if (data.type==='url_verification') {
       return Response.json({challenge:data.challenge})
     } else if (data.type==='block_actions') {
       const action=data.actions?.[0]
@@ -51,7 +45,7 @@ export default {
       message={team:data.team_id,user:e.user,channel:e.channel,ts:e.thread_ts,event:data.event_id,text:e.text}
     }
     try {
-      await env.JOBS.send(message,{delaySeconds:job && data.delay===600 ? 600 : 0})
+      await env.JOBS.send(message)
       return reply(200)
     } catch {return reply(503)}
   },

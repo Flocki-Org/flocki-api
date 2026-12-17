@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import logging
 import os
@@ -99,11 +100,16 @@ async def lifespan(app: FastAPI):
         logger.exception("Could not install demo branding. Will retry on next startup.")
     logger.info("Startup complete")
     stop_lyrics, lyric_task = lyric_index.start()
+    stop_slack = asyncio.Event()
+    slack_task = asyncio.create_task(run_outbox(stop_slack)) if os.getenv("FLOCKI_SLACK_KEY") else None
     try:
         yield
     finally:
         stop_lyrics.set()
         lyric_task.cancel()
+        if slack_task:
+            stop_slack.set()
+            await slack_task
 
 
 app = FastAPI(
@@ -136,7 +142,7 @@ app.include_router(access_directory.router)
 app.include_router(login.router)
 app.include_router(global_search.router)
 app.include_router(notifications.router)
-from src.app.slack import router as slack_router
+from src.app.slack import router as slack_router, run_outbox
 app.include_router(slack_router)
 app.include_router(people_flows.router)
 app.include_router(profile.router)
