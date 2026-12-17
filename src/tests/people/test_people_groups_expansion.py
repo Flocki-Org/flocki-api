@@ -403,3 +403,18 @@ def test_ministry_members_are_unique_across_active_groups(services):
     assert [member.person_id for member in departments.get(ministry.id).members] == [person.id]
     groups.archive(second.id)
     assert departments.get(ministry.id).members == []
+
+
+@pytest.mark.parametrize("gender", ["male", "female", None, "unknown", "other", "invalid"])
+def test_gender_choices(gender):
+    from pydantic import ValidationError
+    from src.app.imports.models.bundle import ImportPerson
+    from src.app.people.models.people import CreatePerson, UpdatePerson
+
+    for model, fields in [(CreatePerson, {"first_name": "Sam"}), (UpdatePerson, {"id": 1}),
+                          (ImportPerson, {"external_id": "1"})]:
+        if gender in ("male", "female", None):
+            assert model(gender=gender, **fields).gender == gender
+        else:
+            with pytest.raises(ValidationError, match="gender"):
+                model(gender=gender, **fields)

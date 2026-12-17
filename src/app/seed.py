@@ -10,7 +10,7 @@ from src.app.groups.models.database import models as group_models
 from src.app.people.models.database import models as people_models
 
 REFERENCE_VALUES = {
-    "gender": ["male", "female", "unknown", "other"],
+    "gender": ["male", "female"],
     "marital_status": ["single", "married", "divorced", "remarried", "widowed", "separated"],
     "lifecycle_status": ["visitor", "regular_attender", "member", "inactive", "archived", "deceased"],
     "membership_status": ["none", "adherent", "member", "former"],
@@ -81,6 +81,11 @@ class ReferenceSeed:
             )
 
     def _seed_reference_values(self) -> None:
+        reference = people_models.ReferenceValue
+        self.db.query(reference).filter(
+            reference.domain == "gender",
+            ~reference.value.in_(REFERENCE_VALUES["gender"]),
+        ).update({reference.active: False}, synchronize_session=False)
         for domain, values in REFERENCE_VALUES.items():
             for order, value in enumerate(values, start=1):
                 existing = (

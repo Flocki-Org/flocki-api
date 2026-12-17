@@ -175,7 +175,7 @@ class CreatePerson(PersonProfileFields):
     email: Optional[EmailStr] = None
     mobile_number: Optional[str] = None
     date_of_birth: Optional[CoercedDate] = None
-    gender: Optional[str] = None
+    gender: Optional[Gender] = None
     marriage_date: Optional[CoercedDate] = None
     marital_status: Optional[str] = None
     registered_date: Optional[CoercedDate] = None
@@ -242,7 +242,7 @@ class UpdatePerson(PersonProfileFields):
     email: Optional[EmailStr] = None
     mobile_number: Optional[str] = None
     date_of_birth: Optional[CoercedDate] = None
-    gender: Optional[str] = None
+    gender: Optional[Gender] = None
     marriage_date: Optional[CoercedDate] = None
     marital_status: Optional[str] = None
     registered_date: Optional[CoercedDate] = None
