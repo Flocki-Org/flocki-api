@@ -1,10 +1,14 @@
 from src.app.database import get_db
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from src.app.people.models.database.models import PersonStatusHistory
+from src.app.people.services.personMerge import MERGE_HISTORY_FIELD, PersonMerge
 from src.app.people.models.people import CreateAddress, ViewAddress
 from src.app.people.models.database.models import Address, PeopleAddress
 from src.app.people.factories.addressFactory import AddressFactory
 
 from src.app.access.people_privacy import DirectoryRoute, check_private_write
-from src.app.access.service import lock_access_changes, protect_last_superadmin_person
+from src.app.access.service import is_superadmin, lock_access_changes, protect_last_superadmin_person
 import datetime
 
 from fastapi import status, Depends, HTTPException, UploadFile
@@ -103,6 +107,32 @@ def update_person_by_path(person_id: int, person: UpdatePerson, people_service: 
     return update_person(person_id, person, people_service, current_user)
 
 
+class PersonMergeSelection(BaseModel):
+    primary_id: int = Field(gt=0)
+    duplicate_id: int = Field(gt=0)
+
+
+class PersonMergeConfirmation(PersonMergeSelection):
+    token: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/people/merge/preview")
+def preview_person_merge(selection: PersonMergeSelection, db=Depends(get_db),
+                         current_user: User = Depends(get_current_user)):
+    return PersonMerge(db).preview(selection.primary_id, selection.duplicate_id)
+
+
+@router.post("/people/merge")
+def apply_person_merge(selection: PersonMergeConfirmation, db=Depends(get_db),
+                       current_user: User = Depends(get_current_user)):
+    lock_access_changes(db)
+    if not is_superadmin(db, current_user.person_id):
+        raise HTTPException(403, "Superadmin access required")
+    return PersonMerge(db).apply(
+        selection.primary_id, selection.duplicate_id, selection.token, current_user.user_id,
+    )
+
+
 @router.post('/people/{person_id}/archive', response_model=FullViewPerson)
 def archive_person(person_id: int, reason: Union[str, None] = None, people_service: PeopleService = Depends(PeopleService),
                    current_user: User = Depends(get_current_user)):
@@ -117,6 +147,13 @@ def archive_person(person_id: int, reason: Union[str, None] = None, people_servi
 @router.post('/people/{person_id}/restore', response_model=FullViewPerson)
 def restore_person(person_id: int, people_service: PeopleService = Depends(PeopleService),
                    current_user: User = Depends(get_current_user)):
+    db = people_service.peopleDAO.db
+    lock_access_changes(db)
+    if db.scalar(select(PersonStatusHistory.id).where(
+        PersonStatusHistory.person_id == person_id,
+        PersonStatusHistory.field_name == MERGE_HISTORY_FIELD,
+    ).limit(1)):
+        raise HTTPException(409, "This profile was merged and cannot be restored as a separate record.")
     try:
         return people_service.restore_person(person_id, getattr(current_user, "id", None))
     except NoPersonException:
