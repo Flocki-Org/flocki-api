@@ -48,7 +48,7 @@ def test_older_rules_only_and_duplicate_destinations_act_once(database, monkeypa
     from src.app.domain_events import router
 
     monkeypatch.setattr(router, "may_dispatch_rule", lambda *_: True)
-    monkeypatch.setattr(dispatch, "deliver_inbox", lambda db, target, event: "sent")
+    monkeypatch.setattr(dispatch, "deliver_inbox", lambda db, target, event, delivery: "sent")
     monkeypatch.setattr(dispatch, "RULE_BATCH", 1)
 
     async def verify():
@@ -85,7 +85,7 @@ def test_slack_retry_is_persistent_and_independent_of_inbox(database, monkeypatc
 
     monkeypatch.setattr(router, "may_dispatch_rule", lambda *_: True)
     monkeypatch.setattr(dispatch, "slack_destination", lambda *_: ({}, None))
-    monkeypatch.setattr(dispatch, "deliver_inbox", lambda db, target, event: "sent")
+    monkeypatch.setattr(dispatch, "deliver_inbox", lambda db, target, event, delivery: "sent")
     calls = []
 
     async def pretend(config, channel, *, label, trusted_members):
@@ -122,25 +122,31 @@ def test_slack_retry_is_persistent_and_independent_of_inbox(database, monkeypatc
     asyncio.run(verify())
 
 
-def test_inbox_does_not_reveal_a_person_after_access_is_revoked(database, monkeypatch):
+def test_inbox_keeps_generic_notice_without_exposing_person_details(database, monkeypatch):
     from src.app.events import permissions
     from src.app.notifications import router
 
-    original = router.grant_scopes
     with Session(database) as db:
         event = DomainEvent(event_type="person.created", entity_id=1)
         db.add(event)
         db.flush()
-        assert dispatch.deliver_inbox(db, 1, event) == "blocked"
-        monkeypatch.setattr(router, "grant_scopes",
-                            lambda *a: {"global"} if a[-1] == "people.view" else original(*a))
-        assert dispatch.deliver_inbox(db, 1, event) == "sent"
+        delivery = Delivery(event_id=event.id, target_kind="person", target_id="1", status="sent")
+        db.add(delivery)
+        db.flush()
+        user = db.get(User, 1)
+        assert dispatch.resolve_for_recipient(db, user, event) is None
+        assert dispatch.deliver_inbox(db, 1, event, delivery) == "sent"
         db.flush()
         notice = db.scalar(select(Notice))
         service = dispatch_inbox_service(db)
-        assert router.audiences(db, db.get(User, 1), service)(notice) == (None, "/people/1")
+        assert router.audiences(db, user, service)(notice) == (None, dispatch.access_path(delivery))
+        assert notice.kind == "domain_activity"
+        monkeypatch.setattr(router, "grant_scopes",
+                            lambda *a: {"global"} if a[-1] == "people.view" else set())
+        assert dispatch.resolve_for_recipient(db, user, event) == (None, "/people/1")
         monkeypatch.setattr(router, "grant_scopes", permissions.grant_scopes)
-        assert router.audiences(db, db.get(User, 1), service)(notice) is None
+        assert dispatch.resolve_for_recipient(db, user, event) is None
+        assert router.audiences(db, user, service)(notice) == (None, dispatch.access_path(delivery))
 
 
 def dispatch_inbox_service(db):
@@ -156,6 +162,7 @@ def test_whole_church_dm_addresses_only_the_selected_linked_account(database, mo
 
     monkeypatch.setattr(router, "may_dispatch_rule", lambda *_: True)
     monkeypatch.setattr(dispatch, "visible_to_recipient", lambda db, uid, event: event.entity_id != 9)
+    monkeypatch.delenv("FLOCKI_SLACK_WEB_ORIGIN", raising=False)
     calls = []
 
     async def send(config, member, **options):
@@ -183,8 +190,12 @@ def test_whole_church_dm_addresses_only_the_selected_linked_account(database, mo
                 assert await dispatch.deliver_one(db)
         async with sessions.begin() as db:
             assert not await dispatch.deliver_one(db)
-            assert [d.status for d in await db.scalars(select(Delivery).order_by(Delivery.id))] == ["sent", "blocked"]
-        assert calls == [("USELECTED", {"label": "Person added", "direct_message": True})]
+            rows = list(await db.scalars(select(Delivery).order_by(Delivery.id)))
+            assert [d.status for d in rows] == ["sent", "sent"]
+            assert all(row.access_key for row in rows)
+            assert rows[0].access_key != rows[1].access_key
+        assert calls == [("USELECTED", {"label": "Person added", "direct_message": True}),
+                         ("USELECTED", {"label": "You have a new notification", "direct_message": True})]
         await engine.dispose()
 
     asyncio.run(verify())
@@ -208,7 +219,7 @@ def test_group_and_role_fanout_is_paged_deduplicated_and_rechecked(database, mon
     monkeypatch.setattr(router, "dm_targets", lambda db, people: [p for p in people if p["id"] in ("2", "4")])
     monkeypatch.setattr(dispatch, "RULE_BATCH", 2)
     monkeypatch.setattr(dispatch, "deliver_inbox",
-                        lambda db, uid, event: delivered.append(("inbox", uid)) or "sent")
+                        lambda db, uid, event, delivery: delivered.append(("inbox", uid)) or "sent")
     monkeypatch.setattr(dispatch, "slack_dm_destination", lambda db, uid, event: ({}, f"UUSER{uid}"))
 
     async def send(config, user, **options):

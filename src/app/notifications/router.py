@@ -124,6 +124,17 @@ def audiences(db, actor, service):
         return target_cache[key]
 
     def lookup(kind, id, action):
+        if kind == "domain_delivery":
+            from src.app.domain_events.dispatch import access_path
+            from src.app.domain_events.models import Delivery
+            delivery = db.get(Delivery, id)
+            if (delivery and actor.enabled and delivery.status == "sent" and delivery.access_key
+                    and delivery.target_kind == "person" and delivery.target_id == str(actor.id)):
+                return None, access_path(delivery)
+            return None
+        if kind == "domain_access_request":
+            from src.app.domain_events.access_requests import resolve_admin_request
+            return resolve_admin_request(db, actor, id)
         if kind == "domain_event":
             from src.app.domain_events.dispatch import inbox_target
             from src.app.domain_events.models import DomainEvent
@@ -186,6 +197,7 @@ def audiences(db, actor, service):
 
 
 TITLES = {
+    "domain_activity": "New Flocki notification", "domain_access_requested": "Access requested",
     "flow_entered": "Entered a People Flow step",
     "service_created": "New service", "service_final": "Service plan marked final",
     "service_final_updated": "Final service plan updated", "event_created": "New calendar event",
@@ -224,7 +236,8 @@ def inbox(before: int | None = Query(None, gt=0), limit: int = Query(20, ge=1, l
             cursor = items[-1]["id"]
             break
         label, link = result
-        items.append({"id": item.id, "section": "People Flows" if item.section == "people_flows" else SECTIONS[item.section][0], "title": CATALOG[item.kind].label if item.kind in CATALOG else TITLES[item.kind],
+        items.append({"id": item.id, "section": ({"people_flows": "People Flows", "activity": "Activity"}[item.section]
+                                            if item.section in {"people_flows", "activity"} else SECTIONS[item.section][0]), "title": CATALOG[item.kind].label if item.kind in CATALOG else TITLES[item.kind],
                       "detail": label, "path": link, "created_at": item.created_at.replace(tzinfo=timezone.utc),
                       "read": item.read_at is not None})
     return {"items": items, "unread_count": unread_count, "next_before": cursor}

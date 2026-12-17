@@ -1,6 +1,9 @@
 """Async event fan-out and delivery. No per-event tasks or thread executor."""
 import asyncio
 import logging
+import os
+from secrets import token_hex
+from urllib.parse import urlsplit
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -9,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from src.app.domain_events.models import Delivery, DomainEvent, Rule
+from src.app.domain_events.models import AccessRequest, Delivery, DomainEvent, Rule
 from src.app.domain_events.registry import CATALOG
 from src.app.notifications.models import Notice, now
 
@@ -35,7 +38,7 @@ def make_engine(url):
 
 def inbox_target(db, actor, event, lookup):
     """Resolve with the current domain's own rules, not the rule author's grants."""
-    from src.app.events.permissions import active_groups, grant_scopes
+    from src.app.events.permissions import grant_scopes
     from src.app.people_flows.models import Run
 
     definition = CATALOG.get(event.event_type)
@@ -45,34 +48,55 @@ def inbox_target(db, actor, event, lookup):
         return lookup(definition.target_type, event.entity_id, definition.legacy_kind or event.event_type)
     if "global" not in grant_scopes(db, actor, definition.permission):
         return None
-    if event.scope_id is not None and event.scope_id not in active_groups(db, actor):
-        return None
     if not db.get(Run, event.entity_id):
         return None
     return None, "/people/flows"
 
 
-def visible_to_recipient(db, user_id, event):
+def resolve_for_recipient(db, actor, event):
     from src.app.events.daos.eventDAO import EventDAO
     from src.app.events.services.eventService import EventService
     from src.app.notifications.router import audiences
+
+    lookup = audiences(db, actor, EventService(EventDAO(db)))
+    return inbox_target(db, actor, event,
+                        lambda kind, pk, action: lookup(SimpleNamespace(target_type=kind, target_id=pk, kind=action)))
+
+
+def visible_to_recipient(db, user_id, event):
     from src.app.users.models.database.models import User
 
     user = db.get(User, user_id)
-    if not user:
-        return False
-    lookup = audiences(db, user, EventService(EventDAO(db)))
-    return bool(inbox_target(db, user, event,
-                             lambda kind, pk, action: lookup(SimpleNamespace(target_type=kind, target_id=pk, kind=action))))
+    return bool(user and resolve_for_recipient(db, user, event))
 
 
-def deliver_inbox(db, user_id, event):
-    if not visible_to_recipient(db, user_id, event):
-        return "blocked"
+def access_path(delivery):
+    return f"/notifications/activity/{delivery.access_key}"
+
+
+def make_receipt(delivery):
+    if not delivery.access_key:
+        delivery.access_key = token_hex(24)
+
+
+def slack_open_link(delivery):
+    origin = os.getenv("FLOCKI_SLACK_WEB_ORIGIN", "").rstrip("/")
+    try:
+        url = urlsplit(origin)
+        if (url.scheme != "https" or not url.hostname or url.username or url.password
+                or url.path or url.query or url.fragment
+                or any(ch in origin for ch in "<>| ") or chr(92) in origin):
+            return None
+    except ValueError:
+        return None
+    return origin + access_path(delivery)
+
+
+def deliver_inbox(db, user_id, event, delivery):
     definition = CATALOG[event.event_type]
-    if definition.legacy_kind:
+    if definition.legacy_kind and visible_to_recipient(db, user_id, event):
         legacy_kinds = ("event_created", "service_created") if event.event_type == "calendar.event_created" else (definition.legacy_kind,)
-        # Don't double-notify a person who already received the built-in subscription.
+        # A built-in subscription that the recipient can see already covered this event.
         recent = db.scalar(select(Notice.id).where(
             Notice.user_id == user_id, Notice.kind.in_(legacy_kinds),
             Notice.target_type == definition.target_type, Notice.target_id == event.entity_id,
@@ -80,8 +104,9 @@ def deliver_inbox(db, user_id, event):
             Notice.created_at <= event.created_at + timedelta(seconds=2)).limit(1))
         if recent:
             return "skipped"
-    db.add(Notice(user_id=user_id, section=definition.section, kind=event.event_type,
-                  target_id=event.id, target_type="domain_event"))
+    make_receipt(delivery)
+    db.add(Notice(user_id=user_id, section="activity", kind="domain_activity",
+                  target_id=delivery.id, target_type="domain_delivery"))
     return "sent"
 
 
@@ -119,7 +144,7 @@ def slack_dm_destination(db, user_id, event):
     if not config.get("enabled") or not config.get("token"):
         return None
     member = dm_member(db, user_id, config)
-    return (config, member) if member and visible_to_recipient(db, user_id, event) else None
+    return (config, member) if member else None
 
 
 def matching_rules(event, *, after=0):
@@ -210,7 +235,7 @@ async def deliver_one(session, *, at=None):
     if not rule or event.event_type not in CATALOG:
         job.status = "obsolete"
     elif job.target_kind == "person":
-        job.status = await session.run_sync(deliver_inbox, int(job.target_id), event)
+        job.status = await session.run_sync(deliver_inbox, int(job.target_id), event, job)
     else:
         try:
             label = CATALOG[event.event_type].label
@@ -220,7 +245,12 @@ async def deliver_one(session, *, at=None):
                     job.status = "blocked"
                     return True
                 config, member = destination
-                await send_notice(config, member, label=label, direct_message=True)
+                make_receipt(job)
+                if not await session.run_sync(visible_to_recipient, int(job.target_id), event):
+                    label = "You have a new notification"
+                open_link = slack_open_link(job)
+                options = {"open_link": open_link} if open_link else {}
+                await send_notice(config, member, label=label, direct_message=True, **options)
             else:
                 destination = await session.run_sync(slack_destination, rule.scope_id, job.target_id)
                 if not destination:
@@ -248,6 +278,11 @@ async def prune(session):
         .order_by(DomainEvent.id).limit(100)))
     if ids:
         await session.execute(delete(Notice).where(Notice.target_type == "domain_event", Notice.target_id.in_(ids)))
+        await session.execute(delete(Notice).where(Notice.target_type == "domain_delivery", Notice.target_id.in_(
+            select(Delivery.id).where(Delivery.event_id.in_(ids)))))
+        await session.execute(delete(Notice).where(Notice.target_type == "domain_access_request", Notice.target_id.in_(
+            select(AccessRequest.id).where(AccessRequest.event_id.in_(ids)))))
+        await session.execute(delete(AccessRequest).where(AccessRequest.event_id.in_(ids)))
         await session.execute(delete(Delivery).where(Delivery.event_id.in_(ids)))
         await session.execute(delete(DomainEvent).where(DomainEvent.id.in_(ids)))
 

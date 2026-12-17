@@ -153,6 +153,8 @@ from src.app.slack import router as slack_router, run_outbox
 app.include_router(slack_router)
 from src.app.domain_events.router import router as domain_notification_router
 app.include_router(domain_notification_router)
+from src.app.domain_events.access_requests import router as domain_access_requests_router
+app.include_router(domain_access_requests_router)
 app.include_router(people_flows.router)
 app.include_router(profile.router)
 app.include_router(household.router)

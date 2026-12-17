@@ -142,3 +142,21 @@ def test_only_verified_user_id_shape_is_usable_as_a_dm_destination(app, monkeypa
     with pytest.raises(slack.SlackBlocked):
         asyncio.run(slack.send_notice(app, CHANNEL, label="Person added", direct_message=True))
     assert len(requests) == 1
+
+
+def test_private_dm_receipt_link_does_not_unfurl_or_reveal_the_item(app, monkeypatch):
+    def handler(request):
+        assert request.url.path.endswith("chat.postMessage")
+        data = json.loads(request.content)
+        assert data["channel"] == "USELECTED"
+        assert data["text"] == "Flocki: You have a new notification"
+        assert data["unfurl_links"] is False and data["unfurl_media"] is False
+        assert data["blocks"][1]["text"]["text"] == (
+            "<https://demo.example/notifications/activity/opaque-receipt|Open in Flocki>"
+        )
+        return {}
+
+    sent = mock_slack(monkeypatch, handler)
+    asyncio.run(slack.send_notice(app, "USELECTED", label="You have a new notification", direct_message=True,
+                                  open_link="https://demo.example/notifications/activity/opaque-receipt"))
+    assert len(sent) == 1
