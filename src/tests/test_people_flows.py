@@ -93,7 +93,7 @@ def test_empty_audience_and_rollback(sample, monkeypatch):
     db.commit()
     cmd = Enrol(person=3, revision=2, command=uuid4())
     with monkeypatch.context() as patch:
-        def fail(*args):
+        def fail(*args, **kwargs):
             raise RuntimeError("inbox unavailable")
         patch.setattr(api, "notify", fail)
         with pytest.raises(RuntimeError):
@@ -267,3 +267,77 @@ def test_current_assignee_can_comment_without_progress(sample, monkeypatch, key)
     with pytest.raises(HTTPException) as hidden:
         api.comments(rid, None, db, other)
     assert hidden.value.status_code == 403
+
+
+@pytest.mark.parametrize("mode", ["channel", "outsiders", "same_dm", "unlinked", "muted",
+                                  "disabled", "removed", "stale", "notice_only"])
+def test_step_enter_slack_delivery(sample, monkeypatch, mode):
+    from src.app import slack
+    from src.app.people_flows.models import Run, Step
+
+    db, actor, f = sample
+    step = db.query(Step).filter_by(flow=f["id"]).order_by(Step.position).first()
+    step.name = "Send welcome email"
+    step.instructions = "Use the approved welcome template."
+    step.owner = None if mode == "notice_only" else "user:2" if mode == "same_dm" else "group:1"
+    # Overlapping group, role and individually named targets still produce one DM.
+    step.actions = [*step.actions, {"enabled": True, "targets": ["user:2", "user:1"]}]
+    c = dict(install="church", enabled=True, generation="1",
+             routes=[dict(owner="group:1", kind="task", channel="C1", private=False)],
+             fields={str(f["id"]): ["name", "instructions"]})
+    slack.put(db, "config", c)
+    if mode != "unlinked":
+        slack.put(db, "link:2", dict(verified=True, install="church", slack="U2"))
+    if mode == "muted":
+        slack.put(db, "mute:2", dict(value=True))
+    db.commit()
+
+    calls = []
+    monkeypatch.setenv("FLOCKI_SLACK_KEY", "enabled")
+    monkeypatch.setenv("FLOCKI_SLACK_WEB_ORIGIN", "https://flocki.test")
+    monkeypatch.setattr(slack, "links", lambda *_: {} if mode == "unlinked" else {2: "U2"})
+    monkeypatch.setattr(slack, "inspect_channel", lambda *_: {"extra": ["U3"] if mode == "outsiders" else []})
+
+    def fake_slack(config, method, **message):
+        assert method == "chat.postMessage"
+        calls.append(message)
+        return dict(channel=message["channel"], ts="1.2")
+
+    monkeypatch.setattr(slack, "slack", fake_slack)
+    cmd = Enrol(person=3, revision=2, command=uuid4())
+    result = api.enrol(f["id"], cmd, db, actor)
+    assert api.enrol(f["id"], cmd, db, actor) == result
+    notice = db.query(slack.Job).filter_by(kind="step_notice").one()
+    task = db.query(slack.Job).filter_by(kind="task").one()
+    assert notice.data["recipient"] == 2
+    assert db.query(Notice).one().user_id == 2
+    if mode == "disabled":
+        db.get(User, 2).enabled = False
+    if mode == "removed":
+        step.actions = [{"enabled": True, "targets": ["group:1"]}]
+    if mode == "stale":
+        db.get(Run, task.target).version += 1
+    db.commit()
+
+    # Deliver the DM job first: deduplication doesn't depend on queue ordering.
+    notice_result = slack.process(db, {"id": notice.id})["status"]
+    task_result = slack.process(db, {"id": task.id})["status"]
+    assert notice_result == {"same_dm": "deduplicated", "unlinked": "skipped", "muted": "skipped",
+                             "disabled": "obsolete", "removed": "obsolete", "stale": "obsolete"}.get(mode, "sent")
+    if mode in {"outsiders", "notice_only"}:
+        assert task_result == "blocked"
+    for message in calls:
+        assert message["blocks"][0]["text"]["text"] == "Send welcome email"
+    assert [m["channel"] for m in calls].count("U2") == (1 if mode in {
+        "channel", "outsiders", "same_dm", "notice_only"} else 0)
+    if mode in {"channel", "outsiders", "notice_only"}:
+        dm = next(m for m in calls if m["channel"] == "U2")
+        assert "Task complete" not in str(dm)
+        assert "Use the approved welcome template." not in str(dm)
+        assert "/notifications/flow-step/" in str(dm)
+    if mode == "channel":
+        channel = next(m for m in calls if m["channel"] == "C1")
+        assert "Use the approved welcome template." in str(channel)
+        assert "Task complete" in str(channel)
+    if mode == "outsiders":
+        assert not any(m["channel"] == "C1" for m in calls)

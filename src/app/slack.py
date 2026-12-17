@@ -395,6 +395,48 @@ def audience(db,c,kind,owner):
     return sorted(mapping[i] for i in recipients if i in mapping and not read(db,"mute:"+str(i)).get("value"))
 
 
+def section(text):
+    return dict(type="section", text=dict(type="plain_text", text=text))
+
+
+def heading(title):
+    return dict(type="header", text=dict(type="plain_text", text=title))
+
+
+def open_link(origin, path):
+    return dict(type="section", text=dict(type="mrkdwn", text="<"+origin+path+"|Open in Flocki>"))
+
+
+def publish_step_notice(db, c, j, run, step, origin):
+    from src.app.people_flows.service import named_notification_keys, notification_step
+
+    data = j.data
+    flow = db.get(Flow, run.flow)
+    if run.status != "active" or not flow or flow.revision != data["revision"]:
+        return "obsolete"
+    uid = data["recipient"]
+    key = f"user:{uid}"
+    if (key not in named_notification_keys(step) or uid not in eligible(db, [key])
+            or not notification_step(db, db.get(User, uid), data["entry"])):
+        return "obsolete"
+    dest = links(db, c).get(uid)
+    if not dest or read(db, "mute:"+str(uid)).get("value"):
+        return "skipped"
+
+    owner = run.assignee or step.owner
+    route = next((r for r in c["routes"] if r["kind"] == "task" and r["owner"] == owner), None)
+    # Only dedupe against an assignment to the same DM, not a channel post.
+    if owner and (owner.startswith("user:") or (route and route["private"])):
+        if dest in audience(db, c, "task", owner):
+            return "deduplicated"
+
+    slack(c, "chat.postMessage", channel=dest, text="Flocki update",
+          blocks=[heading(step.name), section("People Flow notification"),
+                  open_link(origin, f"/notifications/flow-step/{data['entry']}")],
+          unfurl_links=False, unfurl_media=False)
+    return "sent"
+
+
 def publish(db,c,j):
     from src.app.people_flows.service import person
     data=j.data
@@ -412,6 +454,9 @@ def publish(db,c,j):
         run=db.get(Run,j.target,with_for_update=True)
         if not run or run.version!=data["version"]:
             return "obsolete"
+        step=db.get(Step,run.step)
+        if j.kind=="step_notice":
+            return publish_step_notice(db,c,j,run,step,origin)
         thread_key="thread:"+str(run.id)
         prior=read(db,thread_key)
         if j.kind=="task" and prior and prior["install"]==c["install"] and prior["version"]!=run.version:
@@ -422,7 +467,6 @@ def publish(db,c,j):
         if run.status!="active":
             return "closed"
         p=person(db,run.person)
-        step=db.get(Step,run.step)
         owner=run.assignee or step.owner
         if not owner:
             return "blocked"
@@ -453,9 +497,9 @@ def publish(db,c,j):
         sent_key=f"sent:{j.target}:{dest}:{c['install']}"
         if j.kind=="plan" and read(db,sent_key).get("digest")==data["digest"]:
             continue
-        blocks=[dict(type="section",text=dict(type="plain_text",text=text[:2900])),
-                dict(type="section",text=dict(type="mrkdwn",text="<"+origin+path+"|Open in Flocki>"))]
+        blocks=[section(text[:2900]), open_link(origin,path)]
         if j.kind=="task":
+            blocks.insert(0, heading(step.name))
             blocks.append(dict(type="actions",elements=[dict(type="button",action_id="complete",
                           value=j.id,text=dict(type="plain_text",text="Task complete"))]))
         res=slack(c,"chat.postMessage",channel=dest,blocks=blocks,text="Flocki update",
