@@ -13,6 +13,7 @@ from src.app.users.routers.login import get_current_user
 from src.app.users.services.authService import AuthService
 
 PUBLIC = {
+    ("POST", "/integrations/slack/deliver"),
     ("GET", "/website-api/website"), ("GET", "/website-api/website/images/{image_id}"),
     ("GET", "/website-api/events"), ("GET", "/website-api/services"), ("GET", "/website-api/sermons"),
     ("GET", "/"), ("GET", "/healthz"), ("GET", "/church/logo"),
@@ -22,6 +23,7 @@ PUBLIC = {
     ("GET", "/browser-auth/status"), ("POST", "/browser-auth/login"), ("POST", "/browser-auth/refresh"), ("POST", "/browser-auth/logout"),
 }
 INDEPENDENT = {
+    "src.app.slack",
     "src.app.venues.router",
     "src.app.rosters.router",
     "src.app.events.routers.event",

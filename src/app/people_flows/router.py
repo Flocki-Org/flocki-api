@@ -292,6 +292,8 @@ def record(db, actor, data, fid=None, rid=None):
     outcome = notify(db, event, f, db.get(Step, run.step)) if op in ("enrol", "advance") else {}
     result = dict(card=card(db, run, p, False), **outcome)
     event.result = result
+    from src.app.slack import capture
+    capture(db, "task", run.id, version=run.version, revision=f.revision, done=op in ("advance", "complete"))
     db.commit()
     return result
 
@@ -330,8 +332,10 @@ def comments(rid: int, before: int | None = Query(None, gt=0), db=DB, actor=Acto
     if before is not None:
         query = query.where(CardComment.id < before)
     rows = db.scalars(query.order_by(CardComment.id.desc()).limit(26)).all()
+    from src.app.slack import share_available
+    share = share_available(db, run)
     return dict(items=[comment_view(c) for c in rows[:25]], more=len(rows) > 25,
-                writable=can_comment(db, actor, run), version=run.version)
+                writable=can_comment(db, actor, run), version=run.version, **({"slack":True} if share else {}))
 
 
 @router.post("/people-flow-enrolments/{rid}/comments", status_code=201)
@@ -346,5 +350,8 @@ def add_comment(rid: int, data: CommentInput, db=DB, actor=Actor):
     db.add(item)
     db.flush()
     result = comment_view(item)
+    if not db.info.get("slack_inbound") and getattr(data, "share_slack", False):
+        from src.app.slack import capture
+        capture(db, "comment", run.id, version=run.version, comment=item.id)
     db.commit()
     return result

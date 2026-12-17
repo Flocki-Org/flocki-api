@@ -74,5 +74,6 @@ class Move(Input):
 
 
 class CommentInput(Input):
+    share_slack: bool = False
     version: PositiveInt
     body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]

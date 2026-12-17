@@ -1,0 +1,85 @@
+from types import SimpleNamespace
+import hmac
+from src.app.slack_rules import signed, compare, current
+
+
+def test_channel_mismatch():
+    assert compare({1, 2}, {1:"U"}, {"X"}) == dict(missing=["U"], extra=["X"], unlinked=[2])
+    assert not any(compare({1}, {1:"U"}, {"U"}).values())
+
+
+def test_draft_cancel_and_stale():
+    plan = SimpleNamespace(status="scheduled", plan_status="final", notification_final_digest="new")
+    assert current(plan, "new") and not current(plan, "old")
+    plan.plan_status = "draft"
+    assert not current(plan, "new")
+    plan.plan_status, plan.status = "final", "cancelled"
+    assert not current(plan, "new")
+
+
+def test_signed_delivery():
+    key = "k"*32
+    ts = "1700000000"
+    mac = hmac.digest(key.encode(), b"1700000000:ok", "sha256").hex()
+    assert signed(key, ts, b"ok", mac, int(ts))
+    assert not signed(key, ts, b"ok", mac, int(ts)+301)
+    assert not signed(key, ts, b"bad", mac, int(ts))
+
+
+def test_invalid_signature_never_reaches_delivery(monkeypatch):
+    import asyncio
+    import pytest
+    from fastapi import HTTPException
+    from src.app import slack
+    async def body():
+        return b"{}"
+    monkeypatch.setenv("FLOCKI_SLACK_CONSUMER_KEY","x"*32)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(slack.deliver(SimpleNamespace(body=body,headers={}),None))
+    assert error.value.status_code==401
+
+
+def test_task_channel_stops_on_drift(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    from src.app import slack
+    monkeypatch.setattr(slack,"links",lambda *_:{1:"U1"})
+    monkeypatch.setattr(slack,"eligible",lambda *a,**kw:{1})
+    monkeypatch.setattr(slack,"inspect_channel",lambda *_:{"extra":["U2"]})
+    c={"routes":[dict(owner="group:1",kind="task",channel="C1",private=False)]}
+    with pytest.raises(HTTPException) as error:
+        slack.audience(None,c,"task","group:1")
+    assert error.value.status_code==422
+    assert slack.audience(None,c,"task","role:1")==[]
+
+
+def test_selected_dms_honour_opt_out(monkeypatch):
+    from src.app import slack
+    monkeypatch.setattr(slack,"links",lambda *_:{1:"U1",2:"U2",3:"U3"})
+    monkeypatch.setattr(slack,"eligible",lambda *a,**kw:{1,2})
+    monkeypatch.setattr(slack,"read",lambda db,k:{"value":k=="mute:1"})
+    c={"routes":[dict(owner="role:1",kind="task",private=True,recipients=[1,2,3])]}
+    assert slack.audience(None,c,"task","role:1")==["U2"]
+
+
+def test_plan_job_and_latest_revision_are_transactional(monkeypatch):
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+    from src.app import slack
+    monkeypatch.setenv("FLOCKI_SLACK_KEY","configured")
+    engine=create_engine("sqlite://")
+    slack.State.__table__.create(engine)
+    slack.Job.__table__.create(engine)
+    with Session(engine,autoflush=False) as db:
+        slack.put(db,"config",dict(install="church",enabled=True,generation="1"))
+        db.commit()
+        slack.capture(db,"plan",10,digest="first")
+        db.commit()
+        first=db.scalar(select(slack.Job)).id
+        slack.capture(db,"plan",10,600,digest="second")
+        db.rollback()
+        assert slack.read(db,"latest:10")=={"id":first}
+        slack.capture(db,"plan",10,600,digest="third")
+        db.commit()
+        assert slack.read(db,"latest:10")["id"]!=first
+        assert db.query(slack.Job).count()==2

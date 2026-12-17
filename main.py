@@ -136,6 +136,8 @@ app.include_router(access_directory.router)
 app.include_router(login.router)
 app.include_router(global_search.router)
 app.include_router(notifications.router)
+from src.app.slack import router as slack_router
+app.include_router(slack_router)
 app.include_router(people_flows.router)
 app.include_router(profile.router)
 app.include_router(household.router)

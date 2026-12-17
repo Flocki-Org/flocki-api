@@ -1,6 +1,7 @@
 """The permission catalogue is application code, not user-supplied endpoint names."""
 
 ENTITY_LABELS = {
+    "integrations": "Integrations",
     "people_flows": "People Flows",
     "people": "People",
     "households": "Households",
@@ -23,6 +24,7 @@ ENTITY_LABELS = {
 }
 ACTIONS = {"view": "View", "create": "Create", "edit": "Edit", "delete": "Delete"}
 EXTRAS = {
+    "integrations.manage": "Manage integrations",
     "people_flows.view": "View People Flows and progress",
     "people_flows.progress": "Enrol and progress people",
     "people_flows.manage": "Manage People Flows and settings",
@@ -61,7 +63,7 @@ SCOPES = {
     "sermons.edit": ("global", "own"),
 }
 # Read-only/generated and singleton resources have no standalone create or delete endpoint.
-ENTITY_ACTIONS = {"people_flows": (), "service_booklets": ("view",), "church": ("view", "edit")}
+ENTITY_ACTIONS = {"integrations": (), "people_flows": (), "service_booklets": ("view",), "church": ("view", "edit")}
 CATALOGUE = {}
 for entity, name in ENTITY_LABELS.items():
     for action in ENTITY_ACTIONS.get(entity, ACTIONS):
