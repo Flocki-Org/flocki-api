@@ -1,0 +1,134 @@
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from cryptography.fernet import Fernet
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from src.app import slack
+
+
+@pytest.fixture
+def setup(monkeypatch):
+    engine = create_engine("sqlite://")
+    for table in (slack.Person.__table__, slack.User.__table__, slack.State.__table__):
+        table.create(engine)
+    monkeypatch.setenv("FLOCKI_SLACK_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("FLOCKI_SLACK_CLIENT_ID", "test-client")
+    monkeypatch.setenv("FLOCKI_SLACK_CLIENT_SECRET", "test-secret")
+    monkeypatch.setenv("FLOCKI_SLACK_REDIRECT", "https://flocki.example/settings/integrations/slack")
+    slack_users = []
+    monkeypatch.setattr(slack, "has", lambda _db, actor, perm: actor.admin and perm == "integrations.manage")
+    monkeypatch.setattr(slack, "pages", lambda *_a, **_kw: iter(slack_users))
+    with Session(engine) as db:
+        yield db, SimpleNamespace(id=99, admin=True), slack_users
+    engine.dispose()
+
+
+def local(db, uid, email, **options):
+    db.add(slack.User(**{**dict(id=uid, first_name=f"Person {uid}", email=email, password="fixture"), **options}))
+
+
+def member(uid, email, **options):
+    return dict(id=uid, name=uid, team_id="TDEMO", profile={"email": email}, **options)
+
+
+def install(db, *, email=True, **overrides):
+    config = dict(team="TDEMO", name="Church", bot="UAPP", install="original", token="old",
+                  enabled=False, routes=[{"owner": "role:7"}], scopes=[slack.EMAIL_SCOPE] if email else [])
+    slack.put(db, "config", {**config, **overrides})
+    db.commit()
+
+
+def test_email_preview_excludes_conflicts_and_only_commits_selected_pairs(setup):
+    db, admin, users = setup
+    install(db)
+    local(db, 1, " One@Example.com ")
+    local(db, 2, "two@example.com")
+    local(db, 3, "bad@example.com", enabled=False)
+    local(db, 4, "dup@example.com")
+    local(db, 5, "DUP@example.com")
+    local(db, 6, "dup-slack@example.com")
+    local(db, 7, "guest@example.com")
+    local(db, 8, "pending@example.com")
+    local(db, 9, "invited@example.com", password=None)
+    local(db, 10, "wrong-workspace@example.com")
+    db.add(slack.Person(id=11, first_name="Archived", lifecycle_status="archived"))
+    local(db, 11, "archive@example.com", person_id=11)
+    slack.put(db, "link:8", dict(uid=8, install="original", member="UP", verified=False, expires=10**12))
+    db.commit()
+    users.extend([member("U1", "one@example.com"), member("U2", "two@example.com"),
+                  member("U3", "bad@example.com"), member("U4", "dup@example.com"),
+                  member("U6", "dup-slack@example.com"), member("U66", "dup-slack@example.com"),
+                  member("UG", "guest@example.com", is_restricted=True), member("UP", "pending@example.com"),
+                  member("UI", "invited@example.com"), member("UA", "archive@example.com"),
+                  {**member("UX", "wrong-workspace@example.com"), "team_id": "TOTHER"}])
+    preview = slack.preview_email_matches(db, admin)
+    assert [m["uid"] for m in preview] == [1, 2]
+    assert "@example.com" not in str(preview)
+    assert slack.links(db, slack.read(db)) == {}
+    assert slack.apply_email_matches(slack.EmailMatchSelection(proofs=[preview[0]["proof"]]), db, admin) == {"linked": 1}
+    assert slack.links(db, slack.read(db)) == {1: "U1"}
+    assert slack.read(db, "link:1")["verified_by"] == admin.id
+    assert slack.read(db, "link:8")["member"] == "UP"
+
+
+def test_email_apply_rechecks_all_pairs_and_permissions(setup):
+    db, admin, users = setup
+    install(db)
+    local(db, 1, "one@example.com")
+    local(db, 2, "two@example.com")
+    db.commit()
+    users.extend([member("U1", "one@example.com"), member("U2", "two@example.com")])
+    choices = slack.EmailMatchSelection(proofs=[m["proof"] for m in slack.preview_email_matches(db, admin)])
+    with pytest.raises(HTTPException) as denied:
+        slack.apply_email_matches(choices, db, SimpleNamespace(id=100, admin=False))
+    assert denied.value.status_code == 403
+    users[1]["profile"]["email"] = "new@example.com"
+    with pytest.raises(HTTPException) as conflict:
+        slack.apply_email_matches(choices, db, admin)
+    assert conflict.value.status_code == 409
+    assert slack.links(db, slack.read(db)) == {}
+    install(db, email=False)
+    with pytest.raises(HTTPException) as missing:
+        slack.preview_email_matches(db, admin)
+    assert missing.value.status_code == 409
+
+
+@pytest.mark.parametrize("changed", [None, "team", "bot", "scope", "base_scope"])
+def test_reconnect_keeps_existing_links_and_rejects_the_wrong_workspace(setup, monkeypatch, changed):
+    db, actor, _ = setup
+    install(db, email=False, enabled=True)
+    slack.put(db, "link:1", dict(uid=1, install="original", member="U1", verified=True))
+    db.commit()
+    url = slack.change("reconnect", {}, db, actor)
+    query = parse_qs(urlparse(url).query)
+    assert slack.EMAIL_SCOPE in query["scope"][0].split(",")
+    response = dict(ok=True, team={"id":"TDEMO","name":"Church"}, bot_user_id="UAPP",
+                    access_token="authorized-token", scope=slack.BASE_SCOPES+","+slack.EMAIL_SCOPE)
+    if changed == "team":
+        response["team"] = {"id":"TOTHER","name":"Other"}
+    elif changed == "bot":
+        response["bot_user_id"] = "UOTHER"
+    elif changed == "scope":
+        response["scope"] = slack.BASE_SCOPES
+    elif changed == "base_scope":
+        response["scope"] = slack.EMAIL_SCOPE
+    monkeypatch.setattr(slack.requests, "post", lambda *_a, **_kw: SimpleNamespace(json=lambda: response))
+    payload = {"code":"test", "state":query["state"][0]}
+    if changed:
+        with pytest.raises(HTTPException):
+            slack.change("authorize", payload, db, actor)
+        assert slack.read(db)["token"] == "old"
+        assert not slack.email_matching(slack.read(db))
+    else:
+        slack.change("authorize", payload, db, actor)
+        c = slack.read(db)
+        assert slack.email_matching(c)
+        assert Fernet(slack.setting("KEY")).decrypt(c["token"].encode()) == b"authorized-token"
+        assert slack.read(db, "oauth:99") == {}
+    c = slack.read(db)
+    assert c["enabled"] is True and c["routes"] == [{"owner": "role:7"}]
+    assert c["install"] == "original" and slack.links(db, c) == {1: "U1"}
