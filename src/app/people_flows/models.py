@@ -84,7 +84,19 @@ class Revision(Base):
     snapshot = Column(JSON, nullable=False)
 
 
-for model in (Flow, Step, Run, Entry, Delivery, Revision):
+class CardComment(Base):
+    __tablename__ = "people_flow_comments"
+    id = Column(Integer, primary_key=True)
+    run = Column(Integer, ForeignKey("people_flow_enrolments.id"), nullable=False)
+    actor = Column(Integer, nullable=False)
+    author = Column(String, nullable=False)
+    step_name = Column(String(120), nullable=False)
+    body = Column(String(4000), nullable=False)
+    at = Column(DateTime, default=now, nullable=False)
+    __table_args__ = (Index("ix_flow_comments_run_id", "run", "id"),)
+
+
+for model in (Flow, Step, Run, Entry, Delivery, Revision, CardComment):
     table = model.__table__
     for statement in (f"ALTER TABLE {table.name} ENABLE ROW LEVEL SECURITY",
                       f"REVOKE ALL ON TABLE {table.name} FROM PUBLIC"):

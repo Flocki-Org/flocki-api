@@ -4,8 +4,8 @@ from sqlalchemy.orm import selectinload
 
 from src.app.database import get_db
 from src.app.sermons.access import get_sermon_actor
-from .models import Flow, Step, Run, Entry, Revision
-from .schemas import Options, Definition, Move, Enrol, Assignment
+from .models import Flow, Step, Run, Entry, Revision, CardComment
+from .schemas import Options, Definition, Move, Enrol, Assignment, CommentInput
 from .service import (Person, User, check, has, visible, live, person, targets, label, stage,
                       steps, card, transition, notify, eligible, notification_step)
 
@@ -80,7 +80,7 @@ def directory(db=DB, actor=Actor):
                 key = f"{kind}:{obj.id}"
                 items.append(dict(key=key, name=label(obj) if model is User else obj.name,
                                   available=bool(eligible(db, [key])),
-                                  assignable=kind != "role" and bool(eligible(db, [key], assignment=True))))
+                                  assignable=bool(eligible(db, [key], assignment=True))))
     return items
 
 
@@ -88,7 +88,7 @@ def validate_owner(db, actor, key):
     if key:
         kind = key.split(":")[0]
         check(has(db, actor, targets[kind][1]) and eligible(db, [key], assignment=True),
-              "Choose an available account or group with People Flows access", 422)
+              "Choose an available account, group or role with People Flows access", 422)
 
 
 @router.get("/people-flow-notices/{eid}")
@@ -98,17 +98,29 @@ def notice_detail(eid: int, db=DB, actor=Actor):
     return detail
 
 
-@router.get("/people-flows/my-tasks")
-def my_tasks(db=DB, actor=Actor):
+def assignment_keys(db, actor):
     from src.app.groups.models.database.models import Group, GroupMembership
 
-    guard(db, actor)
     keys = [f"user:{actor.id}"]
     if actor.person_id:
         person(db, actor.person_id)
         groups = select(Group.id).join(GroupMembership, Group.id == GroupMembership.group_id).where(
             GroupMembership.person_id == actor.person_id, Group.status == "active", GroupMembership.status == "active")
         keys.extend(f"group:{gid}" for gid in db.scalars(groups))
+        from src.app.access.service import effective_roles
+        roles = effective_roles()
+        role_ids = select(roles.c.role_id).where(roles.c.person_id == actor.person_id)
+    else:
+        from src.app.access.models import AccountRole
+        role_ids = select(AccountRole.role_id).where(AccountRole.user_id == actor.id)
+    keys.extend(f"role:{rid}" for rid in db.scalars(role_ids))
+    return keys
+
+
+@router.get("/people-flows/my-tasks")
+def my_tasks(db=DB, actor=Actor):
+    guard(db, actor)
+    keys = assignment_keys(db, actor)
     query = runs().join(Step, Run.step == Step.id).add_columns(Person, Step).where(
         Run.status == "active", func.coalesce(Run.assignee, Step.owner).in_(keys)
     ).options(selectinload(Person.profile_images)).order_by(Run.entered, Run.id)
@@ -293,3 +305,46 @@ def enrol(fid: int, data: Enrol, db=DB, actor=Actor):
 def move(rid: int, data: Move | Assignment, db=DB, actor=Actor):
     return record(db, actor, data, rid=rid)
 router.post("/people-flows/{fid}/{operation}")(lifecycle)
+
+
+def can_comment(db, actor, run):
+    if run.status != "active":
+        return False
+    if has(db, actor, "people_flows.progress"):
+        return True
+    owner = run.assignee or db.get(Step, run.step).owner
+    return bool(owner and owner in assignment_keys(db, actor))
+
+
+def comment_view(item):
+    return dict(id=item.id, author=item.author, body=item.body, step=item.step_name,
+                at=item.at.isoformat() + "Z")
+
+
+@router.get("/people-flow-enrolments/{rid}/comments")
+def comments(rid: int, before: int | None = Query(None, gt=0), db=DB, actor=Actor):
+    guard(db, actor)
+    run = db.scalar(runs().where(Run.id == rid))
+    check(run, "Run unavailable", 404)
+    query = select(CardComment).where(CardComment.run == rid)
+    if before is not None:
+        query = query.where(CardComment.id < before)
+    rows = db.scalars(query.order_by(CardComment.id.desc()).limit(26)).all()
+    return dict(items=[comment_view(c) for c in rows[:25]], more=len(rows) > 25,
+                writable=can_comment(db, actor, run), version=run.version)
+
+
+@router.post("/people-flow-enrolments/{rid}/comments", status_code=201)
+def add_comment(rid: int, data: CommentInput, db=DB, actor=Actor):
+    guard(db, actor)
+    run = db.scalar(runs().where(Run.id == rid).with_for_update(of=Run))
+    check(run, "Run unavailable", 404)
+    check(run.version == data.version)
+    check(can_comment(db, actor, run), "You cannot comment on this task", 403)
+    item = CardComment(run=rid, actor=actor.id, author=label(actor), body=data.body,
+                       step_name=db.get(Step, run.step).name)
+    db.add(item)
+    db.flush()
+    result = comment_view(item)
+    db.commit()
+    return result

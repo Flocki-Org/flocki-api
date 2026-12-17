@@ -29,7 +29,7 @@ class Action(Input):
         return self
 
 
-Owner = Annotated[str, Field(pattern=r"^(user|group):[1-9][0-9]{0,8}$")]
+Owner = Annotated[str, Field(pattern=r"^(user|group|role):[1-9][0-9]{0,8}$")]
 
 
 class Assignment(Input):
@@ -71,3 +71,8 @@ class Move(Input):
     operation: Literal["advance", "complete", "withdraw", "correct_previous", "credit"]
     reason: str = Field("", max_length=500)
     credit: PositiveInt | None = None
+
+
+class CommentInput(Input):
+    version: PositiveInt
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
