@@ -72,6 +72,9 @@ INVERSE_RELATIONSHIP = {
     "guardian": "dependent",
     "dependent": "guardian",
     "other": "other",
+    "partner": "partner",
+    "grandchild": "grandparent",
+    "grandparent": "grandchild",
 }
 
 SENSITIVE_PERSON_FIELDS = {
