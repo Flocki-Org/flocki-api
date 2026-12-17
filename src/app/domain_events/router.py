@@ -1,15 +1,16 @@
 """Configure event subscriptions without exposing the Slack workspace directory."""
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import or_, select
+from sqlalchemy import false, or_, select
 
-from src.app.access.models import Role
-from src.app.access.service import scopes_for
+from src.app.access.models import AccountRole, Role
+from src.app.access.service import SUPERADMIN, effective_roles, scopes_for
 from src.app.database import get_db
 from src.app.departments.models.database.models import AppRole, Department, DepartmentGroup, RoleAssignment
 from src.app.domain_events.models import EventType, Rule
@@ -17,7 +18,7 @@ from src.app.domain_events.registry import CATALOG
 from src.app.groups.models.database.models import Group, GroupMembership, GroupRole
 from src.app.people.models.database.models import Person
 from src.app.sermons.access import get_sermon_actor
-from src.app.slack import read as read_slack
+from src.app.slack import State as SlackState, read as read_slack
 from src.app.users.models.database.models import User
 
 router = APIRouter(prefix="/notification-rules", tags=["Notification rules"])
@@ -26,13 +27,16 @@ Actor = Depends(get_sermon_actor)
 PERMISSION = "notifications.manage"
 ACTIVE_GROUP = (Group.status == "active", Group.archived_at.is_(None))
 ACTIVE_MEMBER = (GroupMembership.status == "active", GroupMembership.date_left.is_(None))
+PERSON_RECIPIENTS = {"person", "slack_dm"}
+GROUP_RECIPIENTS = {"group", "slack_dm_group"}
+ROLE_RECIPIENTS = {"role", "slack_dm_role"}
 
 
 class RuleInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     event_type: Annotated[str, Field(min_length=1, max_length=64)]
     scope_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
-    target_kind: Literal["person", "channel"]
+    target_kind: Literal["person", "group", "role", "channel", "slack_dm", "slack_dm_group", "slack_dm_role"]
     target_id: Annotated[str, Field(min_length=1, max_length=32)]
     enabled: bool = True
 
@@ -123,6 +127,43 @@ def person_targets(db, access):
     return sorted(result, key=lambda x: (x["label"].casefold(), x["id"]))
 
 
+_SLACK_MEMBER_ID = re.compile(r"[UW][A-Z0-9]{1,32}")
+
+
+def verified_member(link, user_id, installation):
+    if (link.get("install") != installation or link.get("verified") is not True
+            or type(link.get("uid")) is not int or link["uid"] != user_id):
+        return None
+    member = link.get("member")
+    return member if isinstance(member, str) and _SLACK_MEMBER_ID.fullmatch(member) else None
+
+
+def dm_member(db, user_id, config=None):
+    config = config if config is not None else read_slack(db)
+    if not config.get("install"):
+        return None
+    link = read_slack(db, "link:"+str(user_id))
+    member = verified_member(link, user_id, config["install"])
+    return member if member and not read_slack(db, "mute:"+str(user_id)).get("value") else None
+
+
+def dm_targets(db, people):
+    config = read_slack(db)
+    if not config.get("install"):
+        return []
+    recipients = []
+    for start in range(0, len(people), 100):
+        candidates = [(option, identifier(str(option["id"]))) for option in people[start:start+100]]
+        keys = [f"{kind}:{uid}" for _, uid in candidates if uid is not None for kind in ("link", "mute")]
+        states = dict(db.execute(select(SlackState.key, SlackState.data).where(SlackState.key.in_(keys))).all())
+        for option, uid in candidates:
+            if (uid is not None
+                    and verified_member(states.get(f"link:{uid}", {}), uid, config["install"])
+                    and not states.get(f"mute:{uid}", {}).get("value")):
+                recipients.append(option)
+    return recipients
+
+
 def configured_channel_routes(db):
     """Current explicit Slack destinations only. Deliberately avoid Slack directory calls."""
     config = read_slack(db)
@@ -158,21 +199,99 @@ def group_active(db, group_id):
     return db.scalar(select(Group.id).where(Group.id == group_id, *ACTIVE_GROUP)) is not None
 
 
+def identifier(value):
+    if not value.isascii() or not value.isdecimal() or len(value) > 10:
+        return None
+    pk = int(value)
+    return pk if 0 < pk <= 2_147_483_647 and str(pk) == value else None
+
+
+def group_members(group_id):
+    return select(GroupMembership.person_id).join(Group, Group.id == GroupMembership.group_id).where(
+        Group.id == group_id, *ACTIVE_GROUP, *ACTIVE_MEMBER,
+    )
+
+
+def active_user_query():
+    return select(User.id).where(User.enabled.is_(True), or_(
+        User.person_id.is_(None),
+        User.person_id.in_(select(Person.id).where(Person.archived_at.is_(None))),
+    ))
+
+
+def recipient_query_for_rule(rule):
+    """Resolve only current eligible Flocki accounts, without Slack identities."""
+    stmt = active_user_query()
+    target_id = identifier(rule.target_id)
+    if target_id is None:
+        return stmt.where(false())
+    if rule.scope_id is not None:
+        stmt = stmt.where(User.person_id.in_(group_members(rule.scope_id)))
+    if rule.target_kind in PERSON_RECIPIENTS:
+        return stmt.where(User.id == target_id)
+    if rule.target_kind in GROUP_RECIPIENTS:
+        if rule.scope_id is not None and rule.scope_id != target_id:
+            return stmt.where(false())
+        return stmt.where(User.person_id.in_(group_members(target_id)))
+    if rule.target_kind in ROLE_RECIPIENTS:
+        inherited_and_direct = effective_roles()
+        direct_accounts = select(AccountRole.user_id).join(Role, Role.id == AccountRole.role_id).where(
+            AccountRole.role_id == target_id, Role.key != SUPERADMIN,
+        )
+        return stmt.where(or_(
+            User.person_id.in_(select(inherited_and_direct.c.person_id)
+                               .where(inherited_and_direct.c.role_id == target_id)),
+            User.person_id.is_(None) & User.id.in_(direct_accounts),
+        ))
+    return stmt.where(false())
+
+
+def recipient_user_ids(db, rule, *, after=0, limit=50):
+    stmt = recipient_query_for_rule(rule).where(User.id > after).order_by(User.id).limit(max(0, min(limit, 100)))
+    return list(db.scalars(stmt))
+
+
+def rule_contains_user(db, rule, uid):
+    return db.scalar(recipient_query_for_rule(rule).where(User.id == uid).limit(1)) is not None
+
+
+def role_targets(db, access):
+    role_assignments = effective_roles()
+    scopes_stmt = (
+        select(role_assignments.c.role_id, GroupMembership.group_id).distinct()
+        .select_from(role_assignments)
+        .join(User, User.person_id == role_assignments.c.person_id)
+        .join(Person, Person.id == User.person_id)
+        .join(GroupMembership, GroupMembership.person_id == Person.id)
+        .join(Group, Group.id == GroupMembership.group_id)
+        .where(User.enabled.is_(True), Person.archived_at.is_(None), *ACTIVE_MEMBER, *ACTIVE_GROUP)
+    )
+    if not access.admin:
+        scopes_stmt = scopes_stmt.where(Group.id.in_(access.group_ids))
+    scopes = defaultdict(list)
+    for role_id, group_id in db.execute(scopes_stmt):
+        scopes[role_id].append(group_id)
+    roles_stmt = select(Role.id, Role.name).order_by(Role.name, Role.id)
+    if not access.admin:
+        roles_stmt = roles_stmt.where(Role.id.in_(scopes))
+    return [dict(id=str(i), label=name, scope_ids=sorted(scopes[i])) for i, name in db.execute(roles_stmt)]
+
+
 def target_allowed(db, target_kind, target_id, scope_id):
-    if target_kind == "person":
-        if not target_id.isascii() or not target_id.isdecimal() or len(target_id) > 10:
+    if target_kind in PERSON_RECIPIENTS | GROUP_RECIPIENTS | ROLE_RECIPIENTS:
+        pk = identifier(target_id)
+        if pk is None:
             return False
-        user_id = int(target_id)
-        if not 0 < user_id <= 2_147_483_647 or str(user_id) != target_id:
-            return False
-        user = db.get(User, user_id)
-        if not active_account(db, user):
+        if target_kind in GROUP_RECIPIENTS:
+            return (scope_id is None or scope_id == pk) and group_active(db, pk)
+        if target_kind in ROLE_RECIPIENTS:
+            return db.scalar(select(Role.id).where(Role.id == pk)) is not None
+        user = db.get(User, pk)
+        if not active_account(db, user) or (target_kind == "slack_dm" and not dm_member(db, pk)):
             return False
         if scope_id is None:
             return True
-        return db.scalar(select(GroupMembership.id).where(
-            GroupMembership.group_id == scope_id, GroupMembership.person_id == user.person_id, *ACTIVE_MEMBER,
-        )) is not None
+        return db.scalar(group_members(scope_id).where(GroupMembership.person_id == user.person_id)) is not None
     if target_kind != "channel":
         return False
     for route in configured_channel_routes(db):
@@ -222,6 +341,9 @@ def validate_rule(db, access, data):
         raise HTTPException(422, "Choose a registered event type and a compatible group scope")
     if not target_allowed(db, data.target_kind, data.target_id, data.scope_id):
         raise HTTPException(422, "Choose an available recipient or mapped Slack channel")
+    if not access.admin and data.target_kind in ROLE_RECIPIENTS:
+        if not recipient_user_ids(db, data, limit=1):
+            raise HTTPException(422, "Choose a role with an active recipient in this group")
 
 
 def describe(rule):
@@ -242,19 +364,22 @@ def list_rules(capability_only: bool = False, db=DB, actor=Actor):
     if capability_only:
         return dict(can_manage=access.can_manage, admin=access.admin)
     if not access.can_manage:
-        return dict(types=[], groups=[], people=[], channels=[], rules=[], can_manage=False, admin=False)
+        return dict(types=[], groups=[], roles=[], people=[], channels=[], direct_messages=[], rules=[], can_manage=False, admin=False)
     groups = active_groups(db, access)
     event_types = select(EventType).where(EventType.key.in_(CATALOG)).order_by(EventType.label, EventType.key)
     rules = select(Rule).order_by(Rule.id)
     if not access.admin:
         event_types = event_types.where(EventType.scope_kind.in_(("group", "optional")))
         rules = rules.where(Rule.scope_id.in_(access.group_ids))
+    people = person_targets(db, access)
     return dict(
         can_manage=True, admin=access.admin,
         types=[dict(key=t.key, label=t.label, scope_kind=t.scope_kind) for t in db.scalars(event_types)],
         rules=[describe(rule) for rule in db.scalars(rules)],
         groups=[dict(id=i, label=name) for i, name in groups.items()],
-        people=person_targets(db, access),
+        people=people,
+        roles=role_targets(db, access),
+        direct_messages=dm_targets(db, people),
         channels=channel_targets(db, access, groups),
     )
 

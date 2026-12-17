@@ -19,6 +19,7 @@ class SlackRetry(Exception):
 
 _BASE = "https://slack.com/api/"
 _CHANNEL = re.compile(r"[CG][A-Z0-9]{1,32}")
+_MEMBER = re.compile(r"[UW][A-Z0-9]{1,32}")
 _UNSAFE_FLAGS = (
     "is_archived", "is_shared", "is_ext_shared", "is_org_shared",
     "is_pending_ext_shared", "is_im", "is_mpim",
@@ -92,7 +93,8 @@ async def _check_trusted(
 
 
 async def send_notice(
-    config: dict, channel: str, *, label: str, trusted_members: set[str] | None = None
+    config: dict, channel: str, *, label: str, trusted_members: set[str] | None = None,
+    direct_message: bool = False,
 ) -> None:
     """Send a generic server-side catalogue label, never an object or record title.
 
@@ -100,8 +102,11 @@ async def send_notice(
     approved Slack route. An uncertain network result is safe to retry but may
     have been accepted by Slack before the response was lost.
     """
-    if not config.get("enabled") or not _CHANNEL.fullmatch(channel):
+    pattern = _MEMBER if direct_message else _CHANNEL
+    if not config.get("enabled") or not pattern.fullmatch(channel):
         raise SlackBlocked("Slack delivery is disabled or the channel is invalid")
+    if direct_message and trusted_members is not None:
+        raise SlackBlocked("Channel audience cannot be used for a direct message")
     bot = config.get("bot")
     if trusted_members is not None and (not bot or not trusted_members):
         raise SlackBlocked("Slack has no verified audience")
@@ -120,17 +125,18 @@ async def send_notice(
             follow_redirects=False,
             trust_env=False,
         ) as client:
-            response = await _call(client, "conversations.info", params={"channel": channel})
-            info = response.get("channel")
-            if (
-                not isinstance(info, dict) or info.get("id") != channel
-                or info.get("is_member") is not True
-                or any(info.get(flag) for flag in _UNSAFE_FLAGS)
-                or (trusted_members is not None and info.get("is_private") is not True)
-            ):
-                raise SlackBlocked("Slack channel is unavailable or unsafe")
-            if trusted_members is not None:
-                await _check_trusted(client, channel, bot, trusted_members)
+            if not direct_message:
+                response = await _call(client, "conversations.info", params={"channel": channel})
+                info = response.get("channel")
+                if (
+                    not isinstance(info, dict) or info.get("id") != channel
+                    or info.get("is_member") is not True
+                    or any(info.get(flag) for flag in _UNSAFE_FLAGS)
+                    or (trusted_members is not None and info.get("is_private") is not True)
+                ):
+                    raise SlackBlocked("Slack channel is unavailable or unsafe")
+                if trusted_members is not None:
+                    await _check_trusted(client, channel, bot, trusted_members)
 
             await _call(client, "chat.postMessage", payload={
                 "channel": channel,

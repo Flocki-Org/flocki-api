@@ -20,6 +20,8 @@ RULE_BATCH = 50
 SEND_BATCH = 20
 MAX_ATTEMPTS = 3
 RETRY_SECONDS = 180
+AUDIENCES = {"group": "person", "role": "person",
+             "slack_dm_group": "slack_dm", "slack_dm_role": "slack_dm"}
 
 
 def make_engine(url):
@@ -50,7 +52,7 @@ def inbox_target(db, actor, event, lookup):
     return None, "/people/flows"
 
 
-def deliver_inbox(db, user_id, event):
+def visible_to_recipient(db, user_id, event):
     from src.app.events.daos.eventDAO import EventDAO
     from src.app.events.services.eventService import EventService
     from src.app.notifications.router import audiences
@@ -58,10 +60,14 @@ def deliver_inbox(db, user_id, event):
 
     user = db.get(User, user_id)
     if not user:
-        return "skipped"
+        return False
     lookup = audiences(db, user, EventService(EventDAO(db)))
-    if not inbox_target(db, user, event,
-                        lambda kind, pk, action: lookup(SimpleNamespace(target_type=kind, target_id=pk, kind=action))):
+    return bool(inbox_target(db, user, event,
+                             lambda kind, pk, action: lookup(SimpleNamespace(target_type=kind, target_id=pk, kind=action))))
+
+
+def deliver_inbox(db, user_id, event):
+    if not visible_to_recipient(db, user_id, event):
         return "blocked"
     definition = CATALOG[event.event_type]
     if definition.legacy_kind:
@@ -101,6 +107,17 @@ def slack_destination(db, scope_id, channel):
     return cfg, trust
 
 
+def slack_dm_destination(db, user_id, event):
+    from src.app.domain_events.router import dm_member
+    from src.app.slack import read
+
+    config = read(db)
+    if not config.get("enabled") or not config.get("token"):
+        return None
+    member = dm_member(db, user_id, config)
+    return (config, member) if member and visible_to_recipient(db, user_id, event) else None
+
+
 def matching_rules(event, *, after=0):
     # An explicit subscription starts when configured. It never replays historic events.
     return select(Rule).where(
@@ -110,31 +127,68 @@ def matching_rules(event, *, after=0):
     ).order_by(Rule.id)
 
 
+def audience_targets(db, rule, *, after):
+    from src.app.domain_events.router import dm_targets, may_dispatch_rule, recipient_user_ids
+
+    if not may_dispatch_rule(db, rule):
+        return [], None
+    people = recipient_user_ids(db, rule, after=after, limit=RULE_BATCH)
+    next_cursor = people[-1] if len(people) == RULE_BATCH else None
+    if AUDIENCES[rule.target_kind] == "slack_dm":
+        # Only queue currently linked/opted-in members; verify again at send.
+        return [r["id"] for r in dm_targets(db, [{"id": str(uid)} for uid in people])], next_cursor
+    return [str(uid) for uid in people], next_cursor
+
+
 async def fan_out_one(session):
     event = await session.scalar(select(DomainEvent).where(DomainEvent.dispatched_at.is_(None))
                                  .order_by(DomainEvent.id).limit(1).with_for_update(skip_locked=True))
     if not event:
         return False
     rules = list(await session.scalars(matching_rules(event, after=event.rule_cursor).limit(RULE_BATCH)))
-    if rules:
+    rows = []
+
+    def add_targets(rule, kind, ids):
+        rows.extend({"event_id": event.id, "rule_id": rule.id, "target_kind": kind, "target_id": target}
+                    for target in ids)
+
+    for rule in rules:
+        kind = AUDIENCES.get(rule.target_kind)
+        if kind:
+            after = (event.audience_cursor or 0) if rule.id == event.audience_rule_id else 0
+            targets, resume = await session.run_sync(audience_targets, rule, after=after)
+            add_targets(rule, kind, targets)
+            event.audience_rule_id = rule.id if resume is not None else None
+            event.audience_cursor = resume
+            if resume is None:
+                event.rule_cursor = rule.id
+            # Bound each transaction to at most one page of group/role recipients.
+            break
+        add_targets(rule, rule.target_kind, [rule.target_id])
+        event.rule_cursor = rule.id
+    else:
+        if len(rules) < RULE_BATCH:
+            event.dispatched_at = now()
+    if rows:
         insert = sqlite_insert if session.get_bind().dialect.name == "sqlite" else pg_insert
-        await session.execute(insert(Delivery).values([
-            {"event_id": event.id, "rule_id": r.id, "target_kind": r.target_kind, "target_id": r.target_id}
-            for r in rules
-        ]).on_conflict_do_nothing(index_elements=[Delivery.event_id, Delivery.target_kind, Delivery.target_id]))
-        event.rule_cursor = rules[-1].id
-    if len(rules) < RULE_BATCH:
-        event.dispatched_at = now()
+        await session.execute(insert(Delivery).values(rows)
+                              .on_conflict_do_nothing(index_elements=[Delivery.event_id, Delivery.target_kind,
+                                                                      Delivery.target_id]))
     return True
 
 
 def authorized_rule(db, job, event):
-    from src.app.domain_events.router import may_dispatch_rule
+    from src.app.domain_events.router import may_dispatch_rule, rule_contains_user
 
     # If one overlapping rule was removed, another valid rule can still cover the recipient.
-    rules = matching_rules(event).where(Rule.target_kind == job.target_kind, Rule.target_id == job.target_id)
-    return next((r for r in db.scalars(rules.execution_options(yield_per=RULE_BATCH))
-                 if may_dispatch_rule(db, r)), None)
+    criteria = (Rule.target_kind == job.target_kind) & (Rule.target_id == job.target_id)
+    expanded = [rule_kind for rule_kind, delivery_kind in AUDIENCES.items() if delivery_kind == job.target_kind]
+    if expanded:
+        criteria = or_(criteria, Rule.target_kind.in_(expanded))
+    rules = matching_rules(event).where(criteria)
+    return next((rule for rule in db.scalars(rules.execution_options(yield_per=RULE_BATCH))
+                 if may_dispatch_rule(db, rule)
+                 and (rule.target_kind not in AUDIENCES or rule_contains_user(db, rule, int(job.target_id)))), None)
 
 
 async def deliver_one(session, *, at=None):
@@ -153,13 +207,22 @@ async def deliver_one(session, *, at=None):
     elif job.target_kind == "person":
         job.status = await session.run_sync(deliver_inbox, int(job.target_id), event)
     else:
-        destination = await session.run_sync(slack_destination, rule.scope_id, job.target_id)
-        if not destination:
-            job.status = "blocked"
-            return True
-        config, trust = destination
         try:
-            await send_notice(config, job.target_id, label=CATALOG[event.event_type].label, trusted_members=trust)
+            label = CATALOG[event.event_type].label
+            if job.target_kind == "slack_dm":
+                destination = await session.run_sync(slack_dm_destination, int(job.target_id), event)
+                if not destination:
+                    job.status = "blocked"
+                    return True
+                config, member = destination
+                await send_notice(config, member, label=label, direct_message=True)
+            else:
+                destination = await session.run_sync(slack_destination, rule.scope_id, job.target_id)
+                if not destination:
+                    job.status = "blocked"
+                    return True
+                config, trust = destination
+                await send_notice(config, job.target_id, label=label, trusted_members=trust)
         except SlackBlocked:
             job.status = "blocked"
         except SlackRetry as exc:

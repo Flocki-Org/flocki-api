@@ -125,3 +125,20 @@ def test_redirect_is_not_followed(app, monkeypatch):
     with pytest.raises(slack.SlackBlocked):
         asyncio.run(slack.send_notice(app, CHANNEL, label="Sermon created"))
     assert len(requests) == 1
+
+
+def test_only_verified_user_id_shape_is_usable_as_a_dm_destination(app, monkeypatch):
+    def handler(request):
+        assert request.url.path.endswith("chat.postMessage")
+        assert json.loads(request.content) == {
+            "channel": "USELECTED", "text": "Flocki: Person added", "mrkdwn": False,
+            "unfurl_links": False, "unfurl_media": False,
+        }
+        return {}
+
+    requests = mock_slack(monkeypatch, handler)
+    asyncio.run(slack.send_notice(app, "USELECTED", label="Person added", direct_message=True))
+    assert [r.method for r in requests] == ["POST"]
+    with pytest.raises(slack.SlackBlocked):
+        asyncio.run(slack.send_notice(app, CHANNEL, label="Person added", direct_message=True))
+    assert len(requests) == 1

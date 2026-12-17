@@ -35,6 +35,8 @@ class DomainEvent(Base):
     scope_id = Column(Integer)
     created_at = Column(DateTime, default=now, nullable=False)
     rule_cursor = Column(Integer, default=0, nullable=False)
+    audience_rule_id = Column(Integer)
+    audience_cursor = Column(Integer)
     dispatched_at = Column(DateTime)
     __table_args__ = (Index("ix_domain_events_pending", "dispatched_at", "id"),)
 
