@@ -38,6 +38,7 @@ from src.app.worship.services import lyric_index
 from src.app.sermons import router as sermons
 from src.app.search import router as global_search
 from src.app.notifications import router as notifications
+from src.app.people_flows import router as people_flows
 from src.app.rosters import router as ministry_rosters
 from src.app.notifications.service import install as install_notifications
 
@@ -135,6 +136,7 @@ app.include_router(access_directory.router)
 app.include_router(login.router)
 app.include_router(global_search.router)
 app.include_router(notifications.router)
+app.include_router(people_flows.router)
 app.include_router(profile.router)
 app.include_router(household.router)
 app.include_router(media.router)

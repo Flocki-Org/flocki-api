@@ -31,6 +31,7 @@ INDEPENDENT = {
     "src.app.events.routers.planning_songs",
     "src.app.sermons.router",
     "src.app.notifications.router",
+    "src.app.people_flows.router",
     "src.app.access.router",
     "src.app.groups.member_maps",
     "src.app.users.routers.account",
