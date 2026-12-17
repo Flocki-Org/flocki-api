@@ -41,7 +41,13 @@ class AccountRole(Base):
     __table_args__ = (Index("ix_access_account_roles_role_id", "role_id"),)
 
 
-for model in (Role, RoleGrant, PersonRole, AccountRole):
+class GroupAccessRole(Base):
+    __tablename__ = "access_group_roles"
+    group_id = Column(Integer, ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True)
+    role_id = Column(Integer, ForeignKey("access_roles.id"), primary_key=True, index=True)
+
+
+for model in (GroupAccessRole, Role, RoleGrant, PersonRole, AccountRole):
     table = model.__table__
     # Default grants on a Supabase project must not expose the access-control tables.
     event.listen(table, "after_create", DDL(f"ALTER TABLE {table.name} ENABLE ROW LEVEL SECURITY").execute_if(dialect="postgresql"))

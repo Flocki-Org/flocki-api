@@ -1,7 +1,7 @@
 from fastapi import HTTPException
 from sqlalchemy import or_, select, func
-from src.app.access.models import PersonRole, AccountRole, Role
-from src.app.access.service import scopes_for
+from src.app.access.models import AccountRole, Role
+from src.app.access.service import scopes_for, effective_roles
 from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.notifications.models import Notice, now
 from src.app.people.models.database.models import Person
@@ -56,7 +56,8 @@ def members(db, key):
     if kind == "user":
         return User.id == pk
     if kind == "role":
-        return or_(User.person_id.in_(select(PersonRole.person_id).where(PersonRole.role_id == pk)),
+        roles = effective_roles()
+        return or_(User.person_id.in_(select(roles.c.person_id).where(roles.c.role_id == pk)),
                    User.person_id.is_(None) & User.id.in_(select(AccountRole.user_id).where(AccountRole.role_id == pk)))
     return User.person_id.in_(select(GroupMembership.person_id).join(Group, Group.id == GroupMembership.group_id)
                               .where(Group.id == pk, Group.status == "active", GroupMembership.status == "active"))

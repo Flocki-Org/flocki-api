@@ -63,3 +63,22 @@ def account_roles(user_id: int, db: Session = Depends(get_db), actor=Depends(get
 def assign_account_roles(user_id: int, payload: RoleIdsInput, db: Session = Depends(get_db), actor=Depends(get_current_user)):
     require_global(db, actor.person_id, "users.view", user_id=actor.user_id)
     return set_standalone_roles(db, actor, user_id, payload.role_ids)
+
+
+@router.get("/group-roles")
+def group_roles(db: Session = Depends(get_db), actor=Depends(get_current_user)):
+    from src.app.access.service import require_group_admin, GroupAccessRole
+    from src.app.groups.models.database.models import Group
+    require_group_admin(db, actor)
+    assigned = {}
+    for gid, rid in db.execute(select(GroupAccessRole.group_id, GroupAccessRole.role_id)):
+        assigned.setdefault(gid, []).append(rid)
+    return [{"id": g.id, "name": g.name, "status": g.status, "role_ids": assigned.get(g.id, [])}
+            for g in db.scalars(select(Group).order_by(Group.name, Group.id))]
+
+
+@router.put("/group-roles/{group_id}")
+def update_group_roles(group_id: int, payload: RoleIdsInput, db: Session = Depends(get_db),
+                       actor=Depends(get_current_user)):
+    from src.app.access.service import assign_group_access
+    return assign_group_access(db, actor, group_id, payload.role_ids)
