@@ -1,6 +1,6 @@
 from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
 class ImportRecord(BaseModel):
@@ -9,20 +9,51 @@ class ImportRecord(BaseModel):
 
 
 class ImportPerson(ImportRecord):
-    first_name: Optional[str] = None
-    last_name: Optional[str] = None
+    external_id: str = Field(validation_alias=AliasChoices("external_id", "id"))
+    first_name: Optional[str] = Field(None, validation_alias=AliasChoices("first_name", "firstname"))
+    last_name: Optional[str] = Field(None, validation_alias=AliasChoices("last_name", "lastname"))
     preferred_name: Optional[str] = None
     middle_name: Optional[str] = None
     title: Optional[str] = None
     email: Optional[str] = None
-    mobile_number: Optional[str] = None
+    mobile_number: Optional[str] = Field(None, validation_alias=AliasChoices("mobile_number", "mobile"))
+    phone: Optional[str] = None
     gender: Optional[str] = None
     marital_status: Optional[str] = None
-    date_of_birth: Optional[str] = None
-    marriage_date: Optional[str] = None
+    date_of_birth: Optional[str] = Field(None, validation_alias=AliasChoices("date_of_birth", "birthday"))
+    marriage_date: Optional[str] = Field(None, validation_alias=AliasChoices("marriage_date", "anniversary"))
     lifecycle_status: Optional[str] = None
     membership_status: Optional[str] = None
-    external_image_url: Optional[str] = None
+    external_image_url: Optional[str] = Field(None, validation_alias=AliasChoices("external_image_url", "picture"))
+    category_external_id: Optional[str] = Field(None, validation_alias=AliasChoices("category_external_id", "category_id"))
+    family_id: Optional[str] = Field(None, coerce_numbers_to_str=True)
+    family_relationship: Optional[str] = None
+    contact: Optional[bool] = None
+    volunteer: Optional[bool] = None
+    archived: Optional[bool] = None
+    status: Optional[str] = None
+    suspended: Optional[bool] = None
+    admin: Optional[bool] = None
+    home_address: Optional[str] = None
+    home_address2: Optional[str] = None
+    home_city: Optional[str] = None
+    home_state: Optional[str] = None
+    home_postcode: Optional[str] = None
+    home_country: Optional[str] = None
+    mailing_address: Optional[str] = None
+    mailing_address2: Optional[str] = None
+    mailing_city: Optional[str] = None
+    mailing_state: Optional[str] = None
+    mailing_postcode: Optional[str] = None
+    mailing_country: Optional[str] = None
+    date_added: Optional[str] = None
+
+    def address_parts(self, prefix: str) -> dict:
+        return {
+            field: value
+            for field in ("address", "address2", "city", "state", "postcode", "country")
+            if (value := getattr(self, f"{prefix}_{field}", None))
+        }
 
 
 class ImportHousehold(ImportRecord):
@@ -53,6 +84,7 @@ class ImportMembership(BaseModel):
 
 
 class ImportCategory(ImportRecord):
+    external_id: str = Field(validation_alias=AliasChoices("external_id", "id"))
     name: str
     description: Optional[str] = None
     colour: Optional[str] = None
