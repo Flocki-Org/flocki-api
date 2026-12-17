@@ -98,7 +98,12 @@ def eligible(db, keys, *, assignment=False):
             if not assignment or visible(db, user)}
 
 
-def notify(db, entry, flow, step):
+def named_notification_keys(step):
+    return {key for action in step.actions if action["enabled"]
+            for key in action["targets"] if key.startswith("user:")}
+
+
+def notify(db, entry, flow, step, *, slack_recipients=None):
     sent, outcomes = set(), []
     for action in step.actions:
         if not action["enabled"]:
@@ -108,6 +113,8 @@ def notify(db, entry, flow, step):
             users.discard(entry.actor)
         outcomes.append(dict(eligible=len(users), added=len(users - sent)))
         sent.update(users)
+    if slack_recipients is not None:
+        slack_recipients.update(uid for uid in sent if f"user:{uid}" in named_notification_keys(step))
     for uid in sent:
         notice = Notice(user_id=uid, target_type="flow_entry", target_id=entry.id,
                         kind="flow_entered", section="people_flows")

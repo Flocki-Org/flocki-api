@@ -289,11 +289,15 @@ def record(db, actor, data, fid=None, rid=None):
                   operation=op, previous=previous, destination=run.step, result={})
     db.add(event)
     db.flush()
-    outcome = notify(db, event, f, db.get(Step, run.step)) if op in ("enrol", "advance") else {}
+    step = db.get(Step, run.step)
+    recipients = set()
+    outcome = notify(db, event, f, step, slack_recipients=recipients) if op in ("enrol", "advance") else {}
     result = dict(card=card(db, run, p, False), **outcome)
     event.result = result
     from src.app.slack import capture
     capture(db, "task", run.id, version=run.version, revision=f.revision, done=op in ("advance", "complete"))
+    for uid in sorted(recipients):
+        capture(db, "step_notice", run.id, version=run.version, revision=f.revision, entry=event.id, recipient=uid)
     db.commit()
     return result
 
