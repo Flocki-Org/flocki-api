@@ -69,6 +69,8 @@ ROUTE_OVERRIDES = {
     ("PUT", "/households/household_image"): "households.edit",
     ("GET", "/dashboard/summary"): "dashboard.view",
     ("POST", "/church"): "church.edit",
+    ("POST", "/people/merge/preview"): "superadmin",
+    ("POST", "/people/merge"): "superadmin",
     ("DELETE", "/church"): "superadmin",
 }
 ACTIONS = {"GET": "view", "HEAD": "view", "POST": "create", "PUT": "edit", "PATCH": "edit", "DELETE": "delete"}
