@@ -388,7 +388,8 @@ def audience(db,c,kind,owner):
         if not route["private"]:
             channel=route["channel"]
             diff=inspect_channel(db,c,owner,channel,kind=="task")
-            check(kind!="task" or (allowed and not any(diff.values())),"Membership mismatch",422)
+            # Slack may reach a subset of eligible people. Never post personal data to outsiders.
+            check(kind!="task" or (allowed and not diff["extra"]),"Membership mismatch",422)
             return [channel]
         recipients=allowed.intersection(route["recipients"])
     return sorted(mapping[i] for i in recipients if i in mapping and not read(db,"mute:"+str(i)).get("value"))

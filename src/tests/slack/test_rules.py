@@ -101,3 +101,36 @@ def test_render_enqueues_only_on_slack_callback_path(monkeypatch):
     assert url == "https://slack.flocki.cloud/flocki-slack/v1/enqueue"
     assert not allow_redirects
     assert signed("x" * 32, headers["x-time"], data, headers["x-mac"], int(headers["x-time"]))
+
+
+def test_task_channel_accepts_an_eligible_subset_but_rejects_outsiders(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    from src.app import slack
+
+    # U2 is linked but hasn't joined the channel. Flocki member 3 has no Slack link.
+    # U4 is linked to Flocki but doesn't have access to this group's task.
+    links = {1: "U1", 2: "U2", 4: "U4"}
+    eligible = {1, 2, 3}
+    members = {"UBOT", "U1"}
+    monkeypatch.setattr(slack, "links", lambda *_: links)
+    monkeypatch.setattr(slack, "eligible", lambda *args, **kwargs: eligible)
+    monkeypatch.setattr(slack, "slack", lambda *args, **kwargs: {
+        "channel": {"is_member": True, "is_private": True},
+    })
+    monkeypatch.setattr(slack, "pages", lambda *args, **kwargs: iter(members))
+    config = {"bot": "UBOT", "routes": [
+        dict(owner="group:4", kind="task", channel="C1", private=False),
+    ]}
+
+    assert slack.inspect_channel(None, config, "group:4", "C1") == {
+        "missing": ["U2"], "extra": [], "unlinked": [3],
+    }
+    assert slack.audience(None, config, "task", "group:4") == ["C1"]
+
+    for outsider in ("U4", "U_UNLINKED"):
+        members.add(outsider)
+        with pytest.raises(HTTPException) as error:
+            slack.audience(None, config, "task", "group:4")
+        assert error.value.status_code == 422
+        members.remove(outsider)
