@@ -102,6 +102,8 @@ def final_notice(db, occurrence, previous_digest, plan):
     digest = final_digest(plan)
     occurrence.notification_final_digest = digest
     if digest != previous_digest:
+        from src.app.slack import capture
+        capture(db, "plan", occurrence.id, 600 if previous_digest else 0, digest=digest)
         emit(db, db.info.get("notification_actor"), "services",
              "service_final_updated" if previous_digest else "service_final",
              "occurrence", occurrence.id, watched_only=True)

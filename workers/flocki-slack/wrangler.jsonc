@@ -1,0 +1,12 @@
+{
+  "name":"flocki-slack",
+  "main":"index.mjs",
+  "compatibility_date":"2026-01-01",
+  "workers_dev":false,
+  "preview_urls":false,
+  "vars":{"ENABLED":"false","API_ORIGIN":"https://flocki-api.onrender.com"},
+  "queues":{
+    "producers":[{"binding":"JOBS","queue":"flocki-slack-jobs"}],
+    "consumers":[{"queue":"flocki-slack-jobs","max_batch_size":1,"max_retries":5,"dead_letter_queue":"flocki-slack-failed","max_concurrency":2}]
+  }
+}
