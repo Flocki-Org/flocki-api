@@ -7,11 +7,12 @@ from urllib.parse import urlsplit
 from datetime import timedelta
 from types import SimpleNamespace
 
-from sqlalchemy import delete, exists, or_, select
+from sqlalchemy import case, delete, exists, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from src.app.domain_events import email_templates, email_transport
 from src.app.domain_events.models import AccessRequest, Delivery, DomainEvent, Rule
 from src.app.domain_events.registry import CATALOG
 from src.app.notifications.models import Notice, now
@@ -23,7 +24,7 @@ RULE_BATCH = 50
 SEND_BATCH = 20
 MAX_ATTEMPTS = 3
 RETRY_SECONDS = 180
-AUDIENCES = {"group": "person", "role": "person",
+AUDIENCES = {"email_group": "email", "email_role": "email", "group": "person", "role": "person",
              "slack_dm_group": "slack_dm", "slack_dm_role": "slack_dm"}
 
 
@@ -80,7 +81,12 @@ def make_receipt(delivery):
 
 
 def slack_open_link(delivery):
-    origin = os.getenv("FLOCKI_SLACK_WEB_ORIGIN", "").rstrip("/")
+    origin = web_origin("FLOCKI_SLACK_WEB_ORIGIN")
+    return origin + access_path(delivery) if origin else None
+
+
+def web_origin(setting):
+    origin = os.getenv(setting, "").rstrip("/")
     try:
         url = urlsplit(origin)
         if (url.scheme != "https" or not url.hostname or url.username or url.password
@@ -89,7 +95,11 @@ def slack_open_link(delivery):
             return None
     except ValueError:
         return None
-    return origin + access_path(delivery)
+    return origin
+
+
+def email_origin():
+    return web_origin("FLOCKI_EMAIL_WEB_ORIGIN")
 
 
 def deliver_inbox(db, user_id, event, delivery):
@@ -216,6 +226,10 @@ def authorized_rule(db, job, event):
     if expanded:
         criteria = or_(criteria, Rule.target_kind.in_(expanded))
     rules = matching_rules(event).where(criteria)
+    if job.target_kind == "email":
+        rules = rules.order_by(None).order_by(
+            case((Rule.target_kind == "email", 0), (Rule.target_kind == "email_group", 1), else_=2),
+            (Rule.scope_id.is_(None) & Rule.scope_role_id.is_(None)), Rule.id)
     return next((rule for rule in db.scalars(rules.execution_options(yield_per=RULE_BATCH))
                  if may_dispatch_rule(db, rule)
                  and (rule.target_kind not in AUDIENCES or rule_contains_user(db, rule, int(job.target_id)))), None)
@@ -239,7 +253,17 @@ async def deliver_one(session, *, at=None):
     else:
         try:
             label = CATALOG[event.event_type].label
-            if job.target_kind == "slack_dm":
+            if job.target_kind == "email":
+                job.rule_id = rule.id
+                provider = email_transport.provider()
+                origin = email_origin()
+                if not provider or not origin:
+                    raise email_transport.EmailBlocked()
+                make_receipt(job)
+                message = await session.run_sync(email_templates.prepare, rule, event, job,
+                                                 origin + access_path(job))
+                await provider.send(message)
+            elif job.target_kind == "slack_dm":
                 destination = await session.run_sync(slack_dm_destination, int(job.target_id), event)
                 if not destination:
                     job.status = "blocked"
@@ -258,9 +282,9 @@ async def deliver_one(session, *, at=None):
                     return True
                 config, trust = destination
                 await send_notice(config, job.target_id, label=label, trusted_members=trust)
-        except SlackBlocked:
+        except (SlackBlocked, email_transport.EmailBlocked):
             job.status = "blocked"
-        except SlackRetry as exc:
+        except (SlackRetry, email_transport.EmailRetry) as exc:
             job.attempts += 1
             if job.attempts >= MAX_ATTEMPTS:
                 job.status = "failed"

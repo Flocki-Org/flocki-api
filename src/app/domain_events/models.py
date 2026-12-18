@@ -12,8 +12,21 @@ class DomainEventType(Base):
     scope_kind = Column(String(16), nullable=False)
 
 
+class EmailTemplate(Base):
+    __tablename__ = "notification_email_templates"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(80), nullable=False, unique=True)
+    subject = Column(String(180), nullable=False)
+    heading = Column(String(160), nullable=False)
+    body = Column(String(6000), nullable=False)
+    footer = Column(String(300), nullable=False)
+    button = Column(String(60), nullable=False)
+    accent = Column(String(7), nullable=False)
+
+
 class Rule(Base):
     __tablename__ = "domain_notification_rules"
+    template_id = Column(Integer, ForeignKey("notification_email_templates.id"))
     id = Column(Integer, primary_key=True)
     event_type = Column(String(64), ForeignKey("domain_event_types.key"), nullable=False)
     scope_id = Column(Integer, nullable=True)

@@ -274,3 +274,32 @@ def test_scoped_service_rule_is_flagged_for_review_without_broadening(client_and
     r = client.put(f"{PATH}/{rule_id}", headers=ADMIN,
                    json=payload(event_type="service_plan.finalized", scope_id=None, enabled=True))
     assert r.status_code == 200 and not r.json()["needs_review"] and r.json()["enabled"]
+
+
+def test_email_template_permissions_and_compatibility(client_and_session):
+    client, _ = client_and_session
+    url = PATH + "/templates"
+    data = dict(name="Calendar", subject="{{event.label}}", heading="Hello {{recipient.firstName}}",
+                body="{{calendar.summary}}")
+    assert client.post(url, headers=LEADER, json=data).status_code == 403
+    template = client.post(url, headers=ADMIN, json=data).json()
+    rule = payload(target_kind="email_group", target_id="1", template_id=template["id"])
+    assert client.post(PATH, headers=LEADER, json=rule).status_code == 201
+    rule.update(event_type="person.created", scope_id=None)
+    assert client.post(PATH, headers=ADMIN, json=rule).status_code == 422
+    item = f"{url}/{template['id']}"
+    assert client.put(item, headers=ADMIN, json=dict(data, body="{{person.name}}")).status_code == 409
+    assert client.delete(item, headers=ADMIN).status_code == 409
+
+
+def test_email_render_and_disabled_provider(monkeypatch):
+    from src.app.domain_events import email_templates, email_transport
+
+    monkeypatch.delenv("FLOCKI_EMAIL_MODE", raising=False)
+    assert email_transport.provider() is None
+    template = email_templates.TemplateInput(name="Test", subject="{{event.label}}",
+                                             heading="Notice", body="{{recipient.name}}")
+    message = email_templates.render(template, {"event.label": "New\nnotice", "recipient.name": "<Alex>"},
+                                     "test@example.org", "https://example.org")
+    assert message.subject == "New notice"
+    assert "&lt;Alex&gt;" in message.html and "<Alex>" in message.text

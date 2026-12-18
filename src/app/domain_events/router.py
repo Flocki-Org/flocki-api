@@ -13,7 +13,10 @@ from src.app.access.models import AccountRole, Role
 from src.app.access.service import SUPERADMIN, effective_roles, scopes_for
 from src.app.database import get_db
 from src.app.departments.models.database.models import AppRole, Department, DepartmentGroup, RoleAssignment
-from src.app.domain_events.models import EventType, Rule
+from sqlalchemy.exc import IntegrityError
+
+from src.app.domain_events import email_templates, email_transport
+from src.app.domain_events.models import EmailTemplate, EventType, Rule
 from src.app.domain_events.registry import CATALOG
 from src.app.groups.models.database.models import Group, GroupMembership, GroupRole
 from src.app.people.models.database.models import Person
@@ -27,9 +30,9 @@ Actor = Depends(get_sermon_actor)
 PERMISSION = "notifications.manage"
 ACTIVE_GROUP = (Group.status == "active", Group.archived_at.is_(None))
 ACTIVE_MEMBER = (GroupMembership.status == "active", GroupMembership.date_left.is_(None))
-PERSON_RECIPIENTS = {"person", "slack_dm"}
-GROUP_RECIPIENTS = {"group", "slack_dm_group"}
-ROLE_RECIPIENTS = {"role", "slack_dm_role"}
+PERSON_RECIPIENTS = {"person", "slack_dm", "email"}
+GROUP_RECIPIENTS = {"group", "slack_dm_group", "email_group"}
+ROLE_RECIPIENTS = {"role", "slack_dm_role", "email_role"}
 
 
 class RuleInput(BaseModel):
@@ -37,7 +40,9 @@ class RuleInput(BaseModel):
     event_type: Annotated[str, Field(min_length=1, max_length=64)]
     scope_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
     scope_role_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
-    target_kind: Literal["person", "group", "role", "channel", "slack_dm", "slack_dm_group", "slack_dm_role"]
+    target_kind: Literal["person", "group", "role", "channel", "slack_dm", "slack_dm_group", "slack_dm_role",
+                         "email", "email_group", "email_role"]
+    template_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
     target_id: Annotated[str, Field(min_length=1, max_length=32)]
     enabled: bool = True
 
@@ -340,12 +345,26 @@ def validate_rule(db, access, data):
     if not access.admin and data.target_kind in ROLE_RECIPIENTS:
         if not recipient_user_ids(db, data, limit=1):
             raise HTTPException(422, "Choose a role with an active recipient in this group")
+    if data.target_kind.startswith("email"):
+        template = db.get(EmailTemplate, data.template_id, with_for_update=True) if data.template_id else None
+        if not template:
+            raise HTTPException(422, "Choose an email template")
+        missing = email_templates.incompatible(template, data.event_type)
+        if missing:
+            raise HTTPException(422, "Unavailable variables: " + ", ".join(missing))
+        if data.target_kind == "email":
+            user_id = identifier(data.target_id)
+            recipient = db.get(User, user_id) if user_id else None
+            if not recipient or not email_transport.address(recipient.email):
+                raise HTTPException(422, "Choose a recipient with a valid email address")
+    elif data.template_id is not None:
+        raise HTTPException(422, "Templates are only supported for email rules")
 
 
 def describe(rule):
     definition = CATALOG.get(rule.event_type)
     needs_review = bool(definition and not definition.accepts_filter(rule.scope_id, rule.scope_role_id))
-    return {"id": rule.id, "event_type": rule.event_type, "scope_id": rule.scope_id,
+    return {"id": rule.id, **({"template_id": rule.template_id} if rule.template_id else {}), "event_type": rule.event_type, "scope_id": rule.scope_id,
             "scope_role_id": rule.scope_role_id, "target_kind": rule.target_kind, "target_id": rule.target_id,
             "enabled": rule.enabled and not needs_review, "needs_review": needs_review}
 
@@ -371,11 +390,16 @@ def list_rules(capability_only: bool = False, db=DB, actor=Actor):
         event_types = event_types.where(EventType.key.in_(
             key for key, definition in CATALOG.items() if "group" in definition.filter_kinds))
         rules = rules.where(Rule.scope_id.in_(access.group_ids))
+    from src.app.domain_events.dispatch import email_origin
+
     people = person_targets(db, access)
+    templates = db.scalars(select(EmailTemplate).order_by(EmailTemplate.name))
     return dict(
+        email_configured=bool(email_transport.provider() and email_origin()),
+        email_templates=[describe_template(t) for t in templates],
         can_manage=True, admin=access.admin,
         types=[dict(key=t.key, label=t.label, scope_kind=CATALOG[t.key].scope_kind,
-                    filter_kinds=list(CATALOG[t.key].filter_kinds)) for t in db.scalars(event_types)],
+                    variables=email_templates.available(t.key), filter_kinds=list(CATALOG[t.key].filter_kinds)) for t in db.scalars(event_types)],
         rules=[describe(rule) for rule in db.scalars(rules)],
         groups=[dict(id=i, label=name) for i, name in groups.items()],
         people=people,
@@ -383,6 +407,66 @@ def list_rules(capability_only: bool = False, db=DB, actor=Actor):
         direct_messages=dm_targets(db, people),
         channels=channel_targets(db, access, groups),
     )
+
+
+def describe_template(row):
+    return dict(id=row.id, variables=email_templates.references(row),
+                **email_templates.TemplateInput.model_validate(row).model_dump())
+
+
+def template_admin(db, actor):
+    if not access_for(db, actor).admin:
+        raise HTTPException(403, "Only church-wide notification managers can edit shared templates")
+
+
+def save_template(db, row):
+    try:
+        db.flush()
+        result = describe_template(row)
+        db.commit()
+        return result
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Choose a different template name") from None
+
+
+@router.post("/templates", status_code=201)
+def create_template(data: email_templates.TemplateInput, db=DB, actor=Actor):
+    template_admin(db, actor)
+    row = EmailTemplate(**data.model_dump())
+    db.add(row)
+    return save_template(db, row)
+
+
+def locked_template(db, template_id):
+    row = db.get(EmailTemplate, template_id, with_for_update=True)
+    if row is None:
+        raise HTTPException(404, "Template unavailable")
+    return row
+
+
+@router.put("/templates/{template_id}")
+def update_template(template_id: int, data: email_templates.TemplateInput, db=DB, actor=Actor):
+    template_admin(db, actor)
+    row = locked_template(db, template_id)
+    keys = db.scalars(select(Rule.event_type).where(Rule.template_id == template_id).distinct())
+    for key in keys:
+        if key not in CATALOG or email_templates.incompatible(data, key):
+            raise HTTPException(409, f"This would break rules for {key}. Save a new template instead.")
+    for key, value in data.model_dump().items():
+        setattr(row, key, value)
+    return save_template(db, row)
+
+
+@router.delete("/templates/{template_id}", status_code=204)
+def delete_template(template_id: int, db=DB, actor=Actor):
+    template_admin(db, actor)
+    row = locked_template(db, template_id)
+    if db.scalar(select(Rule.id).where(Rule.template_id == template_id).limit(1)):
+        raise HTTPException(409, "Change the rules that use this template first")
+    db.delete(row)
+    db.commit()
+    return Response(status_code=204)
 
 
 @router.post("", status_code=201)

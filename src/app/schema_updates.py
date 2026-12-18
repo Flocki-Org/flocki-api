@@ -58,6 +58,7 @@ REVISIONS = (
     "033_domain_notifications",
     "034_notification_activity_filters",
     "035_notification_access_requests",
+    "036_notification_email",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
