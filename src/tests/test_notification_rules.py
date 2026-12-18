@@ -357,3 +357,37 @@ def test_unsubscribe_is_scoped_and_idempotent(client_and_session, monkeypatch):
         assert not db.get(Subscription, (1, "email"))
         assert db.get(Subscription, (1, "services"))
         assert db.get(Subscription, (2, "email"))
+
+
+def test_email_team_opt_out_only_removes_that_route(client_and_session, monkeypatch):
+    from types import SimpleNamespace
+    from src.app.domain_events.dispatch import authorized_rule
+    from src.app.domain_events.email_limits import with_unsubscribe
+    from src.app.domain_events.email_transport import Message
+    from src.app.domain_events.models import DomainEvent
+    from src.app.notifications.models import now
+
+    client, session = client_and_session
+    monkeypatch.setenv("FLOCKI_SECRET_KEY", "test-key")
+    monkeypatch.setenv("FLOCKI_EMAIL_WEB_ORIGIN", "https://example.org")
+    with next(session()) as db:
+        db.get(User, 4).email = "member@example.org"
+        db.add(Rule(event_type="calendar.event_created", target_kind="email_group", target_id="1",
+                    enabled=True, created_by=1))
+        db.commit()
+    job = SimpleNamespace(target_kind="email", target_id="4")
+    event = DomainEvent(event_type="calendar.event_created", entity_id=1, created_at=now())
+    with next(session()) as db:
+        assert authorized_rule(db, job, event).target_kind == "email_group"
+    message = with_unsubscribe(Message("member@example.org", "Hi", "Hi", "<body></body>"), 4, "1")
+    token = message.text.split("#")[-1]
+    options = client.post(PATH + "/email-options", json={"token": token}).json()
+    assert [o["key"] for o in options if o["key"].startswith("mute:group:")] == ["mute:group:1"]
+    assert client.post(PATH + "/email-unsubscribe", json={"token": token, "choices": ["mute:group:1"]}).status_code == 200
+    with next(session()) as db:
+        assert authorized_rule(db, job, event) is None
+        db.add(Rule(event_type="calendar.event_created", target_kind="email", target_id="4",
+                    enabled=True, created_by=1))
+        db.commit()
+        event.created_at = now()
+        assert authorized_rule(db, job, event).target_kind == "email"
