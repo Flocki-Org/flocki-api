@@ -262,6 +262,9 @@ async def deliver_one(session, *, at=None):
                 make_receipt(job)
                 message = await session.run_sync(email_templates.prepare, rule, event, job,
                                                  origin + access_path(job))
+                from src.app.domain_events.email_limits import reserve
+                if not await session.run_sync(reserve, message.recipient):
+                    raise email_transport.EmailBlocked()
                 await provider.send(message)
             elif job.target_kind == "slack_dm":
                 destination = await session.run_sync(slack_dm_destination, int(job.target_id), event)

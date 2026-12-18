@@ -1,5 +1,5 @@
 """Persistent catalogue, event envelopes and notification delivery records."""
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Column, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
 
 from src.app.database import Base
 from src.app.notifications.models import now
@@ -87,3 +87,24 @@ class AccessRequest(Base):
     requester_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     created_at = Column(DateTime, default=now, nullable=False)
     __table_args__ = (UniqueConstraint("event_id", "requester_id"),)
+
+
+class EmailVersion(Base):
+    __tablename__ = "notification_email_versions"
+    id = Column(Integer, primary_key=True)
+    template_id = Column(Integer, ForeignKey("notification_email_templates.id", ondelete="CASCADE"), index=True)
+    created_at = Column(DateTime, default=now, nullable=False)
+    author = Column(Integer)
+    snapshot = Column(JSON, nullable=False)
+
+
+class EmailCounter(Base):
+    __tablename__ = "notification_email_counters"
+    key = Column(String(100), primary_key=True)
+    count = Column(Integer, nullable=False)
+
+
+class EmailSuppression(Base):
+    __tablename__ = "notification_email_suppressions"
+    digest = Column(String(64), primary_key=True)
+    reason = Column(String(30), nullable=False)

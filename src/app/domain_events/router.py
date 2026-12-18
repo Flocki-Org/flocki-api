@@ -1,11 +1,14 @@
 """Configure event subscriptions without exposing the Slack workspace directory."""
 
+import asyncio
+import os
 import re
+import secrets
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import Header, APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import false, or_, select
 
@@ -16,7 +19,7 @@ from src.app.departments.models.database.models import AppRole, Department, Depa
 from sqlalchemy.exc import IntegrityError
 
 from src.app.domain_events import email_templates, email_transport
-from src.app.domain_events.models import EmailTemplate, EventType, Rule
+from src.app.domain_events.models import EmailVersion, EmailSuppression, EmailTemplate, EventType, Rule
 from src.app.domain_events.registry import CATALOG
 from src.app.groups.models.database.models import Group, GroupMembership, GroupRole
 from src.app.people.models.database.models import Person
@@ -419,9 +422,11 @@ def template_admin(db, actor):
         raise HTTPException(403, "Only church-wide notification managers can edit shared templates")
 
 
-def save_template(db, row):
+def save_template(db, row, actor):
     try:
         db.flush()
+        db.add(EmailVersion(template_id=row.id, author=actor.id,
+                            snapshot=email_templates.TemplateInput.model_validate(row).model_dump()))
         result = describe_template(row)
         db.commit()
         return result
@@ -435,7 +440,7 @@ def create_template(data: email_templates.TemplateInput, db=DB, actor=Actor):
     template_admin(db, actor)
     row = EmailTemplate(**data.model_dump())
     db.add(row)
-    return save_template(db, row)
+    return save_template(db, row, actor)
 
 
 def locked_template(db, template_id):
@@ -455,7 +460,7 @@ def update_template(template_id: int, data: email_templates.TemplateInput, db=DB
             raise HTTPException(409, f"This would break rules for {key}. Save a new template instead.")
     for key, value in data.model_dump().items():
         setattr(row, key, value)
-    return save_template(db, row)
+    return save_template(db, row, actor)
 
 
 @router.delete("/templates/{template_id}", status_code=204)
@@ -464,6 +469,8 @@ def delete_template(template_id: int, db=DB, actor=Actor):
     row = locked_template(db, template_id)
     if db.scalar(select(Rule.id).where(Rule.template_id == template_id).limit(1)):
         raise HTTPException(409, "Change the rules that use this template first")
+    from sqlalchemy import delete
+    db.execute(delete(EmailVersion).where(EmailVersion.template_id == row.id))
     db.delete(row)
     db.commit()
     return Response(status_code=204)
@@ -502,3 +509,55 @@ def delete_rule(rule_id: int, db=DB, actor=Actor):
     db.delete(row)
     db.commit()
     return Response(status_code=204)
+
+
+@router.get("/templates/{template_id}/versions")
+def versions(template_id: int, db=DB, actor=Actor):
+    template_admin(db, actor)
+    return [dict(id=v.id, created_at=v.created_at, snapshot=v.snapshot)
+            for v in db.scalars(select(EmailVersion).where(
+                EmailVersion.template_id == template_id).order_by(EmailVersion.id.desc()))]
+
+
+@router.post("/templates/test")
+def test_email(data: email_templates.TemplateInput, db=DB, actor=Actor):
+    from src.app.domain_events.email_limits import reserve
+    template_admin(db, actor)
+    provider = email_transport.provider()
+    recipient = email_transport.address(actor.email)
+    if not provider or not recipient:
+        raise HTTPException(409, "Configure email and a valid account address first")
+    if not reserve(db, recipient, actor.id):
+        raise HTTPException(429, "Daily limit reached or address suppressed")
+    db.commit()
+    values = {key: key.replace(".", " ") for key in email_templates.references(data)}
+    values.update({"recipient.firstName": "Alex", "recipient.name": "Alex Meyer",
+                   "recipient.email": "alex@example.org", "event.label": "Sample notification"})
+    data.subject = "[Test] " + data.subject
+    try:
+        message = email_templates.render(data, values, recipient, "https://example.org/")
+        asyncio.run(provider.send(message))
+    except (email_transport.EmailBlocked, email_transport.EmailRetry):
+        raise HTTPException(502, "Test email could not be confirmed") from None
+    return {"accepted": True}
+
+
+class SuppressionInput(BaseModel):
+    email: str = Field(max_length=320)
+    reason: Literal["hard_bounce", "spam_complaint", "unsubscribe"]
+
+
+@router.post("/email-feedback")
+def email_feedback(data: SuppressionInput, authorization: str = Header(default=""), db=DB):
+    """Authenticated relay endpoint for normalised permanent provider feedback."""
+    from src.app.domain_events.email_limits import digest
+    from sqlalchemy.dialects.postgresql import insert as postgres
+    from sqlalchemy.dialects.sqlite import insert as sqlite
+    token = os.getenv("FLOCKI_EMAIL_FEEDBACK_SECRET", "")
+    if len(token) < 32 or not secrets.compare_digest(authorization.encode(), ("Bearer " + token).encode()):
+        raise HTTPException(403, "Forbidden")
+    insert = sqlite if db.get_bind().dialect.name == "sqlite" else postgres
+    db.execute(insert(EmailSuppression).values(digest=digest(data.email), reason=data.reason)
+               .on_conflict_do_nothing())
+    db.commit()
+    return {"accepted": True}

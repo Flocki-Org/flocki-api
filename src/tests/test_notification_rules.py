@@ -303,3 +303,25 @@ def test_email_render_and_disabled_provider(monkeypatch):
                                      "test@example.org", "https://example.org")
     assert message.subject == "New notice"
     assert "&lt;Alex&gt;" in message.html and "<Alex>" in message.text
+
+
+def test_versions_and_email_limits(client_and_session, monkeypatch):
+    from src.app.domain_events.email_limits import reserve
+    client, session = client_and_session
+    url = PATH + "/templates"
+    data = dict(name="Reminder", subject="Hello", heading="News", body="First")
+    item = url + "/" + str(client.post(url, headers=ADMIN, json=data).json()["id"])
+    assert client.put(item, headers=ADMIN, json=dict(data, body="Second")).status_code == 200
+    history = client.get(item + "/versions", headers=ADMIN).json()
+    assert [v["snapshot"]["body"] for v in history] == ["Second", "First"]
+    assert client.get(item + "/versions", headers=LEADER).status_code == 403
+    monkeypatch.setenv("FLOCKI_EMAIL_FEEDBACK_SECRET", "x" * 40)
+    feedback = dict(email="bounce@example.org", reason="hard_bounce")
+    assert client.post(PATH + "/email-feedback", json=feedback).status_code == 403
+    assert client.post(PATH + "/email-feedback", json=feedback,
+                       headers={"Authorization": "Bearer " + "x" * 40}).status_code == 200
+    monkeypatch.setenv("FLOCKI_EMAIL_DAILY_LIMIT", "1")
+    with next(session()) as db:
+        assert not reserve(db, "Bounce@example.org")
+        assert reserve(db, "valid@example.org")
+        assert not reserve(db, "other@example.org")

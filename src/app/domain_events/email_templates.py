@@ -96,11 +96,21 @@ def render(template, values, recipient, link):
         raise EmailBlocked()
     text = f"{heading}\n\n{body}\n\n{button}: {link}\n\n{footer}".strip()
     accent = template.accent
+    parts = []
+    for line in body.split("\n"):
+        if line == "---":
+            parts.append('<hr style="border:0;border-top:1px solid #cbd5e1">')
+        elif line.startswith("## "):
+            parts.append("<h2>" + escape(line[3:]) + "</h2>")
+        elif line.startswith("> "):
+            parts.append('<div style="padding:12px;background:#f1f5f9">' + escape(line[2:]) + '</div>')
+        else:
+            parts.append(escape(line) + "<br>")
     html = f"""<!doctype html><html><body style="margin:0;background:#f1f5f9;padding:24px 12px">
     <div style="margin:auto;max-width:540px;background:white;border-radius:12px;border-top:6px solid {accent};
                 padding:28px;color:#1e293b;font:16px/1.6 Arial,sans-serif;overflow-wrap:anywhere">
       <h1 style="font-size:24px;line-height:1.25;margin:0 0 18px">{escape(heading)}</h1>
-      <div>{escape(body).replace(chr(10), '<br>')}</div>
+      <div>{''.join(parts)}</div>
       <p style="margin:26px 0"><a style="display:inline-block;background:{accent};color:white;text-decoration:none;
           padding:12px 20px;border-radius:6px;font-weight:bold" href="{escape(link)}">{escape(button)}</a></p>
       <div style="color:#64748b;font-size:13px;border-top:1px solid #e2e8f0;padding-top:16px">{escape(footer)}</div>
@@ -110,14 +120,23 @@ def render(template, values, recipient, link):
 
 def prepare(db, rule, event, job, link):
     from src.app.domain_events.dispatch import resolve_for_recipient
-    from src.app.domain_events.models import EmailTemplate
+    from src.app.domain_events.models import EmailTemplate, EmailVersion
+    from src.app.notifications.models import Subscription
+    from sqlalchemy import select
     from src.app.users.models.database.models import User
 
     user = db.get(User, int(job.target_id))
+    if not user or not db.get(Subscription, (user.id, "email")):
+        raise EmailBlocked()
     recipient = address(user.email) if user else None
     template = db.get(EmailTemplate, rule.template_id) if rule.template_id else None
     if not recipient or not template or incompatible(template, event.event_type):
         raise EmailBlocked()
+    version = db.scalar(select(EmailVersion).where(
+        EmailVersion.template_id == template.id, EmailVersion.created_at <= event.created_at
+    ).order_by(EmailVersion.id.desc()).limit(1))
+    if version:
+        template = TemplateInput(**version.snapshot)
     detail = resolve_for_recipient(db, user, event)
     if not detail:
         generic = TemplateInput(name="Private", subject="New Flocki notification",

@@ -25,7 +25,8 @@ def private(response: Response):
 @router.get("/subscriptions", dependencies=[Depends(private)])
 def subscriptions(db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
     subscribed = set(db.scalars(select(Subscription.section).where(Subscription.user_id == actor.id)))
-    return [
+    return [{"key": "email", "name": "Email notifications", "description": "Receive emails from matching church rules.",
+             "subscribed": "email" in subscribed}] + [
         {"key": key, "name": title, "description": description, "subscribed": key in subscribed}
         for key, (title, description, permissions) in SECTIONS.items()
         if key in subscribed or any(grant_scopes(db, actor, permission) for permission in permissions)
@@ -45,9 +46,9 @@ def toggle(db, model, keys, enabled):
 
 @router.put("/subscriptions/{section}", dependencies=[Depends(private)])
 def toggle_subscription(section: str, enabled: bool, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
-    if section not in SECTIONS or (enabled and not any(
+    if section != "email" and (section not in SECTIONS or (enabled and not any(
         grant_scopes(db, actor, permission) for permission in SECTIONS[section][2]
-    )):
+    ))):
         raise HTTPException(404, "Notification section not available")
     toggle(db, Subscription, {"user_id": actor.id, "section": section}, enabled)
     return {"subscribed": enabled}
