@@ -49,7 +49,7 @@ def unsubscribe_cipher():
     return Fernet(base64.urlsafe_b64encode(derived))
 
 
-def with_unsubscribe(message, user_id):
+def with_unsubscribe(message, user_id, group_id=None):
     from dataclasses import replace
     from html import escape
     from src.app.domain_events.dispatch import email_origin
@@ -58,10 +58,10 @@ def with_unsubscribe(message, user_id):
     origin = email_origin()
     if not origin:
         raise EmailBlocked()
-    payload = f"{user_id}:{digest(message.recipient)}".encode()
+    payload = f"{user_id}:{digest(message.recipient)}:{group_id or 0}".encode()
     token = unsubscribe_cipher().encrypt(payload).decode()
     url = f"{origin}/unsubscribe#{token}"
-    label = "Unsubscribe from all email notifications"
+    label = "Manage email preferences or unsubscribe"
     footer = (f'<p style="text-align:center;font:14px Arial,sans-serif">'
               f'<a style="color:#475569" href="{escape(url)}">{label}</a></p>')
     return replace(message, text=f"{message.text}\\n\\n{label}: {url}",

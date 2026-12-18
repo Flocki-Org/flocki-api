@@ -345,9 +345,14 @@ def test_unsubscribe_is_scoped_and_idempotent(client_and_session, monkeypatch):
     assert "/unsubscribe#" + token in message.html
     url = PATH + "/email-unsubscribe"
     assert access_rule("POST", url, "src.app.domain_events.router") == "public"
-    assert client.post(url, json={"token": "x" + token[1:]}).status_code == 400
+    assert client.post(url, json={"token": "x" + token[1:], "choices": ["all"]}).status_code == 400
+    assert client.post(url, json={"token": token, "choices": ["mute:group:9"]}).status_code == 422
+    assert client.post(url, json={"token": token, "choices": ["mute:services"]}).status_code == 200
+    with next(session()) as db:
+        assert db.get(Subscription, (1, "email"))
+        assert db.get(Subscription, (1, "mute:services"))
     for _ in range(2):
-        assert client.post(url, json={"token": token}).json() == {"subscribed": False}
+        assert client.post(url, json={"token": token, "choices": ["all"]}).json() == {"subscribed": False}
     with next(session()) as db:
         assert not db.get(Subscription, (1, "email"))
         assert db.get(Subscription, (1, "services"))

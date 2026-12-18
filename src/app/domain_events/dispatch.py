@@ -226,12 +226,18 @@ def authorized_rule(db, job, event):
     if expanded:
         criteria = or_(criteria, Rule.target_kind.in_(expanded))
     rules = matching_rules(event).where(criteria)
+    muted = set()
     if job.target_kind == "email":
+        from src.app.notifications.models import Subscription
+        muted = set(db.scalars(select(Subscription.section).where(Subscription.user_id == int(job.target_id))))
+        if event.event_type in CATALOG and "mute:" + CATALOG[event.event_type].section in muted:
+            return None
         rules = rules.order_by(None).order_by(
             case((Rule.target_kind == "email", 0), (Rule.target_kind == "email_group", 1), else_=2),
             (Rule.scope_id.is_(None) & Rule.scope_role_id.is_(None)), Rule.id)
     return next((rule for rule in db.scalars(rules.execution_options(yield_per=RULE_BATCH))
-                 if may_dispatch_rule(db, rule)
+                 if not (rule.target_kind == "email_group" and "mute:group:" + rule.target_id in muted)
+                 and may_dispatch_rule(db, rule)
                  and (rule.target_kind not in AUDIENCES or rule_contains_user(db, rule, int(job.target_id)))), None)
 
 
@@ -265,7 +271,8 @@ async def deliver_one(session, *, at=None):
                 from src.app.domain_events.email_limits import reserve, with_unsubscribe
                 if not await session.run_sync(reserve, message.recipient):
                     raise email_transport.EmailBlocked()
-                await provider.send(with_unsubscribe(message, int(job.target_id)))
+                group_id = rule.target_id if rule.target_kind == "email_group" else None
+                await provider.send(with_unsubscribe(message, int(job.target_id), group_id))
             elif job.target_kind == "slack_dm":
                 destination = await session.run_sync(slack_dm_destination, int(job.target_id), event)
                 if not destination:

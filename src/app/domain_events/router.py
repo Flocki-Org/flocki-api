@@ -567,8 +567,11 @@ class UnsubscribeInput(BaseModel):
     token: str = Field(min_length=80, max_length=512)
 
 
-@router.post("/email-unsubscribe")
-def unsubscribe_email(data: UnsubscribeInput, db=DB):
+EMAIL_TOPICS = {"services": "Services", "calendar": "Calendar events", "sermons": "Sermons",
+                "people": "People", "people_flows": "People Flows"}
+
+
+def unsubscribe_context(data, db):
     """The encrypted capability authorises only an email opt-out for this address."""
     from cryptography.fernet import InvalidToken
     from sqlalchemy import delete
@@ -576,13 +579,46 @@ def unsubscribe_email(data: UnsubscribeInput, db=DB):
     from src.app.notifications.models import Subscription
 
     try:
-        uid, expected = unsubscribe_cipher().decrypt(data.token.encode()).decode().split(":")
+        uid, expected, group_id = unsubscribe_cipher().decrypt(data.token.encode()).decode().split(":")
         account = db.get(User, int(uid), with_for_update=True)
         address = email_transport.address(account.email) if account else None
         if not address or not secrets.compare_digest(expected, digest(address)):
             raise InvalidToken()
     except (InvalidToken, ValueError):
         raise HTTPException(400, "Invalid unsubscribe link") from None
-    db.execute(delete(Subscription).where(Subscription.user_id == account.id, Subscription.section == "email"))
+    choices = {"mute:" + key: name for key, name in EMAIL_TOPICS.items()}
+    if group_id != "0" and account.person_id:
+        group = db.get(Group, int(group_id))
+        if group and db.scalar(group_members(group.id).where(GroupMembership.person_id == account.person_id)):
+            choices["mute:group:" + group_id] = group.name + " (team)"
+    return account.id, choices
+
+
+@router.post("/email-options")
+def email_options(data: UnsubscribeInput, db=DB):
+    _, choices = unsubscribe_context(data, db)
+    return [{"key": key, "label": name} for key, name in choices.items()]
+
+
+class UnsubscribeSelection(UnsubscribeInput):
+    choices: list[str] = Field(min_length=1, max_length=10)
+
+
+@router.post("/email-unsubscribe")
+def unsubscribe_email(data: UnsubscribeSelection, db=DB):
+    from sqlalchemy import delete
+    from sqlalchemy.dialects.postgresql import insert as postgres
+    from sqlalchemy.dialects.sqlite import insert as sqlite
+    from src.app.notifications.models import Subscription
+
+    uid, options = unsubscribe_context(data, db)
+    if data.choices == ["all"]:
+        db.execute(delete(Subscription).where(Subscription.user_id == uid, Subscription.section == "email"))
+    elif set(data.choices) <= options.keys():
+        insert = sqlite if db.get_bind().dialect.name == "sqlite" else postgres
+        for key in set(data.choices):
+            db.execute(insert(Subscription).values(user_id=uid, section=key).on_conflict_do_nothing())
+    else:
+        raise HTTPException(422, "Choose a valid email preference")
     db.commit()
     return {"subscribed": False}

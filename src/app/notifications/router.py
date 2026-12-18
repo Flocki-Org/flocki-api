@@ -25,7 +25,18 @@ def private(response: Response):
 @router.get("/subscriptions", dependencies=[Depends(private)])
 def subscriptions(db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
     subscribed = set(db.scalars(select(Subscription.section).where(Subscription.user_id == actor.id)))
-    return [{"key": "email", "name": "Email notifications", "description": "Receive emails from matching church rules.",
+    from src.app.domain_events.router import EMAIL_TOPICS
+    muted = []
+    for key in sorted(subscribed):
+        if not key.startswith("mute:"):
+            continue
+        name = EMAIL_TOPICS.get(key[5:])
+        if key.startswith("mute:group:"):
+            group = db.get(Group, int(key.split(":")[-1]))
+            name = group.name if group else "Former team"
+        muted.append(dict(key=key, name=f"Email · {name}", description="Subscribe to remove this email exclusion.",
+                          subscribed=False))
+    return muted + [{"key": "email", "name": "Email notifications", "description": "Receive emails from matching church rules.",
              "subscribed": "email" in subscribed}] + [
         {"key": key, "name": title, "description": description, "subscribed": key in subscribed}
         for key, (title, description, permissions) in SECTIONS.items()
@@ -46,6 +57,9 @@ def toggle(db, model, keys, enabled):
 
 @router.put("/subscriptions/{section}", dependencies=[Depends(private)])
 def toggle_subscription(section: str, enabled: bool, db: Session = Depends(get_db), actor=Depends(get_sermon_actor)):
+    if section.startswith("mute:") and enabled:
+        toggle(db, Subscription, {"user_id": actor.id, "section": section}, False)
+        return {"subscribed": True}
     if section != "email" and (section not in SECTIONS or (enabled and not any(
         grant_scopes(db, actor, permission) for permission in SECTIONS[section][2]
     ))):
