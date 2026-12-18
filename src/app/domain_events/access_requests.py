@@ -17,7 +17,7 @@ from src.app.users.models.database.models import User
 router = APIRouter(prefix="/notifications/activity", tags=["Activity notifications"])
 RECEIPT_PATTERN = re.compile(r"[A-Za-z0-9_-]{16,128}")
 PRIVATE_HEADERS = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"}
-RECIPIENT_KINDS = ("person", "slack_dm")
+RECIPIENT_KINDS = ("person", "slack_dm", "email")
 ASSIGN_PERMISSION = "roles.assign"
 MAX_REVIEWERS = 20
 DB = Depends(get_db)

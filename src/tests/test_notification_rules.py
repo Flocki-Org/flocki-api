@@ -274,3 +274,120 @@ def test_scoped_service_rule_is_flagged_for_review_without_broadening(client_and
     r = client.put(f"{PATH}/{rule_id}", headers=ADMIN,
                    json=payload(event_type="service_plan.finalized", scope_id=None, enabled=True))
     assert r.status_code == 200 and not r.json()["needs_review"] and r.json()["enabled"]
+
+
+def test_email_template_permissions_and_compatibility(client_and_session):
+    client, _ = client_and_session
+    url = PATH + "/templates"
+    data = dict(name="Calendar", subject="{{event.label}}", heading="Hello {{recipient.firstName}}",
+                body="{{calendar.summary}}")
+    assert client.post(url, headers=LEADER, json=data).status_code == 403
+    template = client.post(url, headers=ADMIN, json=data).json()
+    rule = payload(target_kind="email_group", target_id="1", template_id=template["id"])
+    assert client.post(PATH, headers=LEADER, json=rule).status_code == 201
+    rule.update(event_type="person.created", scope_id=None)
+    assert client.post(PATH, headers=ADMIN, json=rule).status_code == 422
+    item = f"{url}/{template['id']}"
+    assert client.put(item, headers=ADMIN, json=dict(data, body="{{person.name}}")).status_code == 409
+    assert client.delete(item, headers=ADMIN).status_code == 409
+
+
+def test_email_render_and_disabled_provider(monkeypatch):
+    from src.app.domain_events import email_templates, email_transport
+
+    monkeypatch.delenv("FLOCKI_EMAIL_MODE", raising=False)
+    assert email_transport.provider() is None
+    template = email_templates.TemplateInput(name="Test", subject="{{event.label}}",
+                                             heading="Notice", body="{{recipient.name}}")
+    message = email_templates.render(template, {"event.label": "New\nnotice", "recipient.name": "<Alex>"},
+                                     "test@example.org", "https://example.org")
+    assert message.subject == "New notice"
+    assert "&lt;Alex&gt;" in message.html and "<Alex>" in message.text
+
+
+def test_versions_and_email_limits(client_and_session, monkeypatch):
+    from src.app.domain_events.email_limits import reserve
+    client, session = client_and_session
+    url = PATH + "/templates"
+    data = dict(name="Reminder", subject="Hello", heading="News", body="First")
+    item = url + "/" + str(client.post(url, headers=ADMIN, json=data).json()["id"])
+    assert client.put(item, headers=ADMIN, json=dict(data, body="Second")).status_code == 200
+    history = client.get(item + "/versions", headers=ADMIN).json()
+    assert [v["snapshot"]["body"] for v in history] == ["Second", "First"]
+    assert client.get(item + "/versions", headers=LEADER).status_code == 403
+    monkeypatch.setenv("FLOCKI_EMAIL_FEEDBACK_SECRET", "x" * 40)
+    feedback = dict(email="bounce@example.org", reason="hard_bounce")
+    assert client.post(PATH + "/email-feedback", json=feedback).status_code == 403
+    assert client.post(PATH + "/email-feedback", json=feedback,
+                       headers={"Authorization": "Bearer " + "x" * 40}).status_code == 200
+    monkeypatch.setenv("FLOCKI_EMAIL_DAILY_LIMIT", "1")
+    with next(session()) as db:
+        assert not reserve(db, "Bounce@example.org")
+        assert reserve(db, "valid@example.org")
+        assert not reserve(db, "other@example.org")
+
+
+def test_unsubscribe_is_scoped_and_idempotent(client_and_session, monkeypatch):
+    from src.app.domain_events.email_limits import with_unsubscribe
+    from src.app.domain_events.email_transport import Message
+    from src.app.notifications.models import Subscription
+
+    client, session = client_and_session
+    monkeypatch.setenv("FLOCKI_SECRET_KEY", "test-key")
+    monkeypatch.setenv("FLOCKI_EMAIL_WEB_ORIGIN", "https://example.org")
+    with next(session()) as db:
+        db.get(User, 1).email = "alex@example.org"
+        db.add_all([Subscription(user_id=uid, section=section)
+                    for uid, section in [(1, "email"), (1, "services"), (2, "email")]])
+        db.commit()
+    message = with_unsubscribe(Message("alex@example.org", "Hello", "Hello", "<body>Hello</body>"), 1)
+    token = message.text.split("#")[-1]
+    assert "/unsubscribe#" + token in message.html
+    url = PATH + "/email-unsubscribe"
+    assert access_rule("POST", url, "src.app.domain_events.router") == "public"
+    assert client.post(url, json={"token": "x" + token[1:], "choices": ["all"]}).status_code == 400
+    assert client.post(url, json={"token": token, "choices": ["mute:group:9"]}).status_code == 422
+    assert client.post(url, json={"token": token, "choices": ["mute:services"]}).status_code == 200
+    with next(session()) as db:
+        assert db.get(Subscription, (1, "email"))
+        assert db.get(Subscription, (1, "mute:services"))
+    for _ in range(2):
+        assert client.post(url, json={"token": token, "choices": ["all"]}).json() == {"subscribed": False}
+    with next(session()) as db:
+        assert not db.get(Subscription, (1, "email"))
+        assert db.get(Subscription, (1, "services"))
+        assert db.get(Subscription, (2, "email"))
+
+
+def test_email_team_opt_out_only_removes_that_route(client_and_session, monkeypatch):
+    from types import SimpleNamespace
+    from src.app.domain_events.dispatch import authorized_rule
+    from src.app.domain_events.email_limits import with_unsubscribe
+    from src.app.domain_events.email_transport import Message
+    from src.app.domain_events.models import DomainEvent
+    from src.app.notifications.models import now
+
+    client, session = client_and_session
+    monkeypatch.setenv("FLOCKI_SECRET_KEY", "test-key")
+    monkeypatch.setenv("FLOCKI_EMAIL_WEB_ORIGIN", "https://example.org")
+    with next(session()) as db:
+        db.get(User, 4).email = "member@example.org"
+        db.add(Rule(event_type="calendar.event_created", target_kind="email_group", target_id="1",
+                    enabled=True, created_by=1))
+        db.commit()
+    job = SimpleNamespace(target_kind="email", target_id="4")
+    event = DomainEvent(event_type="calendar.event_created", entity_id=1, created_at=now())
+    with next(session()) as db:
+        assert authorized_rule(db, job, event).target_kind == "email_group"
+    message = with_unsubscribe(Message("member@example.org", "Hi", "Hi", "<body></body>"), 4, "1")
+    token = message.text.split("#")[-1]
+    options = client.post(PATH + "/email-options", json={"token": token}).json()
+    assert [o["key"] for o in options if o["key"].startswith("mute:group:")] == ["mute:group:1"]
+    assert client.post(PATH + "/email-unsubscribe", json={"token": token, "choices": ["mute:group:1"]}).status_code == 200
+    with next(session()) as db:
+        assert authorized_rule(db, job, event) is None
+        db.add(Rule(event_type="calendar.event_created", target_kind="email", target_id="4",
+                    enabled=True, created_by=1))
+        db.commit()
+        event.created_at = now()
+        assert authorized_rule(db, job, event).target_kind == "email"

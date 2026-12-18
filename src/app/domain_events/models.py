@@ -1,5 +1,5 @@
 """Persistent catalogue, event envelopes and notification delivery records."""
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Column, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
 
 from src.app.database import Base
 from src.app.notifications.models import now
@@ -12,8 +12,21 @@ class DomainEventType(Base):
     scope_kind = Column(String(16), nullable=False)
 
 
+class EmailTemplate(Base):
+    __tablename__ = "notification_email_templates"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(80), nullable=False, unique=True)
+    subject = Column(String(180), nullable=False)
+    heading = Column(String(160), nullable=False)
+    body = Column(String(6000), nullable=False)
+    footer = Column(String(300), nullable=False)
+    button = Column(String(60), nullable=False)
+    accent = Column(String(7), nullable=False)
+
+
 class Rule(Base):
     __tablename__ = "domain_notification_rules"
+    template_id = Column(Integer, ForeignKey("notification_email_templates.id"))
     id = Column(Integer, primary_key=True)
     event_type = Column(String(64), ForeignKey("domain_event_types.key"), nullable=False)
     scope_id = Column(Integer, nullable=True)
@@ -74,3 +87,24 @@ class AccessRequest(Base):
     requester_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     created_at = Column(DateTime, default=now, nullable=False)
     __table_args__ = (UniqueConstraint("event_id", "requester_id"),)
+
+
+class EmailVersion(Base):
+    __tablename__ = "notification_email_versions"
+    id = Column(Integer, primary_key=True)
+    template_id = Column(Integer, ForeignKey("notification_email_templates.id", ondelete="CASCADE"), index=True)
+    created_at = Column(DateTime, default=now, nullable=False)
+    author = Column(Integer)
+    snapshot = Column(JSON, nullable=False)
+
+
+class EmailCounter(Base):
+    __tablename__ = "notification_email_counters"
+    key = Column(String(100), primary_key=True)
+    count = Column(Integer, nullable=False)
+
+
+class EmailSuppression(Base):
+    __tablename__ = "notification_email_suppressions"
+    digest = Column(String(64), primary_key=True)
+    reason = Column(String(30), nullable=False)

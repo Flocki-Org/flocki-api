@@ -1,11 +1,14 @@
 """Configure event subscriptions without exposing the Slack workspace directory."""
 
+import asyncio
+import os
 import re
+import secrets
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import Header, APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import false, or_, select
 
@@ -13,7 +16,10 @@ from src.app.access.models import AccountRole, Role
 from src.app.access.service import SUPERADMIN, effective_roles, scopes_for
 from src.app.database import get_db
 from src.app.departments.models.database.models import AppRole, Department, DepartmentGroup, RoleAssignment
-from src.app.domain_events.models import EventType, Rule
+from sqlalchemy.exc import IntegrityError
+
+from src.app.domain_events import email_templates, email_transport
+from src.app.domain_events.models import EmailVersion, EmailSuppression, EmailTemplate, EventType, Rule
 from src.app.domain_events.registry import CATALOG
 from src.app.groups.models.database.models import Group, GroupMembership, GroupRole
 from src.app.people.models.database.models import Person
@@ -27,9 +33,9 @@ Actor = Depends(get_sermon_actor)
 PERMISSION = "notifications.manage"
 ACTIVE_GROUP = (Group.status == "active", Group.archived_at.is_(None))
 ACTIVE_MEMBER = (GroupMembership.status == "active", GroupMembership.date_left.is_(None))
-PERSON_RECIPIENTS = {"person", "slack_dm"}
-GROUP_RECIPIENTS = {"group", "slack_dm_group"}
-ROLE_RECIPIENTS = {"role", "slack_dm_role"}
+PERSON_RECIPIENTS = {"person", "slack_dm", "email"}
+GROUP_RECIPIENTS = {"group", "slack_dm_group", "email_group"}
+ROLE_RECIPIENTS = {"role", "slack_dm_role", "email_role"}
 
 
 class RuleInput(BaseModel):
@@ -37,7 +43,9 @@ class RuleInput(BaseModel):
     event_type: Annotated[str, Field(min_length=1, max_length=64)]
     scope_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
     scope_role_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
-    target_kind: Literal["person", "group", "role", "channel", "slack_dm", "slack_dm_group", "slack_dm_role"]
+    target_kind: Literal["person", "group", "role", "channel", "slack_dm", "slack_dm_group", "slack_dm_role",
+                         "email", "email_group", "email_role"]
+    template_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
     target_id: Annotated[str, Field(min_length=1, max_length=32)]
     enabled: bool = True
 
@@ -340,12 +348,26 @@ def validate_rule(db, access, data):
     if not access.admin and data.target_kind in ROLE_RECIPIENTS:
         if not recipient_user_ids(db, data, limit=1):
             raise HTTPException(422, "Choose a role with an active recipient in this group")
+    if data.target_kind.startswith("email"):
+        template = db.get(EmailTemplate, data.template_id, with_for_update=True) if data.template_id else None
+        if not template:
+            raise HTTPException(422, "Choose an email template")
+        missing = email_templates.incompatible(template, data.event_type)
+        if missing:
+            raise HTTPException(422, "Unavailable variables: " + ", ".join(missing))
+        if data.target_kind == "email":
+            user_id = identifier(data.target_id)
+            recipient = db.get(User, user_id) if user_id else None
+            if not recipient or not email_transport.address(recipient.email):
+                raise HTTPException(422, "Choose a recipient with a valid email address")
+    elif data.template_id is not None:
+        raise HTTPException(422, "Templates are only supported for email rules")
 
 
 def describe(rule):
     definition = CATALOG.get(rule.event_type)
     needs_review = bool(definition and not definition.accepts_filter(rule.scope_id, rule.scope_role_id))
-    return {"id": rule.id, "event_type": rule.event_type, "scope_id": rule.scope_id,
+    return {"id": rule.id, **({"template_id": rule.template_id} if rule.template_id else {}), "event_type": rule.event_type, "scope_id": rule.scope_id,
             "scope_role_id": rule.scope_role_id, "target_kind": rule.target_kind, "target_id": rule.target_id,
             "enabled": rule.enabled and not needs_review, "needs_review": needs_review}
 
@@ -371,11 +393,16 @@ def list_rules(capability_only: bool = False, db=DB, actor=Actor):
         event_types = event_types.where(EventType.key.in_(
             key for key, definition in CATALOG.items() if "group" in definition.filter_kinds))
         rules = rules.where(Rule.scope_id.in_(access.group_ids))
+    from src.app.domain_events.dispatch import email_origin
+
     people = person_targets(db, access)
+    templates = db.scalars(select(EmailTemplate).order_by(EmailTemplate.name))
     return dict(
+        email_configured=bool(email_transport.provider() and email_origin()),
+        email_templates=[describe_template(t) for t in templates],
         can_manage=True, admin=access.admin,
         types=[dict(key=t.key, label=t.label, scope_kind=CATALOG[t.key].scope_kind,
-                    filter_kinds=list(CATALOG[t.key].filter_kinds)) for t in db.scalars(event_types)],
+                    variables=email_templates.available(t.key), filter_kinds=list(CATALOG[t.key].filter_kinds)) for t in db.scalars(event_types)],
         rules=[describe(rule) for rule in db.scalars(rules)],
         groups=[dict(id=i, label=name) for i, name in groups.items()],
         people=people,
@@ -383,6 +410,70 @@ def list_rules(capability_only: bool = False, db=DB, actor=Actor):
         direct_messages=dm_targets(db, people),
         channels=channel_targets(db, access, groups),
     )
+
+
+def describe_template(row):
+    return dict(id=row.id, variables=email_templates.references(row),
+                **email_templates.TemplateInput.model_validate(row).model_dump())
+
+
+def template_admin(db, actor):
+    if not access_for(db, actor).admin:
+        raise HTTPException(403, "Only church-wide notification managers can edit shared templates")
+
+
+def save_template(db, row, actor):
+    try:
+        db.flush()
+        db.add(EmailVersion(template_id=row.id, author=actor.id,
+                            snapshot=email_templates.TemplateInput.model_validate(row).model_dump()))
+        result = describe_template(row)
+        db.commit()
+        return result
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Choose a different template name") from None
+
+
+@router.post("/templates", status_code=201)
+def create_template(data: email_templates.TemplateInput, db=DB, actor=Actor):
+    template_admin(db, actor)
+    row = EmailTemplate(**data.model_dump())
+    db.add(row)
+    return save_template(db, row, actor)
+
+
+def locked_template(db, template_id):
+    row = db.get(EmailTemplate, template_id, with_for_update=True)
+    if row is None:
+        raise HTTPException(404, "Template unavailable")
+    return row
+
+
+@router.put("/templates/{template_id}")
+def update_template(template_id: int, data: email_templates.TemplateInput, db=DB, actor=Actor):
+    template_admin(db, actor)
+    row = locked_template(db, template_id)
+    keys = db.scalars(select(Rule.event_type).where(Rule.template_id == template_id).distinct())
+    for key in keys:
+        if key not in CATALOG or email_templates.incompatible(data, key):
+            raise HTTPException(409, f"This would break rules for {key}. Save a new template instead.")
+    for key, value in data.model_dump().items():
+        setattr(row, key, value)
+    return save_template(db, row, actor)
+
+
+@router.delete("/templates/{template_id}", status_code=204)
+def delete_template(template_id: int, db=DB, actor=Actor):
+    template_admin(db, actor)
+    row = locked_template(db, template_id)
+    if db.scalar(select(Rule.id).where(Rule.template_id == template_id).limit(1)):
+        raise HTTPException(409, "Change the rules that use this template first")
+    from sqlalchemy import delete
+    db.execute(delete(EmailVersion).where(EmailVersion.template_id == row.id))
+    db.delete(row)
+    db.commit()
+    return Response(status_code=204)
 
 
 @router.post("", status_code=201)
@@ -418,3 +509,116 @@ def delete_rule(rule_id: int, db=DB, actor=Actor):
     db.delete(row)
     db.commit()
     return Response(status_code=204)
+
+
+@router.get("/templates/{template_id}/versions")
+def versions(template_id: int, db=DB, actor=Actor):
+    template_admin(db, actor)
+    return [dict(id=v.id, created_at=v.created_at, snapshot=v.snapshot)
+            for v in db.scalars(select(EmailVersion).where(
+                EmailVersion.template_id == template_id).order_by(EmailVersion.id.desc()))]
+
+
+@router.post("/templates/test")
+def test_email(data: email_templates.TemplateInput, db=DB, actor=Actor):
+    from src.app.domain_events.email_limits import reserve, with_unsubscribe
+    template_admin(db, actor)
+    provider = email_transport.provider()
+    recipient = email_transport.address(actor.email)
+    if not provider or not recipient:
+        raise HTTPException(409, "Configure email and a valid account address first")
+    if not reserve(db, recipient, actor.id):
+        raise HTTPException(429, "Daily limit reached or address suppressed")
+    db.commit()
+    values = {key: key.replace(".", " ") for key in email_templates.references(data)}
+    values.update({"recipient.firstName": "Alex", "recipient.name": "Alex Meyer",
+                   "recipient.email": "alex@example.org", "event.label": "Sample notification"})
+    data.subject = "[Test] " + data.subject
+    try:
+        message = email_templates.render(data, values, recipient, "https://example.org/")
+        asyncio.run(provider.send(with_unsubscribe(message, actor.id)))
+    except (email_transport.EmailBlocked, email_transport.EmailRetry):
+        raise HTTPException(502, "Test email could not be confirmed") from None
+    return {"accepted": True}
+
+
+class SuppressionInput(BaseModel):
+    email: str = Field(max_length=320)
+    reason: Literal["hard_bounce", "spam_complaint", "unsubscribe"]
+
+
+@router.post("/email-feedback")
+def email_feedback(data: SuppressionInput, authorization: str = Header(default=""), db=DB):
+    """Authenticated relay endpoint for normalised permanent provider feedback."""
+    from src.app.domain_events.email_limits import digest
+    from sqlalchemy.dialects.postgresql import insert as postgres
+    from sqlalchemy.dialects.sqlite import insert as sqlite
+    token = os.getenv("FLOCKI_EMAIL_FEEDBACK_SECRET", "")
+    if len(token) < 32 or not secrets.compare_digest(authorization.encode(), ("Bearer " + token).encode()):
+        raise HTTPException(403, "Forbidden")
+    insert = sqlite if db.get_bind().dialect.name == "sqlite" else postgres
+    db.execute(insert(EmailSuppression).values(digest=digest(data.email), reason=data.reason)
+               .on_conflict_do_nothing())
+    db.commit()
+    return {"accepted": True}
+
+
+class UnsubscribeInput(BaseModel):
+    token: str = Field(min_length=80, max_length=512)
+
+
+EMAIL_TOPICS = {"services": "Services", "calendar": "Calendar events", "sermons": "Sermons",
+                "people": "People", "people_flows": "People Flows"}
+
+
+def unsubscribe_context(data, db):
+    """The encrypted capability authorises only an email opt-out for this address."""
+    from cryptography.fernet import InvalidToken
+    from sqlalchemy import delete
+    from src.app.domain_events.email_limits import digest, unsubscribe_cipher
+    from src.app.notifications.models import Subscription
+
+    try:
+        uid, expected, group_id = unsubscribe_cipher().decrypt(data.token.encode()).decode().split(":")
+        account = db.get(User, int(uid), with_for_update=True)
+        address = email_transport.address(account.email) if account else None
+        if not address or not secrets.compare_digest(expected, digest(address)):
+            raise InvalidToken()
+    except (InvalidToken, ValueError):
+        raise HTTPException(400, "Invalid unsubscribe link") from None
+    choices = {"mute:" + key: name for key, name in EMAIL_TOPICS.items()}
+    if group_id != "0" and account.person_id:
+        group = db.get(Group, int(group_id))
+        if group and db.scalar(group_members(group.id).where(GroupMembership.person_id == account.person_id)):
+            choices["mute:group:" + group_id] = group.name + " (team)"
+    return account.id, choices
+
+
+@router.post("/email-options")
+def email_options(data: UnsubscribeInput, db=DB):
+    _, choices = unsubscribe_context(data, db)
+    return [{"key": key, "label": name} for key, name in choices.items()]
+
+
+class UnsubscribeSelection(UnsubscribeInput):
+    choices: list[str] = Field(min_length=1, max_length=10)
+
+
+@router.post("/email-unsubscribe")
+def unsubscribe_email(data: UnsubscribeSelection, db=DB):
+    from sqlalchemy import delete
+    from sqlalchemy.dialects.postgresql import insert as postgres
+    from sqlalchemy.dialects.sqlite import insert as sqlite
+    from src.app.notifications.models import Subscription
+
+    uid, options = unsubscribe_context(data, db)
+    if data.choices == ["all"]:
+        db.execute(delete(Subscription).where(Subscription.user_id == uid, Subscription.section == "email"))
+    elif set(data.choices) <= options.keys():
+        insert = sqlite if db.get_bind().dialect.name == "sqlite" else postgres
+        for key in set(data.choices):
+            db.execute(insert(Subscription).values(user_id=uid, section=key).on_conflict_do_nothing())
+    else:
+        raise HTTPException(422, "Choose a valid email preference")
+    db.commit()
+    return {"subscribed": False}
