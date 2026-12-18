@@ -310,6 +310,8 @@ class GroupService:
         if existing and existing.status == "active":
             raise DuplicateMembershipException("That person is already an active member of this group")
         if existing:
+            if existing.date_left:
+                self._record_period(existing, payload.date_joined)
             existing.status = payload.status or "active"
             existing.role_id = role.id
             existing.date_joined = payload.date_joined or existing.date_joined or datetime.date.today()
@@ -326,6 +328,16 @@ class GroupService:
         )
         return self._member(self.group_dao.add_membership(membership))
 
+    @staticmethod
+    def _record_period(member, joined):
+        start = member.current_period_start or member.date_joined
+        member.previous_periods = [*(member.previous_periods or []), {
+            "start": start.isoformat() if start else None,
+            "end": member.date_left.isoformat(),
+        }]
+        member.current_period_start = joined or datetime.date.today()
+        member.date_left = None
+
     def update_member(self, group_id, person_id, payload: UpdateGroupMember):
         membership = self.group_dao.get_membership(group_id, person_id)
         if membership is None:
@@ -337,6 +349,10 @@ class GroupService:
         else:
             data.pop("role_id", None)
             data.pop("role_name", None)
+        if data.get("status") == "active" and membership.date_left:
+            self._record_period(membership, data.get("date_joined"))
+        if data.get("status") == "inactive" and not membership.date_left:
+            data["date_left"] = data.get("date_left") or datetime.date.today()
         for key, value in data.items():
             setattr(membership, key, value)
         return self._member(self.group_dao.save_membership(membership))

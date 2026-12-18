@@ -33,7 +33,26 @@ class EventType(Base):
     __table_args__ = (Index("ux_event_types_name", "name", unique=True),)
 
 
+class AttendanceChange(Base):
+    __tablename__ = "attendance_changes"
+    id = Column(Integer, primary_key=True)
+    occurrence_id = Column(Integer, ForeignKey("event_occurrences.id"), nullable=False, index=True)
+    actor_id = Column(Integer, nullable=False)
+    changed = Column(DateTime, default=_naive_utcnow)
+    snapshot = Column(JSON, nullable=False)
+
+
+class AttendanceVisitor(Base):
+    __tablename__ = "attendance_visitors"
+    id = Column(Integer, primary_key=True)
+    group_id = Column(Integer, ForeignKey("groups.id"), index=True)
+    origin = Column(Integer, ForeignKey("event_occurrences.id"), nullable=False)
+    name = Column(String, nullable=False)
+    person_id = Column(Integer, ForeignKey("people.id"))
+
+
 class EventSeries(Base):
+    attendance_mode = Column(String)
     """The definition of an event. A once-off event is a series without a frequency."""
 
     __tablename__ = "event_series"
@@ -90,6 +109,11 @@ class EventSeries(Base):
 
 
 class EventOccurrence(Base):
+    attendance_mode = Column(String)
+    attendance_data = Column(JSON)
+    attendance_helpers = Column(JSON)
+    attendance_group = Column(Integer)
+    attendance_version = Column(Integer)
     """A saved date of a series. Only created once a date has something of its own."""
 
     __tablename__ = "event_occurrences"

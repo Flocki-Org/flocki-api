@@ -155,6 +155,7 @@ class CurrentAccount(BaseModel):
     grants: list[dict]
     roles: list[dict]
     superadmin: bool
+    can_record_attendance: bool = False
     led_study_ids: list[int] = []
     led_ministry_ids: list[int] = []
     administered_group_ids: list[int] = []
@@ -163,6 +164,7 @@ class CurrentAccount(BaseModel):
 
 @router.get("/auth/me", response_model=CurrentAccount)
 def auth_me(response: Response, actor: TokenData = Depends(get_current_user), auth_service: AuthService = Depends(AuthService)):
+    from src.app.events.attendance import can_record
     from src.app.access.service import is_superadmin, load_grants, load_roles
 
     response.headers["Cache-Control"] = "no-store"
@@ -177,6 +179,7 @@ def auth_me(response: Response, actor: TokenData = Depends(get_current_user), au
         grants=[grant.model_dump() for grant in load_grants(db, user.person_id, user_id=user.id)],
         roles=[role.model_dump() for role in load_roles(db, user.person_id, user_id=user.id)],
         superadmin=is_superadmin(db, user.person_id),
+        can_record_attendance=can_record(db, user),
         led_study_ids=sorted(study_groups(db, user.person_id)),
         led_ministry_ids=led_ministry_ids(db, user.person_id),
         administered_group_ids=sorted(administered_groups(db, user.person_id)),

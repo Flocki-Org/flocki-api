@@ -89,6 +89,7 @@ class CreateEvent(BaseModel):
     start_time: Optional[datetime.time] = None
     end_time: Optional[datetime.time] = None
     all_day: bool = False
+    attendance_mode: Literal["off", "group", "names", "room", "both"] | None = None
     website_public: bool = False
     website_immediate: bool = False
     website_details: Optional[str] = Field(None, max_length=10000)
@@ -132,6 +133,7 @@ class UpdateEventSeries(BaseModel):
     start_time: Optional[datetime.time] = None
     end_time: Optional[datetime.time] = None
     all_day: Optional[bool] = None
+    attendance_mode: Literal["off", "group", "names", "room", "both"] | None = None
     website_public: Optional[bool] = None
     website_immediate: Optional[bool] = None
     website_details: Optional[str] = Field(None, max_length=10000)
@@ -152,6 +154,7 @@ class UpdateOccurrence(BaseModel):
     start_time: Optional[datetime.time] = None
     end_time: Optional[datetime.time] = None
     all_day: Optional[bool] = None
+    attendance_mode: Literal["off", "group", "names", "room", "both"] | None = None
     website_public: Optional[bool] = None
     website_immediate: Optional[bool] = None
     website_details: Optional[str] = Field(None, max_length=10000)
@@ -206,6 +209,7 @@ class SeriesView(BaseModel):
     start_time: Optional[datetime.time] = None
     end_time: Optional[datetime.time] = None
     all_day: bool = False
+    attendance_mode: Literal["off", "group", "names", "room", "both"] | None = None
     website_public: bool = False
     website_immediate: bool = False
     website_details: Optional[str] = Field(None, max_length=10000)
@@ -231,6 +235,7 @@ class OccurrenceView(BaseModel):
     start_time: Optional[datetime.time] = None
     end_time: Optional[datetime.time] = None
     all_day: bool = False
+    attendance_mode: Literal["off", "group", "names", "room", "both"] | None = None
     website_public: bool = False
     website_immediate: bool = False
     website_details: Optional[str] = Field(None, max_length=10000)

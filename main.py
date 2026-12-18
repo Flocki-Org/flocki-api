@@ -162,6 +162,8 @@ app.include_router(media.router)
 app.include_router(image.router)
 app.include_router(address.router)
 app.include_router(church.router)
+from src.app.events import attendance
+app.include_router(attendance.router)
 app.include_router(event.router)
 app.include_router(named_template.router)
 app.include_router(planning_reference.router)
