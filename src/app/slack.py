@@ -119,6 +119,23 @@ def normalized_email(value):
     return value.strip().casefold() if isinstance(value, str) and "@" in value else ""
 
 
+def link_states(db):
+    return db.scalars(select(State).where(or_(State.key.like("link:%"), State.key.like("person-link:%"))))
+
+
+def profile_links(db, config):
+    if not config:
+        return []
+    result = []
+    for row in db.scalars(select(State).where(State.key.like("person-link:%"))):
+        link = row.data
+        if link.get("install") == config["install"] and link.get("verified"):
+            person = db.get(Person, link["person_id"])
+            if person:
+                result.append(dict(person_id=person.id, person=label(person), member=link["member"]))
+    return result
+
+
 def email_matches(db, c):
     check(c and email_matching(c), "Reconnect Slack to approve email matching", 409)
     users = defaultdict(list)
@@ -129,18 +146,37 @@ def email_matches(db, c):
     )):
         if email := normalized_email(u.email):
             users[email].append(u)
+    # Profile-only links confer no login, channel membership or task permissions.
+    profiles = defaultdict(list)
+    for person in db.scalars(select(Person).where(
+        *live, ~Person.id.in_(select(User.person_id).where(User.person_id.is_not(None))),
+    )):
+        if email := normalized_email(person.email):
+            profiles[email].append(person)
     for member in slack_members(db, c):
         email = normalized_email((member.get("profile") or {}).get("email"))
         if email and member.get("id"):
             members[email].append(member)
-    existing = [row.data for row in db.scalars(select(State).where(State.key.like("link:%")))
+    existing = [row.data for row in link_states(db)
                 if row.data.get("install") == c["install"] and
                 (row.data.get("verified") or row.data.get("expires", 0) > time.time())]
     occupied_users = {row.get("uid") for row in existing}
     occupied_members = {row.get("member") for row in existing}
+    occupied_people = {row.get("person_id") for row in existing}
     matches = []
+    for email in profiles.keys() & members.keys():
+        if len(profiles[email]) != 1 or len(members[email]) != 1 or email in users:
+            continue
+        person, member = profiles[email][0], members[email][0]
+        if person.id in occupied_people or member["id"] in occupied_members:
+            continue
+        proof = hmac.new(setting("KEY").encode(), json.dumps(
+            [c["install"], "person", person.id, member["id"], email]).encode(), hashlib.sha256).hexdigest()
+        matches.append(dict(person_id=person.id, member=member["id"], person=label(person),
+                            slack_name=member.get("real_name") or member.get("name") or member["id"],
+                            proof=proof))
     for email in users.keys() & members.keys():
-        if len(users[email]) != 1 or len(members[email]) != 1:
+        if len(users[email]) != 1 or len(members[email]) != 1 or email in profiles:
             continue
         user, member = users[email][0], members[email][0]
         if user.id in occupied_users or member["id"] in occupied_members:
@@ -150,7 +186,7 @@ def email_matches(db, c):
         matches.append(dict(uid=user.id, member=member["id"], person=label(user),
                             slack_name=member.get("real_name") or member.get("name") or member["id"],
                             proof=proof))
-    return sorted(matches, key=lambda m: (m["person"].casefold(), m["uid"]))
+    return sorted(matches, key=lambda m: (m["person"].casefold(), m.get("uid", 0)))
 
 
 class EmailMatchSelection(BaseModel):
@@ -172,8 +208,14 @@ def apply_email_matches(data: EmailMatchSelection, db=DB, actor=Actor):
           "Matches changed. Reload and review them again.", 409)
     for proof in data.proofs:
         m = current[proof]
-        put(db, "link:"+str(m["uid"]), dict(uid=m["uid"], member=m["member"], install=c["install"],
-            verified=True, verified_via="email_match", verified_by=actor.id, verified_at=int(time.time())))
+        info = dict(member=m["member"], install=c["install"], verified=True,
+                    verified_via="email_match", verified_by=actor.id, verified_at=int(time.time()))
+        if "person_id" in m:
+            from src.app.domain_events.email_limits import digest
+            person = db.get(Person, m["person_id"])
+            put(db, f"person-link:{person.id}", dict(info, person_id=person.id, email_digest=digest(person.email)))
+        else:
+            put(db, "link:"+str(m["uid"]), dict(info, uid=m["uid"]))
     db.commit()
     return {"linked": len(data.proofs)}
 
@@ -202,7 +244,7 @@ def status(db=DB, actor=Actor):
     if result["manage"]:
         result.update(email_matching=email_matching(c), enabled=c.get("enabled",False), routes=c.get("routes",[]), fields=c.get("fields",{}),
                       channel_mappings=channel_mappings(c),
-                      accounts=links(db,c) if c else {},
+                      accounts=links(db,c) if c else {}, profile_links=profile_links(db, c),
                       users={u.id:label(u) for u in db.scalars(select(User).where(User.enabled.is_(True)))},
                       owners={f"{kind}:{x.id}":kind+" · "+x.name for kind,model in
                               [("role",Role),("group",Group)] for x in db.scalars(select(model))},
@@ -377,6 +419,10 @@ def change(op:str, data:dict, db=DB, actor=Actor):
     elif op=="review" and c:
         r=Route.model_validate(data)
         return inspect_channel(db,c,r.owner,r.channel,r.kind=="task" and trusted_only(r.model_dump()))
+    elif op == "unlink-profile" and c:
+        pid = data.get("person_id")
+        check(type(pid) is int and pid > 0, "Choose a linked profile", 422)
+        put(db, f"person-link:{pid}", {})
     elif op in ("link","unlink") and c:
         user=int(data["uid"])
         key="link:"+str(user)
@@ -386,7 +432,7 @@ def change(op:str, data:dict, db=DB, actor=Actor):
             member=data["member"]
             check(member in directory(db,actor)["members"] and db.get(User,user),"Account unavailable")
             check(not any(x.data.get("install")==c["install"] and x.data.get("member")==member and x.key!=key
-                          for x in db.scalars(select(State).where(State.key.like("link:%")))),"Already linked")
+                          for x in link_states(db)),"Already linked")
             check(not read(db,"mute:"+str(user)).get("value"),"Direct messages disabled",422)
             code=secrets.token_hex(10)
             slack(c,"chat.postMessage",channel=member,text="Enter this code in Flocki Slack settings: "+code)

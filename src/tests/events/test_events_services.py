@@ -912,7 +912,7 @@ def test_roster_leader_can_publish_own_ministry_without_directory_access(events,
     assert not events.get_plan(series.id, scheduled).roster_duties
     events.save_plan(series.id, scheduled, PlanInput(status="final", items=[PlanItemInput(item_type="corporate_reading")]))
     result = router.publish(ministry.id, router.Batch(slots=[{"id": draft["id"], "revision": draft["revision"]}]), actor, events)
-    assert result[0]["response_source"] == "automatic"
+    assert result[0]["response_source"] is None and result[0]["response"] is None
     assert events.get_plan(series.id, scheduled).roster_duties[0].person_id == reader.id
     occurrence = events.dao.get_occurrence(series.id, scheduled)
     assert occurrence.plan_status == "final"
@@ -991,7 +991,8 @@ def test_service_leader_replaces_linked_final_reader_without_ministry_write_scop
     db.add_all([DepartmentPerson(department_id=ministry.id, person_id=p.id) for p in (reader, other)])
     slot = DutyAssignment(department_id=ministry.id, person_id=reader.id, label="Scripture reading",
                           plan_item_kind="reading", service_series_id=series.id, service_original_date=day)
-    router.auto_accept(slot)
+    from src.app.rosters.service import auto_accept
+    auto_accept(slot)
     db.add(slot)
     db.commit()
     actor = SimpleNamespace(user_id=None, person_id=leader.id)
@@ -1021,7 +1022,7 @@ def test_service_leader_replaces_linked_final_reader_without_ministry_write_scop
     assert updated.items[0].id == item_id
     assert updated.items[0].person_display_name == "Daniel Reader"
     assert updated.items[1].id == plan.items[1].id
-    assert slot.person_id == other.id and slot.state == "published" and slot.response_source == "automatic"
+    assert slot.person_id == other.id and slot.state == "published" and slot.response_source is None and slot.response is None
     with pytest.raises(HTTPException) as e:
         router.replace_service_reader(series.id, day, item_id, slot.id,
                                       router.ReaderReplacement(revision=options["revision"], person_id=reader.id), actor, events)
@@ -1119,7 +1120,7 @@ def test_preaching_roster_defaults_on_the_right_service_and_only_syncs_on_final(
     db.rollback()
     done = events.save_plan(service.id, day, PlanInput(**command, preaching_roster_version={"assignment_id": slot.id, "revision": 1}))
     assert done.status == "final" and done.rostered_preacher.person_id == sam.id
-    assert slot.revision == 2 and slot.response_source == "automatic"
+    assert slot.revision == 2 and slot.response_source is None and slot.response is None
     assert evening.person_id == sam.id and evening.revision == 1
     guest = done.items[0].model_dump()
     guest.update(person_id=outsider.id, person_name=None)

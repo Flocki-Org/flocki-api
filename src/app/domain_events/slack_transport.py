@@ -95,13 +95,16 @@ async def _check_trusted(
 async def send_notice(
     config: dict, channel: str, *, label: str, trusted_members: set[str] | None = None,
     direct_message: bool = False, open_link: str | None = None,
+    roster_links: list[tuple[str, str]] | None = None,
 ) -> None:
-    """Send a generic server-side catalogue label, never an object or record title.
+    """Send catalogue notices or a personal invitation exclusively by DM.
 
     Callers must first check the rule against their current tenant, group and
     approved Slack route. An uncertain network result is safe to retry but may
     have been accepted by Slack before the response was lost.
     """
+    if roster_links and not direct_message:
+        raise SlackBlocked("Roster invitations require a direct message")
     pattern = _MEMBER if direct_message else _CHANNEL
     if not config.get("enabled") or not pattern.fullmatch(channel):
         raise SlackBlocked("Slack delivery is disabled or the channel is invalid")
@@ -142,7 +145,15 @@ async def send_notice(
                 "channel": channel, "text": f"Flocki: {label}", "mrkdwn": False,
                 "unfurl_links": False, "unfurl_media": False,
             }
-            if direct_message and open_link:
+            if direct_message and roster_links:
+                payload["blocks"] = [
+                    {"type": "section", "text": {"type": "plain_text", "text": payload["text"]}},
+                    {"type": "section", "text": {"type": "mrkdwn", "text": "    ·    ".join(
+                        f"<{url}|{name}>" for name, url in roster_links)}},
+                    {"type": "context", "elements": [{"type": "plain_text",
+                        "text": "Confirm your first reply without signing in. Changes require a Flocki login."}]},
+                ]
+            elif direct_message and open_link:
                 payload["blocks"] = [
                     {"type": "section", "text": {"type": "plain_text", "text": payload["text"]}},
                     {"type": "section", "text": {"type": "mrkdwn", "text": f"<{open_link}|Open in Flocki>"}},

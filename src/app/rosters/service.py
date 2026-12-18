@@ -31,7 +31,7 @@ def rostered_worship_team(ministry, groups, duties):
     if ministry is None or not ministry.roster_enabled:
         return None
     candidates = {duty.group_id for duty in duties if duty.department_id == ministry.id
-                  and duty.plan_item_kind is None and duty.response == "accepted" and duty.group_id in groups}
+                  and duty.plan_item_kind is None and duty.response not in ("declined", "withdrawn") and duty.group_id in groups}
     return groups[next(iter(candidates))] if len(candidates) == 1 else None
 
 
@@ -49,7 +49,24 @@ def published_for_service(db, series_id, original_date):
     ).order_by(DutyAssignment.id)))
 
 
+def personal_response(slot, person_id=None):
+    """Read legacy assignee answers, but never treat publication as a reply."""
+    pid = person_id or slot.person_id
+    for reply in getattr(slot, "replies", ()):
+        if reply.person_id == pid:
+            return reply.response
+    if pid and pid == slot.person_id and slot.response_source == "assignee":
+        return slot.response
+    return None
+
+
+def available(slot):
+    # Explicit replies supersede any legacy assignment state.
+    return (personal_response(slot) or slot.response) not in ("declined", "withdrawn")
+
+
 def auto_accept(assignment):
+    """Legacy scheduling default, retained for pre-RSVP compatibility tests."""
     assignment.state = "published"
     assignment.response = "accepted"
     assignment.response_source = "automatic"
@@ -66,7 +83,7 @@ def reading_item_kind(item):
 def reading_match(items, assignments):
     """A singleton match only. Never infer a match from row order or title text."""
     slots = [slot for slot in assignments if slot.plan_item_kind == "reading" and slot.person_id
-             and slot.response == "accepted"]
+             and available(slot)]
     readings = [item for item in items if reading_item_kind(item) == "corporate_reading"]
     if len(slots) != 1 or len(readings) != 1:
         return None

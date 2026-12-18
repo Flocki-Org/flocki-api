@@ -132,3 +132,21 @@ def test_reconnect_keeps_existing_links_and_rejects_the_wrong_workspace(setup, m
     c = slack.read(db)
     assert c["enabled"] is True and c["routes"] == [{"owner": "role:7"}]
     assert c["install"] == "original" and slack.links(db, c) == {1: "U1"}
+
+
+def test_unique_profile_only_match_is_reviewed_and_does_not_grant_account_access(setup):
+    db, admin, users = setup
+    install(db)
+    db.add(slack.Person(id=12, first_name="Pat", email="profile@example.org"))
+    db.add(slack.Person(id=13, first_name="Other", email="shared@example.org"))
+    db.add(slack.Person(id=14, first_name="Third", email="shared@example.org"))
+    db.commit()
+    users.extend([member("U12", "PROFILE@example.org"), member("U13", "shared@example.org")])
+    match, = slack.preview_email_matches(db, admin)
+    assert match["person_id"] == 12 and "uid" not in match
+    slack.apply_email_matches(slack.EmailMatchSelection(proofs=[match["proof"]]), db, admin)
+    assert slack.links(db, slack.read(db)) == {}
+    assert slack.read(db, "person-link:12")["member"] == "U12"
+    assert slack.preview_email_matches(db, admin) == []
+    slack.change("unlink-profile", {"person_id": 12}, db, admin)
+    assert slack.read(db, "person-link:12") == {}
