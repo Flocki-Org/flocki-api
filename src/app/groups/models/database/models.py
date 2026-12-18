@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, String, Text, Time
+from sqlalchemy import JSON, Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, String, Text, Time
 from sqlalchemy.orm import relationship
 
 from src.app.database import Base
@@ -77,6 +77,8 @@ class Group(Base):
 
 
 class GroupMembership(Base):
+    previous_periods = Column(JSON)
+    current_period_start = Column(Date)
     __tablename__ = "group_memberships"
     id = Column(Integer, primary_key=True)
     group_id = Column(Integer, ForeignKey("groups.id"), nullable=False)

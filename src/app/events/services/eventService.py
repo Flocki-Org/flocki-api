@@ -285,6 +285,8 @@ class EventService:
         location = payload.location or LocationInput(use_church_address=event_type.default_location == "church")
         series = models.EventSeries(
             event_type_id=event_type.id,
+            attendance_mode=payload.attendance_mode or (
+                ("group" if payload.group_id else "both") if event_type.tracks_attendance else "off"),
             group_id=payload.group_id,
             title=payload.title.strip(),
             description=payload.description,
@@ -411,7 +413,7 @@ class EventService:
                 views.append(self._occurrence_view(series, day, occurrence, plan_counts, template_counts))
         for (series_id, day), occurrence in saved.items():
             series = series_rows[series_id]
-            if occurrence.moved_to_date is None and not plan_counts.get(occurrence.id):
+            if not occurrence.attendance_version and occurrence.moved_to_date is None and not plan_counts.get(occurrence.id):
                 continue
             views.append(self._occurrence_view(series, day, occurrence, plan_counts, template_counts))
         views = [view for view in views if start <= view.date <= end]
@@ -830,6 +832,7 @@ class EventService:
             start_time=series.start_time,
             end_time=series.end_time,
             all_day=bool(series.all_day),
+            attendance_mode=series.attendance_mode or "off",
             website_public=bool(series.website_public),
             website_immediate=bool(series.website_immediate),
             website_details=series.website_details,
@@ -916,6 +919,7 @@ class EventService:
             start_time=None if series.all_day else start_time,
             end_time=None if series.all_day else end_time,
             all_day=bool(series.all_day),
+            attendance_mode=(occurrence and occurrence.attendance_mode) or series.attendance_mode or "off",
             website_public=bool(series.website_public),
             website_immediate=bool(series.website_immediate),
             website_details=series.website_details,
@@ -1102,6 +1106,8 @@ class EventService:
                 raise InvalidEventException(f"'{blocked}' applies to the whole series, not one occurrence")
         from src.app.notifications.service import schedule_key, schedule_notice
         occurrence = occurrence or self._materialise(series, original_date, commit=False)
+        if changes.get("attendance_mode") and not occurrence.attendance_data:
+            occurrence.attendance_mode = changes["attendance_mode"]
         before = schedule_key(self._single_view(series, original_date, occurrence))
         if "title" in changes:
             occurrence.title = (changes["title"] or "").strip() or None
@@ -1220,6 +1226,8 @@ class EventService:
             series.website_details = changes["website_details"]
 
     def _apply_series_changes(self, series, changes, keep_start=False):
+        if changes.get("attendance_mode"):
+            series.attendance_mode = changes["attendance_mode"]
         if changes.get("venue_mode") is not None:
             series.venue_mode = changes["venue_mode"]
         rotating = self._is_rotating(series)
@@ -1310,7 +1318,7 @@ class EventService:
         for occurrence in occurrences:
             if recurrence.occurs_on(schedule, occurrence.original_date):
                 continue
-            if counts.get(occurrence.id) or occurrence.moved_to_date:
+            if occurrence.attendance_version or counts.get(occurrence.id) or occurrence.moved_to_date:
                 continue
             self.dao.delete_occurrence(occurrence)
 
@@ -1387,6 +1395,7 @@ class EventService:
     def _copy_series(self, source):
         return models.EventSeries(
             event_type_id=source.event_type_id,
+            attendance_mode=source.attendance_mode,
             group_id=source.group_id,
             title=source.title,
             description=source.description,

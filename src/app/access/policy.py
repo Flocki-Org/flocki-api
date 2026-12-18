@@ -30,6 +30,7 @@ INDEPENDENT = {
     "src.app.venues.router",
     "src.app.rosters.router",
     "src.app.events.routers.event",
+    "src.app.events.attendance",
     "src.app.events.routers.handover",
     "src.app.events.routers.named_template",
     "src.app.events.routers.planning_reference",
