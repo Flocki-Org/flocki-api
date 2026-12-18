@@ -1,6 +1,8 @@
 """Ministry schedules are independent of service plan creation."""
 from sqlalchemy import CheckConstraint, Column, Date, DateTime, ForeignKey, Index, Integer, String, Time, func
 
+from sqlalchemy.orm import relationship
+
 from src.app.database import Base
 
 
@@ -17,7 +19,8 @@ class DutyAssignment(Base):
     person_id = Column(Integer, ForeignKey("people.id"))
     group_id = Column(Integer, ForeignKey("groups.id"))
     state = Column(String(16), nullable=False, default="draft")
-    # A published assignment is not evidence of a personal RSVP.
+    replies = relationship("DutyReply", cascade="all, delete-orphan", lazy="selectin")
+    # Legacy fields. An automatic scheduling default is never a personal RSVP.
     response = Column(String(16))
     response_source = Column(String(16))
     responded_at = Column(DateTime)
@@ -38,4 +41,23 @@ class DutyAssignment(Base):
         CheckConstraint("response_source IS NULL OR response_source IN ('automatic', 'assignee')", name="ck_duty_response_source"),
         Index("ix_ministry_duty_service", "service_series_id", "service_original_date", "state"),
         Index("ix_ministry_duty_department", "department_id", "duty_date", "service_original_date"),
+    )
+
+
+class DutyReply(Base):
+    """One invitation and answer per person, including individual team members."""
+    __tablename__ = "ministry_duty_replies"
+    assignment_id = Column(Integer, ForeignKey("ministry_duty_assignments.id", ondelete="CASCADE"), primary_key=True)
+    person_id = Column(Integer, ForeignKey("people.id", ondelete="CASCADE"), primary_key=True)
+    response = Column(String(16))
+    responded_at = Column(DateTime)
+    delivery = Column(String(16), nullable=False, default="pending")
+    attempts = Column(Integer, nullable=False, default=0)
+    next_attempt = Column(DateTime)
+    token_hash = Column(String(64), unique=True)
+    destination_hash = Column(String(64))
+    __table_args__ = (
+        CheckConstraint("response IS NULL OR response IN ('accepted', 'tentative', 'declined')",
+                        name="ck_duty_reply_choice"),
+        Index("ix_duty_reply_due", "delivery", "next_attempt"),
     )

@@ -7,19 +7,20 @@ from src.app.departments.models.database.models import Department, DepartmentGro
 from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.people.models.database.models import Person
 from src.app.rosters.models import DutyAssignment
-from src.app.rosters.service import auto_accept
+from src.app.rosters.replies import publish_duty
+from src.app.rosters.service import available
 
 
 def preaching_slot(db, series_id, original_date, *, lock=False):
     query = (select(DutyAssignment).join(Department).join(Person, Person.id == DutyAssignment.person_id)
              .where(Department.ministry_key == PREACHING, Department.active.is_(True), Department.roster_enabled.is_(True),
                     DutyAssignment.service_series_id == series_id, DutyAssignment.service_original_date == original_date,
-                    DutyAssignment.state == "published", DutyAssignment.response == "accepted",
+                    DutyAssignment.state == "published",
                     Person.archived_at.is_(None)).order_by(DutyAssignment.id).limit(2))
     if lock:
         query = query.with_for_update(of=DutyAssignment).execution_options(populate_existing=True)
     slots = list(db.scalars(query))
-    return slots[0] if len(slots) == 1 else None
+    return slots[0] if len(slots) == 1 and available(slots[0]) else None
 
 
 def preacher_values(db, slot):
@@ -59,4 +60,4 @@ def reconcile_preaching_slot(db, occurrence, item, expected):
     if item.person_id != slot.person_id and not item.assigned_group_id and eligible_member(db, slot.department_id, item.person_id):
         slot.person_id = item.person_id
         slot.revision += 1
-        auto_accept(slot)
+        publish_duty(db, slot)

@@ -567,7 +567,7 @@ class UnsubscribeInput(BaseModel):
     token: str = Field(min_length=80, max_length=512)
 
 
-EMAIL_TOPICS = {"services": "Services", "calendar": "Calendar events", "sermons": "Sermons",
+EMAIL_TOPICS = {"rosters": "Roster assignments", "services": "Services", "calendar": "Calendar events", "sermons": "Sermons",
                 "people": "People", "people_flows": "People Flows"}
 
 
@@ -580,6 +580,12 @@ def unsubscribe_context(data, db):
 
     try:
         uid, expected, group_id = unsubscribe_cipher().decrypt(data.token.encode()).decode().split(":")
+        if uid.startswith("person-"):
+            profile = db.get(Person, int(uid.removeprefix("person-")), with_for_update=True)
+            address = email_transport.address(profile.email) if profile else None
+            if not address or not secrets.compare_digest(expected, digest(address)):
+                raise InvalidToken()
+            return address, {"mute:rosters": EMAIL_TOPICS["rosters"]}
         account = db.get(User, int(uid), with_for_update=True)
         address = email_transport.address(account.email) if account else None
         if not address or not secrets.compare_digest(expected, digest(address)):
@@ -612,7 +618,14 @@ def unsubscribe_email(data: UnsubscribeSelection, db=DB):
     from src.app.notifications.models import Subscription
 
     uid, options = unsubscribe_context(data, db)
-    if data.choices == ["all"]:
+    if isinstance(uid, str):
+        from src.app.domain_events.email_limits import digest
+        if data.choices not in (["all"], ["mute:rosters"]):
+            raise HTTPException(422, "Choose a valid email preference")
+        key = digest(uid if data.choices == ["all"] else "roster:" + uid)
+        insert = sqlite if db.get_bind().dialect.name == "sqlite" else postgres
+        db.execute(insert(EmailSuppression).values(digest=key, reason="unsubscribe").on_conflict_do_nothing())
+    elif data.choices == ["all"]:
         db.execute(delete(Subscription).where(Subscription.user_id == uid, Subscription.section == "email"))
     elif set(data.choices) <= options.keys():
         insert = sqlite if db.get_bind().dialect.name == "sqlite" else postgres

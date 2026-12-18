@@ -1,0 +1,179 @@
+"""Roster publication, current audience and personal replies."""
+from datetime import datetime, time, timedelta
+from hashlib import sha256
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from fastapi import HTTPException
+from sqlalchemy import delete, or_, select, tuple_
+
+from src.app.departments.models.database.models import Department
+from src.app.groups.models.database.models import Group, GroupMembership
+from src.app.notifications.models import Notice, now
+from src.app.people.models.database.models import Person
+from src.app.people_flows.service import live, label
+from src.app.rosters.models import DutyAssignment, DutyReply
+from src.app.rosters.service import enabled_duties, ministry_groups, personal_response
+from src.app.users.models.database.models import User
+
+Choice = Literal["accepted", "tentative", "declined"]
+ZONE = ZoneInfo("Africa/Johannesburg")
+
+
+def local_now():
+    return datetime.now(ZONE).replace(tzinfo=None)
+
+
+def upcoming(day, start, at):
+    return day > at.date() or (day == at.date() and (not start or start > at.time()))
+
+
+def assignees(slot):
+    people = select(Person).where(*live)
+    if slot.person_id:
+        return people.where(Person.id == slot.person_id)
+    return people.join(GroupMembership).where(
+        GroupMembership.group_id == slot.group_id, GroupMembership.status == "active",
+        GroupMembership.date_left.is_(None),
+        GroupMembership.group_id.in_(select(Group.id).where(Group.archived_at.is_(None))),
+        GroupMembership.group_id.in_(ministry_groups(slot.department_id)),
+    ).order_by(Person.first_name, Person.last_name, Person.id)
+
+
+def clear_invitations(db, slot):
+    slot.replies.clear()
+    db.execute(delete(Notice).where(Notice.target_type == "roster_duty", Notice.target_id == slot.id))
+    slot.response = slot.response_source = slot.responded_at = None
+
+
+def publish_duty(db, slot):
+    """Queue in the roster transaction. No Slack or email I/O here."""
+    clear_invitations(db, slot)
+    slot.state = "published"
+    people = list(db.scalars(assignees(slot)))
+    stamp = now()
+    slot.replies = [DutyReply(person_id=p.id, next_attempt=stamp) for p in people]
+    accounts = db.scalars(select(User.id).where(User.enabled.is_(True), User.person_id.in_([p.id for p in people])))
+    for user_id in accounts:
+        db.add(Notice(user_id=user_id, section="ministries", kind="roster_assigned",
+                      target_type="roster_duty", target_id=slot.id))
+
+
+def team_replies(db, slot):
+    answers = {r.person_id: r.response for r in slot.replies}
+    return [dict(name=label(p), response=answers.get(p.id)) for p in db.scalars(assignees(slot))]
+
+
+def summary(db, slot, day, start, title=None):
+    return dict(label=slot.label, ministry=db.get(Department, slot.department_id).name,
+                team=db.get(Group, slot.group_id).name if slot.group_id else None,
+                date=day, time=start, service=title)
+
+
+def my_assignments(service, actor, offset):
+    db = service.dao.db
+    at = local_now()
+    start = at.date() + timedelta(days=offset)
+    end = start + timedelta(days=29)
+    pid = actor.person_id
+    result = dict(start=start, end=end, linked=False, assignments=[])
+    if not pid or not db.scalar(select(Person.id).where(Person.id == pid, *live)):
+        return result
+    result["linked"] = True
+    services = {(s.series_id, s.original_date): s for s in service.list_occurrences(
+        start, end, include_cancelled=False, order_of_service_only=True)}
+    teams = select(GroupMembership.group_id).where(GroupMembership.person_id == pid,
+                                                   GroupMembership.status == "active")
+    slots = db.scalars(select(DutyAssignment).join(Department).where(
+        *enabled_duties(), DutyAssignment.state == "published",
+        or_(DutyAssignment.person_id == pid, DutyAssignment.group_id.in_(teams)),
+        or_(DutyAssignment.duty_date.between(start, end),
+            tuple_(DutyAssignment.service_series_id, DutyAssignment.service_original_date).in_(list(services))),
+    ))
+    for slot in slots:
+        if slot.group_id and not db.scalar(assignees(slot).where(Person.id == pid)):
+            continue
+        occurrence = services.get((slot.service_series_id, slot.service_original_date))
+        day, clock = (occurrence.date, occurrence.start_time) if occurrence else (slot.duty_date, slot.start_time)
+        if upcoming(day, clock, at):
+            result["assignments"].append(dict(
+                id=slot.id, revision=slot.revision, response=personal_response(slot, pid),
+                **summary(db, slot, day, clock, occurrence.title if occurrence else None)))
+    result["assignments"].sort(key=lambda row: (row["date"], row["time"] or time.min, row["id"]))
+    return result
+
+
+def current(service, slot_id, pid, *, lock=False):
+    """Resolve again on every send, preview and write, following moved services."""
+    from src.app.events.services.eventService import NoOccurrenceException, NoSeriesException
+
+    db = service.dao.db
+    query = select(DutyAssignment).join(Department).where(
+        *enabled_duties(), DutyAssignment.id == slot_id, DutyAssignment.state == "published")
+    if lock:
+        query = query.with_for_update(of=DutyAssignment).execution_options(populate_existing=True)
+    slot = db.scalar(query)
+    if not slot or not pid or not (person := db.scalar(assignees(slot).where(Person.id == pid))):
+        return None
+    day, clock, title = slot.duty_date, slot.start_time, None
+    if slot.service_series_id:
+        try:
+            occurrence = service.get_occurrence(slot.service_series_id, slot.service_original_date)
+        except (NoSeriesException, NoOccurrenceException):
+            return None
+        if (occurrence.status == "cancelled" or not occurrence.event_type.has_order_of_service
+                or service.dao.get_series(slot.service_series_id).archived_at):
+            return None
+        day, clock, title = occurrence.date, occurrence.start_time, occurrence.title
+    if not upcoming(day, clock, local_now()):
+        return None
+    return slot, person, summary(db, slot, day, clock, title)
+
+
+def record(db, slot, pid, choice):
+    reply = next((r for r in slot.replies if r.person_id == pid), None)
+    if not reply:  # Legacy publication or a newly joined team member.
+        reply = DutyReply(person_id=pid)
+        slot.replies.append(reply)
+    reply.response, reply.responded_at = choice, now()
+    reply.delivery, reply.token_hash, reply.destination_hash = "answered", None, None
+    db.commit()
+    return {"response": choice}
+
+
+def signed_in_reply(service, actor, slot_id, data):
+    context = current(service, slot_id, actor.person_id, lock=True)
+    if not context:
+        raise HTTPException(404, "Assignment unavailable")
+    slot, person, details = context
+    if slot.revision != data.revision or details["date"] != data.date or details["time"] != data.time:
+        raise HTTPException(409, "The assignment changed. Refresh your assignments.")
+    return record(service.dao.db, slot, person.id, data.response)
+
+
+def token_digest(token):
+    return sha256(token.encode()).hexdigest()
+
+
+def invitation(service, data, *, save=False):
+    from src.app.rosters.delivery import destination_matches
+
+    db = service.dao.db
+    digest = token_digest(data.token)
+    ids = db.execute(select(DutyReply.assignment_id, DutyReply.person_id).where(
+        DutyReply.token_hash == digest, DutyReply.response.is_(None))).first()
+    context = current(service, *ids, lock=save) if ids else None
+    invalid = HTTPException(410, "This invitation has been used or is no longer available.")
+    if not context:
+        raise invalid
+    slot, person, details = context
+    # The slot lock serialises both channels, in-app changes and republishing.
+    reply = next((r for r in slot.replies if r.person_id == person.id), None)
+    if (not reply or reply.response or reply.token_hash != digest
+            or not destination_matches(db, person, reply)):
+        raise invalid
+    if not save:
+        return details
+    if details["date"] != data.date or details["time"] != data.time:
+        raise HTTPException(409, "The schedule changed. Review it before confirming.")
+    return record(db, slot, person.id, data.response)

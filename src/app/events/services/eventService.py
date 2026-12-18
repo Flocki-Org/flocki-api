@@ -47,7 +47,7 @@ from src.app.people.models.people import ViewAddress
 from src.app.rosters.models import DutyAssignment
 from src.app.rosters.preaching import preacher_values, preaching_slot, reconcile_preaching_slot, single_sermon
 from src.app.rosters.service import (
-    published_for_service, reading_item_kind, reading_match, rostered_worship_team, worship_plan_groups,
+    available, personal_response, published_for_service, reading_item_kind, reading_match, rostered_worship_team, worship_plan_groups,
 )
 from src.app.departments.models.database.models import Department
 from src.app.sermons.service import lock_occurrence, sync_plan_sermons
@@ -710,7 +710,7 @@ class EventService:
             if payload.status == "final":
                 # A published duty is a draft default, not permission to rewrite a final plan later.
                 occurrence.worship_team_group_id = team_id
-        active = {slot.id: slot for slot in duties if slot.plan_item_kind == "reading" and slot.response == "accepted"}
+        active = {slot.id: slot for slot in duties if slot.plan_item_kind == "reading" and available(slot)}
         used = set()
         # A stale link can be kept unchanged, but cannot be newly chosen.
         previous_rows = self.dao.occurrence_items(occurrence.id)
@@ -993,7 +993,7 @@ class EventService:
             person_name=(_person_name(self.dao.db.get(Person, slot.person_id)) or "Reader") if slot.person_id
                 else self.dao.db.get(Group, slot.group_id).name,
             plan_item_kind=slot.plan_item_kind,
-            response=slot.response,
+            response=personal_response(slot),
         ) for slot in duties]
         return PlanView(occurrence=view, initialised=initialised, service_leader=self._service_leader_person(leader),
                         roster_duties=roster_views, rostered_preacher=preacher,

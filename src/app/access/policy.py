@@ -13,6 +13,8 @@ from src.app.users.routers.login import get_current_user
 from src.app.users.services.authService import AuthService
 
 PUBLIC = {
+    ("POST", "/ministry-rosters/invitation/preview"),
+    ("POST", "/ministry-rosters/invitation/reply"),
     ("POST", "/notification-rules/email-options"),
     ("POST", "/notification-rules/email-unsubscribe"),
     ("POST", "/notification-rules/email-feedback"),

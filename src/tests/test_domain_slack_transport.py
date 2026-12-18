@@ -160,3 +160,23 @@ def test_private_dm_receipt_link_does_not_unfurl_or_reveal_the_item(app, monkeyp
     asyncio.run(slack.send_notice(app, "USELECTED", label="You have a new notification", direct_message=True,
                                   open_link="https://demo.example/notifications/activity/opaque-receipt"))
     assert len(sent) == 1
+
+
+def test_roster_actions_are_dm_only_and_do_not_unfurl(app, monkeypatch):
+    links = [(name, "https://church.example/roster-reply#" + name + ".private")
+             for name in ["Accept", "Tentative", "Decline"]]
+
+    def handler(request):
+        data = json.loads(request.content)
+        assert data["channel"] == "USELECTED"
+        assert data["blocks"][0]["text"]["type"] == "plain_text"
+        choices = data["blocks"][1]["text"]["text"]
+        assert all(f"<{url}|{name}>" in choices for name, url in links)
+        assert not data["unfurl_links"] and not data["unfurl_media"]
+        return {}
+
+    sent = mock_slack(monkeypatch, handler)
+    with pytest.raises(slack.SlackBlocked):
+        asyncio.run(slack.send_notice(app, CHANNEL, label="Welcome", roster_links=links))
+    asyncio.run(slack.send_notice(app, "USELECTED", label="Welcome", direct_message=True, roster_links=links))
+    assert len(sent) == 1

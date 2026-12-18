@@ -322,12 +322,15 @@ async def prune(session):
 
 
 async def run(stop, engine):
+    from src.app.rosters.delivery import deliver_one as deliver_invitation
+
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     next_prune = now()
     try:
         while not stop.is_set():
             try:
-                for handler, limit in ((fan_out_one, EVENT_BATCH), (deliver_one, SEND_BATCH)):
+                for handler, limit in ((fan_out_one, EVENT_BATCH), (deliver_one, SEND_BATCH),
+                                       (deliver_invitation, SEND_BATCH)):
                     for _ in range(limit):
                         if stop.is_set():
                             break

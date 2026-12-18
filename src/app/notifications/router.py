@@ -155,6 +155,15 @@ def audiences(db, actor, service):
             from src.app.domain_events.models import DomainEvent
             published = db.get(DomainEvent, id)
             return inbox_target(db, actor, published, lookup) if published else None
+        if kind == "roster_duty":
+            from src.app.rosters.replies import current, local_now
+            from src.app.rosters.service import personal_response
+            context = current(service, id, actor.person_id)
+            if not context or personal_response(context[0], actor.person_id):
+                return None
+            slot, _, details = context
+            offset = max(0, (details["date"] - local_now().date()).days // 30 * 30)
+            return f"{slot.label} · {details['date']:%d %b}", f"/my-assignments?offset={offset}"
         if kind == "flow_entry":
             from src.app.people_flows.service import resolve_entry
             return resolve_entry(db, actor, id)
@@ -212,6 +221,7 @@ def audiences(db, actor, service):
 
 
 TITLES = {
+    "roster_assigned": "You’re on the roster",
     "domain_activity": "New Flocki notification", "domain_access_requested": "Access requested",
     "flow_entered": "Entered a People Flow step",
     "service_created": "New service", "service_final": "Service plan marked final",

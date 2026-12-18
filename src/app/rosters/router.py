@@ -1,7 +1,7 @@
 from datetime import date, time
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import or_, select, tuple_
 
@@ -15,7 +15,8 @@ from src.app.events.services.eventService import EventService
 from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.people.models.database.models import Person
 from src.app.rosters.models import DutyAssignment
-from src.app.rosters.service import auto_accept, ministry_groups
+from src.app.rosters import replies
+from src.app.rosters.service import ministry_groups, personal_response
 from src.app.sermons.service import lock_occurrence
 from src.app.users.routers.login import get_current_user
 
@@ -98,11 +99,13 @@ class Batch(BaseModel):
     slots: list[SlotVersion] = Field(min_length=1, max_length=400)
 
 
-def view(db, row):
+def view(db, row, *, editor=False):
+    answer = personal_response(row)
     assignee = db.get(Person if row.person_id else Group, row.person_id or row.group_id)
     return {**{key: getattr(row, key) for key in DutyInput.model_fields}, "id": row.id,
             "department_id": row.department_id, "state": row.state, "revision": row.revision,
-            "response": row.response, "response_source": row.response_source,
+            "response": answer, "response_source": "assignee" if answer else None,
+            "team_replies": replies.team_replies(db, row) if editor and row.group_id and row.state == "published" else [],
             "assignee_name": display(assignee) if row.person_id else assignee.name}
 
 
@@ -131,6 +134,50 @@ def lock_slot(db, department_id, slot_id, revision):
     return row
 
 
+class Answer(BaseModel):
+    response: replies.Choice
+    date: date
+    time: time | None
+
+
+class PersonalAnswer(Answer):
+    revision: int = Field(gt=0)
+
+
+class Invitation(BaseModel):
+    token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+class InvitationAnswer(Invitation, Answer):
+    pass
+
+
+def private(response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+
+
+@router.get("/mine", dependencies=[Depends(private)])
+def mine(offset: int = Query(0, ge=0, le=3650), actor=Depends(get_current_user),
+         service: EventService = Depends(EventService)):
+    return replies.my_assignments(service, actor, offset)
+
+
+@router.post("/mine/{slot_id}", dependencies=[Depends(private)])
+def answer(slot_id: int, payload: PersonalAnswer, actor=Depends(get_current_user),
+           service: EventService = Depends(EventService)):
+    return replies.signed_in_reply(service, actor, slot_id, payload)
+
+
+@router.post("/invitation/preview", dependencies=[Depends(private)])
+def preview(payload: Invitation, service: EventService = Depends(EventService)):
+    return replies.invitation(service, payload)
+
+
+@router.post("/invitation/reply", dependencies=[Depends(private)])
+def confirm(payload: InvitationAnswer, service: EventService = Depends(EventService)):
+    return replies.invitation(service, payload, save=True)
+
+
 @router.get("/{department_id}")
 def roster(department_id: int, start: date, end: date, actor=Depends(get_current_user),
            service: EventService = Depends(EventService)):
@@ -152,7 +199,7 @@ def roster(department_id: int, start: date, end: date, actor=Depends(get_current
         "people": [{"id": member.id, "name": display(member)} for member in db.scalars(ministry_people(department_id))] if editor else [],
         "teams": [{"id": team.id, "name": team.name} for team in db.scalars(
             select(Group).where(Group.id.in_(ministry_groups(department_id))).order_by(Group.name))] if editor else [],
-        "slots": [view(db, row) for row in slots if editor or row.state == "published"],
+        "slots": [view(db, row, editor=editor) for row in slots if editor or row.state == "published"],
     }
 
 
@@ -175,7 +222,7 @@ def _service_reader_context(service, actor, series_id, original_date, item_id, s
     slot_query = select(DutyAssignment).join(Department).where(
         DutyAssignment.id == slot_id, DutyAssignment.service_series_id == series_id,
         DutyAssignment.service_original_date == original_date, DutyAssignment.plan_item_kind == "reading",
-        DutyAssignment.state == "published", DutyAssignment.response == "accepted",
+        DutyAssignment.state == "published",
         Department.active.is_(True), Department.roster_enabled.is_(True),
         Department.ministry_key == CORPORATE_READING,
     )
@@ -234,7 +281,7 @@ def replace_service_reader(series_id: int, original_date: date, item_id: int, sl
     if slot.person_id != member.id:
         slot.person_id = member.id
         slot.revision += 1
-        auto_accept(slot)
+        replies.publish_duty(db, slot)
     if item.person_id != member.id:
         item.assignment_response = None
     item.person_id = member.id
@@ -275,12 +322,12 @@ def edit_slot(department_id: int, slot_id: int, payload: DutyChange, actor=Depen
     changes = payload.model_dump(exclude={"revision"})
     if row.state == "published" and any(getattr(row, key) != value for key, value in changes.items()):
         row.state = "draft"
-        row.response = row.response_source = row.responded_at = None
+        replies.clear_invitations(db, row)
     for key, value in changes.items():
         setattr(row, key, value)
     row.revision += 1
     db.commit()
-    return view(db, row)
+    return view(db, row, editor=True)
 
 
 @router.post("/{department_id}/publish")
@@ -295,7 +342,7 @@ def publish(department_id: int, payload: Batch, actor=Depends(get_current_user),
         if row.state != "draft":
             raise HTTPException(409, "Only draft assignments can be published")
         valid_choice(service, department, DutyInput(**{key: getattr(row, key) for key in DutyInput.model_fields}))
-        auto_accept(row)
+        replies.publish_duty(db, row)
         row.revision += 1
     db.flush()
     services = {(row.service_series_id, row.service_original_date) for row in rows
@@ -303,7 +350,7 @@ def publish(department_id: int, payload: Batch, actor=Depends(get_current_user),
     for series_id, original_date in sorted(services):
         service.fill_published_reader(series_id, original_date)
     db.commit()
-    return [view(db, row) for row in rows]
+    return [view(db, row, editor=True) for row in rows]
 
 
 @router.post("/{department_id}/assignments/{slot_id}/cancel")
@@ -314,10 +361,11 @@ def cancel_slot(department_id: int, slot_id: int, payload: SlotVersion, actor=De
     if slot_id != payload.id:
         raise HTTPException(422, "Assignment does not match")
     row = lock_slot(db, department_id, slot_id, payload.revision)
+    replies.clear_invitations(db, row)
     row.state = "cancelled"
     row.revision += 1
     db.commit()
-    return view(db, row)
+    return view(db, row, editor=True)
 
 
 @router.get("/calendar/duties")
