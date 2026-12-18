@@ -13,6 +13,8 @@ from src.app.users.routers.login import get_current_user
 from src.app.users.services.authService import AuthService
 
 PUBLIC = {
+    ("POST", "/notification-rules/email-unsubscribe"),
+    ("POST", "/notification-rules/email-feedback"),
     ("POST", "/integrations/slack/deliver"),
     ("GET", "/website-api/website"), ("GET", "/website-api/website/images/{image_id}"),
     ("GET", "/website-api/events"), ("GET", "/website-api/services"), ("GET", "/website-api/sermons"),

@@ -325,3 +325,30 @@ def test_versions_and_email_limits(client_and_session, monkeypatch):
         assert not reserve(db, "Bounce@example.org")
         assert reserve(db, "valid@example.org")
         assert not reserve(db, "other@example.org")
+
+
+def test_unsubscribe_is_scoped_and_idempotent(client_and_session, monkeypatch):
+    from src.app.domain_events.email_limits import with_unsubscribe
+    from src.app.domain_events.email_transport import Message
+    from src.app.notifications.models import Subscription
+
+    client, session = client_and_session
+    monkeypatch.setenv("FLOCKI_SECRET_KEY", "test-key")
+    monkeypatch.setenv("FLOCKI_EMAIL_WEB_ORIGIN", "https://example.org")
+    with next(session()) as db:
+        db.get(User, 1).email = "alex@example.org"
+        db.add_all([Subscription(user_id=uid, section=section)
+                    for uid, section in [(1, "email"), (1, "services"), (2, "email")]])
+        db.commit()
+    message = with_unsubscribe(Message("alex@example.org", "Hello", "Hello", "<body>Hello</body>"), 1)
+    token = message.text.split("#")[-1]
+    assert "/unsubscribe#" + token in message.html
+    url = PATH + "/email-unsubscribe"
+    assert access_rule("POST", url, "src.app.domain_events.router") == "public"
+    assert client.post(url, json={"token": "x" + token[1:]}).status_code == 400
+    for _ in range(2):
+        assert client.post(url, json={"token": token}).json() == {"subscribed": False}
+    with next(session()) as db:
+        assert not db.get(Subscription, (1, "email"))
+        assert db.get(Subscription, (1, "services"))
+        assert db.get(Subscription, (2, "email"))

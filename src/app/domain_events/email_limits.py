@@ -34,3 +34,35 @@ def reserve(db, address, tester=None):
         if not db.execute(stmt).rowcount:
             return False
     return True
+
+
+def unsubscribe_cipher():
+    import base64
+    import hmac
+    from cryptography.fernet import Fernet
+    from src.app.domain_events.email_transport import EmailBlocked
+
+    key = os.getenv("FLOCKI_SECRET_KEY")
+    if not key:
+        raise EmailBlocked()
+    derived = hmac.digest(key.encode(), b"flocki/email/unsubscribe/v1", "sha256")
+    return Fernet(base64.urlsafe_b64encode(derived))
+
+
+def with_unsubscribe(message, user_id):
+    from dataclasses import replace
+    from html import escape
+    from src.app.domain_events.dispatch import email_origin
+    from src.app.domain_events.email_transport import EmailBlocked
+
+    origin = email_origin()
+    if not origin:
+        raise EmailBlocked()
+    payload = f"{user_id}:{digest(message.recipient)}".encode()
+    token = unsubscribe_cipher().encrypt(payload).decode()
+    url = f"{origin}/unsubscribe#{token}"
+    label = "Unsubscribe from all email notifications"
+    footer = (f'<p style="text-align:center;font:14px Arial,sans-serif">'
+              f'<a style="color:#475569" href="{escape(url)}">{label}</a></p>')
+    return replace(message, text=f"{message.text}\\n\\n{label}: {url}",
+                   html=message.html.replace("</body>", footer + "</body>"))

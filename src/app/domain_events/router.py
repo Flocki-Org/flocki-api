@@ -521,7 +521,7 @@ def versions(template_id: int, db=DB, actor=Actor):
 
 @router.post("/templates/test")
 def test_email(data: email_templates.TemplateInput, db=DB, actor=Actor):
-    from src.app.domain_events.email_limits import reserve
+    from src.app.domain_events.email_limits import reserve, with_unsubscribe
     template_admin(db, actor)
     provider = email_transport.provider()
     recipient = email_transport.address(actor.email)
@@ -536,7 +536,7 @@ def test_email(data: email_templates.TemplateInput, db=DB, actor=Actor):
     data.subject = "[Test] " + data.subject
     try:
         message = email_templates.render(data, values, recipient, "https://example.org/")
-        asyncio.run(provider.send(message))
+        asyncio.run(provider.send(with_unsubscribe(message, actor.id)))
     except (email_transport.EmailBlocked, email_transport.EmailRetry):
         raise HTTPException(502, "Test email could not be confirmed") from None
     return {"accepted": True}
@@ -561,3 +561,28 @@ def email_feedback(data: SuppressionInput, authorization: str = Header(default="
                .on_conflict_do_nothing())
     db.commit()
     return {"accepted": True}
+
+
+class UnsubscribeInput(BaseModel):
+    token: str = Field(min_length=80, max_length=512)
+
+
+@router.post("/email-unsubscribe")
+def unsubscribe_email(data: UnsubscribeInput, db=DB):
+    """The encrypted capability authorises only an email opt-out for this address."""
+    from cryptography.fernet import InvalidToken
+    from sqlalchemy import delete
+    from src.app.domain_events.email_limits import digest, unsubscribe_cipher
+    from src.app.notifications.models import Subscription
+
+    try:
+        uid, expected = unsubscribe_cipher().decrypt(data.token.encode()).decode().split(":")
+        account = db.get(User, int(uid), with_for_update=True)
+        address = email_transport.address(account.email) if account else None
+        if not address or not secrets.compare_digest(expected, digest(address)):
+            raise InvalidToken()
+    except (InvalidToken, ValueError):
+        raise HTTPException(400, "Invalid unsubscribe link") from None
+    db.execute(delete(Subscription).where(Subscription.user_id == account.id, Subscription.section == "email"))
+    db.commit()
+    return {"subscribed": False}
