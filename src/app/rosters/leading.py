@@ -153,7 +153,7 @@ def reconcile(db, slot):
     if slot.purpose != PURPOSE:
         return
     occ = db.scalar(
-        select(EventOccurrence).where(EventOccurrence.service_leader_slot_id == slot.id).with_for_update()
+        select(EventOccurrence).where(EventOccurrence.service_leader_slot_id == slot.id).with_for_update(of=EventOccurrence)
     )
     if not occ:
         return
@@ -178,7 +178,7 @@ def publish(service, slot, *, invite=True):
         raise HTTPException(409, "Service is no longer available")
     occ = service._materialise(series, slot.service_original_date, commit=False)
     db.flush()
-    db.refresh(occ, with_for_update=True)
+    db.refresh(occ, with_for_update={"of": EventOccurrence})
     if occ.status == "cancelled":
         raise HTTPException(409, "Service has been cancelled")
     if invite:
@@ -227,7 +227,7 @@ def change(service, department, series_id, day, payload):
     else:
         occ = service._materialise(series, day, commit=False)
         db.flush()
-        db.refresh(occ, with_for_update=True)
+        db.refresh(occ, with_for_update={"of": EventOccurrence})
         set_leader(db, occ, None, payload.person_id)
     db.commit()
     return service._service_leader_person(db.get(Person, payload.person_id)) if payload.person_id else None
