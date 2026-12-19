@@ -80,7 +80,7 @@ def directory(db=DB, actor=Actor):
             for obj in db.scalars(select(model)):
                 key = f"{kind}:{obj.id}"
                 items.append(dict(key=key, name=label(obj) if model is User else obj.name,
-                                  available=bool(eligible(db, [key])),
+                                  available=kind != "role" and bool(eligible(db, [key])),
                                   assignable=bool(eligible(db, [key], assignment=True))))
     return items
 

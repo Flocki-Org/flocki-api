@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from sqlalchemy import inspect, text
+from sqlalchemy import inspect, select, text
 from sqlalchemy.engine import Connection, Engine
 
 from src.app.database import Base, engine as default_engine
@@ -61,6 +61,7 @@ REVISIONS = (
     "036_notification_email",
     "037_roster_replies",
     "038_ministry_access",
+    "039_notification_recipients",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -83,6 +84,8 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
                 _apply_sql_file(connection, SQL_DIR / f"{revision}.sql")
         _sync_missing_columns(connection)
         _sync_missing_indexes(connection)
+        if "039_notification_recipients" in pending:
+            _remove_role_recipients(connection)
         if "034_notification_activity_filters" in pending:
             # Never turn an old worship-scoped rule into a church-wide send.
             # Keep the old filter visible for an administrator to review.
@@ -217,3 +220,39 @@ def _sync_missing_indexes(connection: Connection) -> None:
                 continue
             index.create(bind=connection)
             logger.info("Added index %s on %s", index.name, table.name)
+
+
+def _remove_role_recipients(connection):
+    from src.app.domain_events.models import Rule
+    from src.app.people_flows.models import Step
+    from src.app.slack import State
+
+    rules = Rule.__table__
+    connection.execute(rules.delete().where(rules.c.target_kind.in_(("role", "email_role", "slack_dm_role"))))
+    steps = Step.__table__
+    for pk, actions in connection.execute(select(steps.c.id, steps.c.actions)):
+        cleaned = []
+        for action in actions:
+            targets = [key for key in action["targets"] if not key.startswith("role:")]
+            if targets:
+                cleaned.append({**action, "targets": targets})
+        if cleaned != actions:
+            connection.execute(steps.update().where(steps.c.id == pk).values(actions=cleaned))
+
+    state = State.__table__
+    config = connection.scalar(select(state.c.data).where(state.c.key == "config"))
+    if config:
+        # Removing a trusted mapping can widen an unscoped channel's audience.
+        # Pause affected broadcasts until the remaining mappings are reviewed.
+        mappings = config.get("channel_mappings", config.get("routes", []))
+        channels = {row["channel"] for row in mappings if row.get("channel")
+                    and not row.get("private") and row["owner"].startswith("role:")}
+        if channels:
+            connection.execute(rules.update().where(
+                rules.c.target_kind == "channel", rules.c.scope_id.is_(None),
+                rules.c.target_id.in_(channels),
+            ).values(enabled=False))
+        for key in ("routes", "channel_mappings"):
+            if key in config:
+                config[key] = [row for row in config[key] if not row["owner"].startswith("role:")]
+        connection.execute(state.update().where(state.c.key == "config").values(data=config))

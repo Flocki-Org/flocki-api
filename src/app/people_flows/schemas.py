@@ -20,7 +20,7 @@ class Options(Input):
 class Action(Input):
     kind: Literal["internal_notification"] = "internal_notification"
     enabled: bool = True
-    targets: list[Annotated[str, Field(pattern=r"^(user|role|group):[1-9][0-9]{0,8}$")]] = Field(min_length=1, max_length=100)
+    targets: list[Annotated[str, Field(pattern=r"^(user|group):[1-9][0-9]{0,8}$")]] = Field(min_length=1, max_length=100)
 
     @model_validator(mode="after")
     def unique(self):

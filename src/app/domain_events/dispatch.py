@@ -24,8 +24,7 @@ RULE_BATCH = 50
 SEND_BATCH = 20
 MAX_ATTEMPTS = 3
 RETRY_SECONDS = 180
-AUDIENCES = {"email_group": "email", "email_role": "email", "group": "person", "role": "person",
-             "slack_dm_group": "slack_dm", "slack_dm_role": "slack_dm"}
+AUDIENCES = {"email_group": "email", "group": "person", "slack_dm_group": "slack_dm"}
 
 
 def make_engine(url):
@@ -138,7 +137,7 @@ def slack_destination(db, scope_id, channel):
     if not strict_owners:
         return cfg, None
     mapping = links(db, cfg)
-    # A trusted mapping covers the currently eligible group/role membership.
+    # A trusted mapping covers the currently eligible group membership.
     # When several strict owners share an unscoped channel, everyone must be
     # trusted by every applicable mapping; a relaxed sibling cannot weaken it.
     trust = set.intersection(*({mapping[uid] for uid in eligible(db, [owner], assignment=False)
@@ -161,6 +160,7 @@ def matching_rules(event, *, after=0):
     # An explicit subscription starts when configured. It never replays historic events.
     return select(Rule).where(
         Rule.id > after, Rule.event_type == event.event_type, Rule.enabled.is_(True),
+        Rule.target_kind.in_((*AUDIENCES, "person", "email", "slack_dm", "channel")),
         Rule.updated_at <= event.created_at,
         or_(Rule.scope_id.is_(None), Rule.scope_id == event.scope_id),
         or_(Rule.scope_role_id.is_(None), Rule.scope_role_id == event.scope_role_id),
@@ -202,7 +202,7 @@ async def fan_out_one(session):
             event.audience_cursor = resume
             if resume is None:
                 event.rule_cursor = rule.id
-            # Bound each transaction to at most one page of group/role recipients.
+            # Bound each transaction to at most one page of group recipients.
             break
         add_targets(rule, rule.target_kind, [rule.target_id])
         event.rule_cursor = rule.id

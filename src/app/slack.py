@@ -19,7 +19,7 @@ from sqlalchemy import Column, Integer, String, JSON, Index, func, select, or_
 
 from src.app.database import Base, SessionLocal, get_db
 from src.app.sermons.access import get_sermon_actor
-from src.app.people_flows.service import (User, Role, Group, Flow, Run, Step, Person, has,
+from src.app.people_flows.service import (User, Group, Flow, Run, Step, Person, has,
                                          eligible, label, check, visible, live)
 from src.app.events.models.database.models import EventOccurrence
 from src.app.slack_rules import compare, current, signed
@@ -246,8 +246,7 @@ def status(db=DB, actor=Actor):
                       channel_mappings=channel_mappings(c),
                       accounts=links(db,c) if c else {}, profile_links=profile_links(db, c),
                       users={u.id:label(u) for u in db.scalars(select(User).where(User.enabled.is_(True)))},
-                      owners={f"{kind}:{x.id}":kind+" · "+x.name for kind,model in
-                              [("role",Role),("group",Group)] for x in db.scalars(select(model))},
+                      owners={f"group:{x.id}":x.name for x in db.scalars(select(Group))},
                       flows={x.id:x.name for x in db.scalars(select(Flow))},
                       jobs=[dict(id=j.id,kind=j.kind,status=j.status,created=j.created)
                             for j in db.scalars(select(Job).order_by(Job.created.desc()).limit(30))])
@@ -265,7 +264,7 @@ def directory(db=DB, actor=Actor):
 
 
 class Route(BaseModel):
-    owner: str = Field(pattern=r"^(group|role):[1-9][0-9]*$")
+    owner: str = Field(pattern=r"^group:[1-9][0-9]*$")
     kind: str = Field(pattern="^(plan|task)$")
     channel: str = Field("",pattern="^([CG][A-Z0-9]+)?$")
     recipients: list[int] = Field(default_factory=list)
@@ -274,7 +273,7 @@ class Route(BaseModel):
 
 
 class ChannelMapping(BaseModel):
-    owner: str = Field(pattern=r"^(group|role):[1-9][0-9]{0,9}$")
+    owner: str = Field(pattern=r"^group:[1-9][0-9]{0,9}$")
     channel: str = Field(pattern=r"^[CG][A-Z0-9]{1,32}$")
     trusted_only: bool = True
 
@@ -286,11 +285,11 @@ class ChannelMappingsInput(BaseModel):
 def channel_mappings(config):
     """Read approvals; old task/plan routes are migration input, not new triggers."""
     if "channel_mappings" in config:
-        return config["channel_mappings"]
+        return [m for m in config["channel_mappings"] if m["owner"].startswith("group:")]
     approvals = {}
     for route in config.get("routes", []):
         owner, channel = route.get("owner"), route.get("channel")
-        if route.get("private") or not owner or not channel:
+        if route.get("private") or not (owner or "").startswith("group:") or not channel:
             continue
         key = (owner, channel)
         strict = trusted_only(route) or approvals.get(key, {}).get("trusted_only", False)
@@ -306,10 +305,10 @@ def mapped_channel(config, owner, channel):
 def validate_mapping_owner(db, owner):
     kind, raw_id = owner.split(":", 1)
     pk = int(raw_id)
-    check(pk <= 2_147_483_647, "Choose an active Flocki group or role", 422)
-    row = db.get(Group if kind == "group" else Role, pk)
-    check(row and (kind == "role" or (row.status == "active" and not row.archived_at)),
-          "Choose an active Flocki group or role", 422)
+    check(pk <= 2_147_483_647, "Choose an active Flocki group", 422)
+    row = db.get(Group, pk)
+    check(row and row.status == "active" and not row.archived_at,
+          "Choose an active Flocki group", 422)
 
 
 @router.post("/settings/channel-mappings")
@@ -318,7 +317,7 @@ def save_channel_mappings(data: ChannelMappingsInput, db=DB, actor=Actor):
     config = read(db, lock=True)
     check(config.get("install"), "Connect Slack first", 422)
     check(len({(m.owner, m.channel) for m in data.mappings}) == len(data.mappings),
-          "This group or role is already mapped to that channel", 422)
+          "This group is already mapped to that channel", 422)
     for owner in {m.owner for m in data.mappings}:
         validate_mapping_owner(db, owner)
     mappings = [mapping.model_dump() for mapping in data.mappings]
@@ -480,6 +479,8 @@ def trusted_only(route):
 
 
 def audience(db,c,kind,owner):
+    if not owner.startswith(("group:", "user:")):
+        return []
     mapping=links(db,c)
     allowed=eligible(db,[owner],assignment=kind=="task")
     if owner.startswith("user:"):
@@ -596,7 +597,7 @@ def publish(db,c,j):
         # Only an eligible channel mapping can receive the warning; never include task details.
         if j.kind in ("plan", "task") and j.data.get("membership_notice") != exc.channel:
             slack(c, "chat.postMessage", channel=exc.channel,
-                  text="Flocki hid a message because this channel’s membership doesn’t match the Flocki group or role. Ask a Flocki admin to review the Slack channel mapping.",
+                  text="Flocki hid a message because this channel’s membership doesn’t match the Flocki group. Ask a Flocki admin to review the Slack channel mapping.",
                   mrkdwn=False, unfurl_links=False, unfurl_media=False)
             j.data = {**j.data, "membership_notice": exc.channel}
         return "blocked"

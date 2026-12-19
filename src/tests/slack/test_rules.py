@@ -58,8 +58,8 @@ def test_selected_dms_honour_opt_out(monkeypatch):
     monkeypatch.setattr(slack,"links",lambda *_:{1:"U1",2:"U2",3:"U3"})
     monkeypatch.setattr(slack,"eligible",lambda *a,**kw:{1,2})
     monkeypatch.setattr(slack,"read",lambda db,k:{"value":k=="mute:1"})
-    c={"routes":[dict(owner="role:1",kind="task",private=True,recipients=[1,2,3])]}
-    assert slack.audience(None,c,"task","role:1")==["U2"]
+    c={"routes":[dict(owner="group:1",kind="task",private=True,recipients=[1,2,3])]}
+    assert slack.audience(None,c,"task","group:1")==["U2"]
 
 
 def test_plan_job_and_latest_revision_are_transactional(monkeypatch):
