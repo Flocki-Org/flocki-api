@@ -6,6 +6,7 @@ from sqlalchemy import event, inspect, and_, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from src.app.departments.organisation import owners, standalone_leaders, functions, memberships
 from src.app.access.catalog import CATALOGUE, STARTER_ROLES
 from src.app.access.ministry import explained, ministry_roles, require_context
 from src.app.access.models import MinistryBinding, GroupAccessRole, AccountRole, PersonRole, Role, RoleGrant
@@ -67,6 +68,7 @@ class RoleIdsInput(BaseModel):
 
 
 class PersonAccessView(BaseModel):
+    responsibilities: list[dict] = Field(default_factory=list)
     ministry_sources: list[dict] = Field(default_factory=list)
     person_id: int
     role_ids: list[int]
@@ -88,17 +90,17 @@ def _person_roles(db, person_id):
 
 
 def inherited_roles():
-    from src.app.groups.models.database.models import Group, GroupMembership
-    return (select(GroupMembership.person_id, GroupAccessRole.role_id)
-            .select_from(GroupMembership)
-            .join(Group, Group.id == GroupMembership.group_id)
-            .join(GroupAccessRole, GroupAccessRole.group_id == Group.id)
-            .join(Role, Role.id == GroupAccessRole.role_id)
-            .where(Group.status == "active", GroupMembership.status == "active", Role.key != SUPERADMIN))
+    active = memberships().subquery()
+    return (select(active.c.person_id, GroupAccessRole.role_id)
+            .select_from(active)
+            .join(GroupAccessRole, GroupAccessRole.group_id == active.c.group_id)
+            .join(Role, Role.id == GroupAccessRole.role_id).where(Role.key != SUPERADMIN))
 
 
 def effective_roles():
-    return select(PersonRole.person_id, PersonRole.role_id).union(inherited_roles(), ministry_roles()).subquery()
+    standalone = standalone_leaders().subquery()
+    leaders = select(standalone.c.person_id, Role.id).select_from(standalone).join(Role, Role.key == "group-leader")
+    return select(PersonRole.person_id, PersonRole.role_id).union(inherited_roles(), ministry_roles(), leaders).subquery()
 
 
 def _effective(db, person_id):
@@ -206,7 +208,7 @@ def bootstrap_superadmin(db: Session, user_id: int | None = None):
         if role is None:
             # A locally created office role keeps its name, assignments and grants.
             # Allocate a distinct display name for the built-in designation.
-            if key in {"elder", "deacon", "ministry-member", "ministry-coordinator", "service-planner", "rostered-service-leader"}:
+            if key in {"group-leader", "bible-study-leader", "worship-leader", "elder", "deacon", "ministry-member", "ministry-coordinator", "service-planner", "rostered-service-leader"}:
                 suffix = 1
                 while db.scalar(select(Role.id).where(Role.name_key == name.casefold())) is not None:
                     suffix += 1
@@ -270,7 +272,20 @@ def get_person_access(db, person_id) -> PersonAccessView:
     if db.get(Person, person_id) is None:
         raise HTTPException(404, "Person not found")
     roles = _effective(db, person_id)
-    return PersonAccessView(person_id=person_id, ministry_sources=explained(db, person_id), role_ids=[r.id for r in _person_roles(db, person_id)],
+    from src.app.groups.models.database.models import Group, GroupMembership
+    details = explained(db, person_id)
+    active = memberships().subquery()
+    for gid, name, rid in db.execute(select(Group.id, Group.name, GroupAccessRole.role_id)
+            .join(GroupAccessRole, GroupAccessRole.group_id == Group.id)
+            .join(active, active.c.group_id == Group.id)
+            .where(active.c.person_id == person_id)):
+        details.append(dict(group_id=gid, group_name=name, role_id=rid, position="group"))
+    lead_role = next((r.id for r in roles if r.key == "group-leader"), None)
+    if lead_role:
+        for gid, name in db.execute(select(Group.id, Group.name).where(Group.id.in_(
+                standalone_leaders().with_only_columns(GroupMembership.group_id).where(GroupMembership.person_id == person_id)))):
+            details.append(dict(group_id=gid, group_name=name, role_id=lead_role, position="group_lead"))
+    return PersonAccessView(person_id=person_id, responsibilities=functions(db, person_id), ministry_sources=details, role_ids=[r.id for r in _person_roles(db, person_id)],
                             roles=[get_role_view(r) for r in roles], effective_permissions=_aggregate(roles))
 
 
@@ -295,6 +310,8 @@ def save_role(db, actor, payload: RoleInput, role_id=None) -> RoleView:
     lock_access_changes(db)
     require_global(db, actor.person_id, "roles.edit" if role_id else "roles.create", user_id=actor.user_id)
     _has_ceiling(db, actor.person_id, payload.grants, actor_user_id=actor.user_id)
+    if any(g.scope == "led_group" for g in payload.grants):
+        raise HTTPException(422, "Group leadership permissions are managed through Ministry access")
     if role_id:
         role = _require_custom_role(db, role_id)
         _has_ceiling(db, actor.person_id, role.grants, actor_user_id=actor.user_id)
@@ -360,7 +377,7 @@ def set_person_roles(db, actor, person_id, ids) -> PersonAccessView:
     removed, added = before.keys() - after.keys(), after.keys() - before.keys()
     for role in [*(before[i] for i in removed), *(after[i] for i in added)]:
         if role.key in {"elder", "deacon"} and not superadmin_actor:
-            raise HTTPException(403, "Only a Superadmin may designate an elder or deacon")
+            raise HTTPException(403, "Only a Superadmin may change Elder or Deacon permissions")
         if role.key == SUPERADMIN and not superadmin_actor:
             raise HTTPException(403, "Only a Superadmin may change Superadmin grants")
         _has_ceiling(db, actor.person_id, role.grants, actor_user_id=actor.user_id)
@@ -413,8 +430,10 @@ def set_standalone_roles(db, actor, user_id: int, ids: list[int]) -> StandaloneA
     roles = list(db.scalars(select(Role).where(Role.id.in_(ids))))
     if len(roles) != len(ids):
         raise HTTPException(422, "Unknown role")
-    if any(role.key in {"elder", "deacon"} for role in roles):
-        raise HTTPException(409, "Designate elders and deacons on their People record.")
+    protected = {"elder", "deacon"}
+    current_offices = {r.id for r in _account_roles(db, user_id) if r.key in protected}
+    if current_offices != {r.id for r in roles if r.key in protected} and not is_superadmin(db, actor.person_id):
+        raise HTTPException(403, "Only a Superadmin may change Elder or Deacon permissions")
     if any(role.key == SUPERADMIN for role in roles):
         raise HTTPException(409, "Superadmin requires a linked People record.")
     if any(not any(g.scope == "global" for g in role.grants) for role in roles):
@@ -449,6 +468,8 @@ def assign_group_access(db, actor, group_id, ids):
         raise HTTPException(404, "Group not found")
     before = set(db.scalars(select(GroupAccessRole.role_id).where(GroupAccessRole.group_id == group_id)))
     after = set(ids)
+    if after - before and owners(db, group_id):
+        raise HTTPException(409, "Configure inherited access under Ministry access. Existing group grants can only be removed.")
     if after - before and group.status != "active":
         raise HTTPException(409, "Restore the group before assigning roles")
     if after != set(db.scalars(select(Role.id).where(Role.id.in_(after), Role.key != SUPERADMIN))):
@@ -498,6 +519,7 @@ def protect_ministry_roles(db, context, instances):
 def check_ministry_roles(db, context):
     from src.app.access.ministry import verify_changes
     verify_changes(db)
+    db.info.pop("approved_leadership", None)
     if db.info.pop("check_leader_duties", False):
         from src.app.rosters.leading import withdraw_ineligible
         withdraw_ineligible(db)
@@ -505,5 +527,6 @@ def check_ministry_roles(db, context):
 
 @event.listens_for(Session, "after_rollback")
 def clear_ministry_check(db):
+    db.info.pop("approved_leadership", None)
     db.info.pop("ministry_before", None)
     db.info.pop("check_leader_duties", None)

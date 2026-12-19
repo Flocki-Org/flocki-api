@@ -24,10 +24,7 @@ REFERENCE_VALUES = {
 
 GROUP_ROLES = (
     ("Leader", True, 1),
-    ("Assistant leader", True, 2),
-    ("Member", False, 3),
-    ("Administrator", False, 4),
-    ("Coordinator", True, 5),
+    ("Member", False, 2),
 )
 
 # (name, colour, has order of service, tracks attendance, default location)

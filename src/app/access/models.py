@@ -51,6 +51,7 @@ class MinistryPolicy(Base):
     __tablename__ = "access_ministry_policies"
     ministry_key = Column(String, primary_key=True)
     revision = Column(Integer, nullable=False, default=1)
+    group_leaders = Column(Boolean)  # NULL keeps pre-adoption access unchanged.
 
 
 class MinistryBinding(Base):

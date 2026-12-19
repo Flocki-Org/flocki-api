@@ -39,6 +39,7 @@ EXTRAS = {
     "people.export": "Export the People directory as CSV",
     "people.lookup": "Look up a person by name for planning",
     "departments.assign_leaders": "Appoint and remove ministry leaders",
+    "groups.members": "Manage membership of the group you lead",
     "groups.assign_leaders": "Assign and remove group leaders",
     "groups.lookup": "Look up a group by name for planning",
     "services.finalise": "Mark a service plan final",
@@ -65,7 +66,8 @@ SCOPES = {
     "services.view": ("global", "leading", "assigned", "team"),
     "services.edit": ("global", "leading", "assigned"),
     "services.finalise": ("global", "leading", "assigned"),
-    "services.music_edit": ("global", "team"),
+    "services.music_edit": ("global", "team", "led_group"),
+    "groups.members": ("led_group",),
     "service_booklets.view": ("global", "leading", "assigned", "team"),
     "sermons.view": ("global", "own"),
     "sermons.edit": ("global", "own"),
@@ -87,6 +89,12 @@ def grant(*keys, scope="global"):
 
 
 STARTER_ROLES = {
+    "group-leader": ("Group Leader", "Manage ordinary membership of your group and record attendance.",
+        grant("groups.members", scope="led_group")),
+    "bible-study-leader": ("Bible Study Leader", "Manage your study group, record attendance and use its member map.",
+        grant("groups.members", scope="led_group")),
+    "worship-leader": ("Worship Leader", "Manage your group and edit music on its assigned draft plans.",
+        grant("groups.members", "services.music_edit", scope="led_group")),
     "ministry-coordinator": ("Ministry Coordinator", "Coordinate groups and schedules only within the granting ministry.",
         grant("ministry.roster_view", "ministry.roster_manage", "ministry.groups", scope="ministry")),
     "ministry-member": ("Ministry Member", "See the published schedule of the granting ministry.",

@@ -70,7 +70,7 @@ def test_events_revision_applies_on_top_of_revision_001():
 
 
 def test_ministry_upgrade_preserves_ids_and_sets_stable_distinct_types():
-    from src.app.departments.ministry_types import CORPORATE_READING, WORSHIP, custom_key
+    from src.app.departments.ministry_types import custom_key
 
     engine = _engine()
     apply_schema_updates(engine)
@@ -88,13 +88,13 @@ def test_ministry_upgrade_preserves_ids_and_sets_stable_distinct_types():
         rows = connection.execute(text(
             "SELECT id, ministry_key, address_map_enabled, roster_enabled FROM ministries ORDER BY id"
         )).all()
-        assert rows[:3] == [(10, CORPORATE_READING, 0, 1), (11, WORSHIP, 1, 0), (12, custom_key("Community Care"), 0, 0)]
-        assert rows[3][0] == 13 and rows[3][1].startswith("custom:")
+        assert rows[:3] == [(10, custom_key("Bible Readers"), 0, 0), (11, custom_key("Worship Ministry"), 1, 0), (12, custom_key("Community Care"), 0, 0)]
+        assert rows[3][0] == 13 and rows[3][1].startswith("custom:") and rows[3][1] != rows[0][1]
         connection.execute(text("UPDATE ministries SET name = 'Sunday Readers', roster_enabled = 0 WHERE id = 10"))
     apply_schema_updates(engine)
     with engine.connect() as connection:
         assert connection.execute(text("SELECT name, ministry_key, roster_enabled FROM ministries WHERE id = 10")).one() == (
-            "Sunday Readers", CORPORATE_READING, 0,
+            "Sunday Readers", custom_key("Bible Readers"), 0,
         )
 
 

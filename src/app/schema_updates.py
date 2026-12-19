@@ -62,6 +62,7 @@ REVISIONS = (
     "037_roster_replies",
     "038_ministry_access",
     "039_notification_recipients",
+    "040_group_responsibilities",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -97,6 +98,8 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
         if "019_ministry_types_and_features" in pending:
             from src.app.departments.ministry_types import backfill_ministry_types
             backfill_ministry_types(connection)
+        if "040_group_responsibilities" in pending:
+            _group_responsibilities(connection)
         if renamed and connection.dialect.name == "postgresql":
             _legacy_ministry_views(connection, renamed)
         for revision in pending:
@@ -256,3 +259,40 @@ def _remove_role_recipients(connection):
             if key in config:
                 config[key] = [row for row in config[key] if not row["owner"].startswith("role:")]
         connection.execute(state.update().where(state.c.key == "config").values(data=config))
+
+
+def _group_responsibilities(connection):
+    """Only explicit organisation records are transferred. Never infer membership from access."""
+    from src.app.departments.ministry_types import GROUP_IDENTITIES
+    from src.app.departments.models.database.models import Department, DepartmentPerson
+    from src.app.groups.models.database.models import Group, GroupMembership
+    from src.app.departments.organisation import member_ids
+    from src.app.people_flows.models import Step, Run
+    from src.app.domain_events.models import Rule
+
+    from src.app.access.models import MinistryBinding, Role
+
+    # The appointment itself now supplies coordinator access. Remove duplicate mappings.
+    connection.execute(MinistryBinding.__table__.delete().where(
+        MinistryBinding.role_id.in_(select(Role.id).where(Role.key == "ministry-coordinator"))
+    ))
+    connection.execute(Rule.__table__.update().where(Rule.scope_role_id.is_not(None)).values(enabled=False))
+    connection.execute(Step.__table__.update().where(Step.owner.like("role:%")).values(owner=None))
+    connection.execute(Run.__table__.update().where(Run.assignee.like("role:%")).values(
+        assignee=None, version=Run.version+1))
+    for mid, name in connection.execute(select(Department.id,Department.name).where(
+            Department.ministry_key.in_(GROUP_IDENTITIES))):
+        rows = connection.execute(select(DepartmentPerson.id,DepartmentPerson.person_id,DepartmentPerson.notes)
+                                  .where(DepartmentPerson.department_id==mid)).all()
+        if not rows:
+            continue
+        active = set(connection.scalars(member_ids(mid)))
+        gid = None
+        for row_id, pid, notes in rows:
+            if pid not in active or notes:
+                if gid is None:
+                    gid = connection.execute(Group.__table__.insert().values(
+                        name=f"{name} members",department_id=mid)).inserted_primary_key[0]
+                connection.execute(GroupMembership.__table__.insert().values(
+                    group_id=gid,person_id=pid,notes=notes))
+            connection.execute(DepartmentPerson.__table__.delete().where(DepartmentPerson.id==row_id))

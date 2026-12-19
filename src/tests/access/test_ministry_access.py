@@ -47,6 +47,10 @@ def test_coordinator_scope_is_bound_to_granting_ministry_even_with_other_members
         require_roster(db, user, 3)
     assert not scopes_for(db, person.id, "services.edit")
     update_policy("service-leading", PolicyInput(revision=1, leader=[], member=[]), db, actor(admin))
+    # Optional grants may change, but the position remains authoritative.
+    assert roster_ids(db, person.id, write=True) == {1}
+    db.delete(db.scalar(select(RoleAssignment).where(RoleAssignment.person_id == person.id)))
+    db.commit()
     assert not roster_ids(db, person.id, write=True)
 
 
@@ -71,7 +75,8 @@ def test_inheritance_is_live_and_ordinary_members_cannot_grant_themselves_access
         db.commit()
     db.rollback()
     db.info["notification_actor"] = admin.id
-    direct = DepartmentPerson(department_id=10, person_id=person.id)
+    db.add(Group(id=11, name="Evening", department_id=10))
+    direct = GroupMembership(group_id=11, person_id=person.id)
     membership = GroupMembership(group_id=10, person_id=person.id)
     db.add_all([membership, direct])
     db.commit()

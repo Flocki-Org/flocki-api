@@ -7,7 +7,6 @@ from src.app.rosters.leading import leads, can_assign
 from src.app.access.service import scopes_for
 from src.app.events.models.database.models import EventOccurrence, ServicePlanItem
 from src.app.events.models.events import OccurrencePlanItemInput
-from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.sermons.models import Sermon
 from src.app.users.models.database.models import User
 
@@ -34,8 +33,8 @@ def active_groups(db, actor):
     person_id = getattr(actor, "person_id", None)
     if not person_id:
         return set()
-    return set(db.scalars(select(GroupMembership.group_id).join(Group, Group.id == GroupMembership.group_id)
-        .where(GroupMembership.person_id == person_id, GroupMembership.status == "active", Group.status == "active")))
+    from src.app.departments.organisation import group_ids
+    return set(db.scalars(group_ids(person_id)))
 
 
 def allows_plan(db, actor, plan, permission="services.view", groups=None):
@@ -123,12 +122,20 @@ def visible_series_ids(db, actor):
         .outerjoin(Sermon, Sermon.id == ServicePlanItem.sermon_id).where(or_(*matchers)).distinct()))
 
 
+def music_groups(db, actor, scopes):
+    from src.app.access.leadership import managed_groups
+    groups = active_groups(db, actor) if "team" in scopes or "global" in scopes else set()
+    if "led_group" in scopes:
+        groups |= managed_groups(db, actor.person_id, worship=True)
+    return groups
+
+
 def plan_capabilities(db, actor, plan):
     full = allows_plan(db, actor, plan, "services.edit")
     finalise = full and allows_plan(db, actor, plan, "services.finalise")
     can_edit = full and (plan.status == "draft" or finalise)
     scopes = grant_scopes(db, actor, "services.music_edit")
-    groups = active_groups(db, actor) if "team" in scopes else set()
+    groups = music_groups(db, actor, scopes)
     can_edit_songs = can_edit or (plan.status == "draft" and (
         "global" in scopes or plan.worship_team_group_id in groups
     ))
@@ -168,9 +175,9 @@ def authorize_plan_write(db, actor, current, payload):
         return payload
 
     scopes = grant_scopes(db, actor, "services.music_edit")
-    groups = active_groups(db, actor)
+    groups = music_groups(db, actor, scopes)
     team_id = current.worship_team_group_id
-    if "global" not in scopes and ("team" not in scopes or team_id not in groups):
+    if "global" not in scopes and team_id not in groups:
         forbid()
     if current.status != "draft" or payload.status != "draft":
         forbid()

@@ -12,7 +12,7 @@ from src.app.events.models.database.models import (
 )
 from src.app.events.permissions import forbid, has_global
 from src.app.events.services.eventService import EventService, NoOccurrenceException
-from src.app.groups.models.database.models import GroupMembership, GroupRole, Group
+from src.app.groups.models.database.models import GroupMembership
 from src.app.people.models.database.models import Person
 from src.app.sermons.access import get_sermon_actor, is_admin
 from src.app.users.models.database.models import User
@@ -60,11 +60,9 @@ def display(p):
 def leaders(db, actor):
     if not actor.person_id:
         return set()
-    return set(db.scalars(select(GroupMembership.group_id).join(GroupMembership.role)
-        .join(GroupMembership.group).join(GroupMembership.person).where(
-            GroupMembership.person_id == actor.person_id, GroupMembership.status == "active",
-            Person.archived_at.is_(None), Group.status == "active", GroupRole.active.is_(True),
-            GroupRole.designation == "main-leader", GroupRole.is_leader.is_(True))))
+    from src.app.departments.organisation import main_leaders
+    return set(db.scalars(main_leaders().with_only_columns(GroupMembership.group_id)
+                          .where(GroupMembership.person_id == actor.person_id)))
 
 
 def access(actor, admin, groups, series, row):

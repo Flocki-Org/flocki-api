@@ -4,6 +4,7 @@ import pytest
 from fastapi import HTTPException
 
 from src.app.events import attendance as a
+from src.app.groups.models.database.models import Group, GroupRole
 from src.tests.events.test_events_services import db, events, _sunday_service, D
 
 
@@ -38,12 +39,12 @@ def test_leader_helper_and_snapshot(db, events, monkeypatch):
     monkeypatch.setattr(a, "is_admin", lambda actor: False)
     monkeypatch.setattr(a, "has_global", lambda *_: False)
     person = a.Person(first_name="Alex")
-    group = a.Group(name="Study")
+    group = Group(name="Study")
     helper = a.User(enabled=True)
     db.add_all([person, group, helper])
     db.flush()
     db.add(a.GroupMembership(group_id=group.id, person_id=person.id,
-                             role_id=db.query(a.GroupRole).filter_by(designation="main-leader").one().id))
+                             role_id=db.query(GroupRole).filter_by(designation="main-leader").one().id))
     db.commit()
     leader = SimpleNamespace(person_id=person.id, id=helper.id + 2, enabled=True)
     s = _sunday_service(events, db, start_date=D(2020, 11, 1), group_id=group.id)
@@ -64,7 +65,7 @@ def test_leader_helper_and_snapshot(db, events, monkeypatch):
 
 def test_membership_gap_is_not_an_absence(db):
     person = a.Person(first_name="Alex")
-    group = a.Group(name="Study")
+    group = Group(name="Study")
     db.add_all([person, group])
     db.flush()
     db.add(a.GroupMembership(group_id=group.id, person_id=person.id,

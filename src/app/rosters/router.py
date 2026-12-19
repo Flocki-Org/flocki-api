@@ -8,12 +8,12 @@ from sqlalchemy import or_, select, tuple_
 from src.app.access.ministry import roster_ids
 from src.app.access.service import is_superadmin, scopes_for
 from src.app.departments.ministry_types import CORPORATE_READING
-from src.app.departments.models.database.models import Department, DepartmentPerson
+from src.app.departments.models.database.models import Department
 from src.app.events.models.events import PlanView
 from src.app.events.permissions import plan_capabilities, require_plan
 from src.app.events.routers.event import _handle
 from src.app.events.services.eventService import EventService
-from src.app.groups.models.database.models import Group, GroupMembership
+from src.app.groups.models.database.models import Group
 from src.app.people.models.database.models import Person
 from src.app.rosters.models import DutyAssignment
 from src.app.rosters import leading, replies
@@ -43,12 +43,8 @@ def require_roster(db, actor, department_id, *, write=False):
 
 
 def ministry_people(department_id):
-    return select(Person).where(Person.archived_at.is_(None), or_(
-        Person.id.in_(select(DepartmentPerson.person_id).where(DepartmentPerson.department_id == department_id)),
-        Person.id.in_(select(GroupMembership.person_id).where(
-            GroupMembership.status == "active", GroupMembership.group_id.in_(ministry_groups(department_id)),
-        )),
-    )).order_by(Person.first_name, Person.last_name, Person.id)
+    from src.app.departments.organisation import member_ids
+    return select(Person).where(Person.id.in_(member_ids(department_id))).order_by(Person.first_name, Person.last_name, Person.id)
 
 
 def display(person):
@@ -194,8 +190,7 @@ def roster(department_id: int, start: date, end: date, actor=Depends(get_current
                       "date": row.date, "time": row.start_time, "title": row.title, "status": row.status}
                      for row in services],
         "people": [{"id": member.id, "name": display(member)} for member in db.scalars(
-            ministry_people(department_id).where(Person.id.in_(leading.member_ids(department_id)))
-            if department.ministry_key == SERVICE_LEADING else ministry_people(department_id))] if editor else [],
+            ministry_people(department_id))] if editor else [],
         "teams": [] if department.ministry_key == SERVICE_LEADING else [{"id": team.id, "name": team.name} for team in db.scalars(
             select(Group).where(Group.id.in_(ministry_groups(department_id))).order_by(Group.name))] if editor else [],
         "slots": [view(db, row, editor=editor, hide_reply=not editor and row.person_id != actor.person_id) for row in slots if editor or row.state == "published"],
@@ -411,9 +406,8 @@ def calendar_duties(start: date, end: date, actor=Depends(get_current_user),
         Department.roster_enabled.is_(True),
     ).order_by(DutyAssignment.duty_date, DutyAssignment.start_time, DutyAssignment.id)
     if not allowed:
-        active_teams = select(GroupMembership.group_id).where(
-            GroupMembership.person_id == actor.person_id, GroupMembership.status == "active",
-        ) if actor.person_id else select(GroupMembership.group_id).where(False)
+        from src.app.departments.organisation import group_ids
+        active_teams = group_ids(actor.person_id)
         query = query.where(or_(DutyAssignment.person_id == actor.person_id if actor.person_id else False,
                                 DutyAssignment.group_id.in_(active_teams)))
     return [{**view(db, row), "ministry": ministry} for row, ministry in db.execute(query)]

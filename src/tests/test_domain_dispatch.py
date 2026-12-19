@@ -254,7 +254,7 @@ def test_overlapping_group_fanout_is_paged_deduplicated_and_rechecked(database, 
     asyncio.run(verify())
 
 
-def test_role_group_and_any_activity_filters_are_distinct(database):
+def test_group_and_any_activity_filters_ignore_obsolete_role_filters(database):
     change = "people_flow.task_assigned"
 
     async def verify():
@@ -267,7 +267,7 @@ def test_role_group_and_any_activity_filters_are_distinct(database):
                 Rule(event_type=change, scope_role_id=7, target_kind="person", target_id="3"),
             ])
             db.flush()
-            publish(db, change, entity_id=1, scope_role_id=7)
+            publish(db, change, entity_id=1)
             publish(db, change, entity_id=2, scope_id=7)
             publish(db, change, entity_id=3)
             db.commit()
@@ -277,7 +277,7 @@ def test_role_group_and_any_activity_filters_are_distinct(database):
         async with sessions() as db:
             rows = await db.execute(select(DomainEvent.entity_id, Delivery.target_id)
                                     .join(Delivery, Delivery.event_id == DomainEvent.id))
-            assert set(rows) == {(1, "1"), (1, "3"), (2, "1"), (2, "2"), (3, "1")}
+            assert set(rows) == {(1, "1"), (2, "1"), (2, "2"), (3, "1")}
         await engine.dispose()
 
     asyncio.run(verify())

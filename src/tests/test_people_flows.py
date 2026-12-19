@@ -248,7 +248,7 @@ def test_card_thread_follows_steps_and_isolates_runs(sample):
         api.CommentInput(body="  ", version=2)
 
 
-@pytest.mark.parametrize("key", ["user:2", "group:1", "role:1"])
+@pytest.mark.parametrize("key", ["user:2", "group:1"])
 def test_current_assignee_can_comment_without_progress(sample, monkeypatch, key):
     db, actor, f = sample
     other = db.get(User, 2)
@@ -408,7 +408,7 @@ def test_transition_domain_events_follow_effective_owner_and_command_idempotency
     from src.app.people_flows.models import Step
 
     db, actor, flow = sample
-    for stage, owner in zip(flow["steps"], ("group:1", "role:1", "group:1", "role:1")):
+    for stage, owner in zip(flow["steps"], ("group:1", "user:1", "group:1", "user:1")):
         db.get(Step, stage["id"]).owner = owner
     db.commit()
     published = []
@@ -422,14 +422,13 @@ def test_transition_domain_events_follow_effective_owner_and_command_idempotency
     rid = api.enrol(flow["id"], enrol, db, actor)["card"]["id"]
     api.enrol(flow["id"], enrol, db, actor)
     assign = api.Assignment(operation="assign", version=1, revision=2, command=uuid4(),
-                            assignee="role:1", deadline=None)
+                            assignee="user:1", deadline=None)
     api.move(rid, assign, db, actor)
     api.move(rid, assign, db, actor)
     api.move(rid, assign.model_copy(update={
         "version": 2, "command": uuid4(), "assignee": "user:2",
     }), db, actor)
-    # User 2 is in both the group and the role. Neither gets tagged for an
-    # individual assignment, and changing only the deadline adds no event.
+    # An individual assignment does not tag any group. Changing only the deadline adds no event.
     api.move(rid, assign.model_copy(update={
         "version": 3, "command": uuid4(), "assignee": "user:2", "deadline": date(2026, 12, 24),
     }), db, actor)
@@ -441,16 +440,16 @@ def test_transition_domain_events_follow_effective_owner_and_command_idempotency
     api.move(rid, Move(command=uuid4(), revision=2, version=8, operation="complete"), db, actor)
 
     assert published == [(key, dict(
-        entity_id=rid, actor_id=actor.id, scope_id=group_id, scope_role_id=role_id,
-    )) for key, group_id, role_id in [
-        ("people_flow.enrolled", 1, None),
-        ("people_flow.task_assigned", None, 1),
-        ("people_flow.task_assigned", None, None),
-        ("people_flow.task_advanced", None, 1),
-        ("people_flow.task_advanced", 1, None),
-        ("people_flow.task_advanced", None, 1),
-        ("people_flow.task_assigned", 1, None),
-        ("people_flow.task_completed", 1, None),
+        entity_id=rid, actor_id=actor.id, scope_id=group_id,
+    )) for key, group_id in [
+        ("people_flow.enrolled", 1),
+        ("people_flow.task_assigned", None),
+        ("people_flow.task_assigned", None),
+        ("people_flow.task_advanced", None),
+        ("people_flow.task_advanced", 1),
+        ("people_flow.task_advanced", None),
+        ("people_flow.task_assigned", 1),
+        ("people_flow.task_completed", 1),
     ]]
 
 

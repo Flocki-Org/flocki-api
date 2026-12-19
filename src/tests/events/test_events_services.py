@@ -18,7 +18,6 @@ from src.app.events.daos.eventDAO import EventDAO
 from src.app.events.models.database import models as event_models
 from src.app.events.models.events import (
     CancelRange,
-    ConfigureServiceLeaders,
     CreateEvent,
     DuplicateEvent,
     EventTypeInput,
@@ -547,26 +546,29 @@ def test_song_library_sorts_usage_before_pagination(db, events, field, direction
 
 
 def test_service_leaders_use_ordinary_group_memberships(events, db):
-    assert events.ministry_roster("service_leaders").group_id is None
+    from fastapi import HTTPException
+    from src.app.departments.models.database.models import Department
+    from src.app.events.models.events import ServiceLeaderAssignment
+    from src.app.rosters import leading
+
     leader = Person(first_name="Ada", last_name="Leader")
     nonmember = Person(first_name="Sam")
-    worship = Group(name="Worship team", status="active")
-    db.add_all([leader, nonmember, worship])
-    db.commit()
-    leaders = events.configure_ministry_roster("service_leaders", ConfigureServiceLeaders(group_name="Service Leaders"))
-    assert db.get(Group, leaders.group_id).name == "Service Leaders"
-    assert events.configure_ministry_roster("worship", ConfigureServiceLeaders(group_id=worship.id)).group_id == worship.id
-    membership = GroupMembership(group_id=leaders.group_id, person_id=leader.id, status="active")
+    ministry = Department(name="Sunday team", ministry_key="service-leading", roster_enabled=False)
+    team = Group(name="A", department=ministry)
+    db.add_all([leader, nonmember, team])
+    db.flush()
+    membership = GroupMembership(group=team, person_id=leader.id)
     db.add(membership)
     db.commit()
-    assert [person.id for person in events.ministry_roster("service_leaders").members] == [leader.id]
-    assert events.ministry_roster("worship").members == []
-
     series = _sunday_service(events, db)
     first, second = D(2026, 11, 1), D(2026, 11, 8)
-    with pytest.raises(InvalidEventException, match="current member"):
-        events.assign_service_leader(series.id, first, nonmember.id)
-    events.assign_service_leader(series.id, first, leader.id)
+
+    def assign(day, person_id):
+        return leading.change(events, ministry, series.id, day, ServiceLeaderAssignment(person_id=person_id))
+
+    with pytest.raises(HTTPException, match="current Service Leading member"):
+        assign(first, nonmember.id)
+    assign(first, leader.id)
     assert events.get_plan(series.id, first).service_leader.id == leader.id
     assert not events.get_plan(series.id, first).initialised
     assert events.get_plan(series.id, second).service_leader is None
@@ -574,9 +576,9 @@ def test_service_leaders_use_ordinary_group_memberships(events, db):
     membership.status = "inactive"
     db.commit()
     assert events.get_plan(series.id, first).service_leader.id == leader.id
-    with pytest.raises(InvalidEventException, match="current member"):
-        events.assign_service_leader(series.id, second, leader.id)
-    events.assign_service_leader(series.id, first, None)
+    with pytest.raises(HTTPException, match="current Service Leading member"):
+        assign(second, leader.id)
+    assign(first, None)
     unchanged = events.get_plan(series.id, first)
     assert unchanged.service_leader is None
     assert unchanged.status == "final"

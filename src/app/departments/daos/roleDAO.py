@@ -100,9 +100,12 @@ class RoleDAO:
         self.db.commit()
 
     def groups_for_department(self, department_id):
+        from sqlalchemy import select
+        from src.app.departments.organisation import links
+        link = links()
         return (
             self.db.query(Group)
-            .filter(Group.department_id == department_id)
+            .filter(Group.id.in_(select(link.c.group_id).where(link.c.department_id == department_id)))
             .order_by(Group.name.asc(), Group.id.asc())
             .all()
         )
@@ -113,6 +116,8 @@ class RoleDAO:
         return (
             self.db.query(GroupMembership)
             .options(_with_photo(joinedload(GroupMembership.person)), joinedload(GroupMembership.role))
-            .filter(GroupMembership.group_id.in_(group_ids), GroupMembership.status == "active")
+            .join(GroupMembership.person)
+            .filter(GroupMembership.group_id.in_(group_ids), GroupMembership.status == "active",
+                    GroupMembership.date_left.is_(None), Person.archived_at.is_(None))
             .all()
         )
