@@ -102,7 +102,7 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
         if "019_ministry_types_and_features" in pending:
             from src.app.departments.ministry_types import backfill_ministry_types
             backfill_ministry_types(connection)
-        if "040_group_responsibilities" in pending:
+        if "041_group_responsibilities" in pending:
             _group_responsibilities(connection)
         if renamed and connection.dialect.name == "postgresql":
             _legacy_ministry_views(connection, renamed)

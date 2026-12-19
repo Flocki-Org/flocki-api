@@ -21,7 +21,7 @@ Keep Services available to authorised planners independently of the optional Ser
 
 ## Operational review
 
-Deploy the API first. Migration 040 converts direct memberships for the four group-based types into linked group memberships, preserving notes. It clears role-based task owners and overrides, disables rules with obsolete role filters, and removes duplicate coordinator mappings. Review affected People Flow tasks and disabled rules before re-enabling them. An existing valid step owner still applies when an override is cleared.
+Deploy the API first. Migration 041 converts direct memberships for the four group-based types into linked group memberships, preserving notes. It clears role-based task owners and overrides, disables rules with obsolete role filters, and removes duplicate coordinator mappings. Review affected People Flow tasks and disabled rules before re-enabling them. An existing valid step owner still applies when an override is cleared.
 
 Review earlier administrator assignments and ambiguous group titles under Users & Access → Group access. Reappoint people where appropriate before removing old assignments. Review group leadership and inherited grants under Ministry access. No one is automatically promoted from a legacy title or security role. Untyped legacy data without an explicit feature link needs a type selection to confer a predefined church identity.
 

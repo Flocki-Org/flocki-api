@@ -122,3 +122,15 @@ def test_ministry_table_rename_retains_associations_and_foreign_keys():
         assert connection.scalar(text("SELECT person_id FROM ministry_people WHERE department_id = 21")) == 43
         for table in ("ministry_groups", "ministry_people", "app_roles", "groups", "ministry_duty_assignments"):
             assert any(fk["referred_table"] == "ministries" for fk in checker.get_foreign_keys(table))
+
+
+def test_group_responsibility_upgrade_runs_after_shared_flow_rules():
+    engine = _engine()
+    apply_schema_updates(engine)
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM schema_migrations WHERE version='041_group_responsibilities'"))
+        connection.execute(text("INSERT INTO domain_event_types (key,label,scope_kind) VALUES ('test.task','Test','party')"))
+        connection.execute(text("INSERT INTO domain_notification_rules (event_type,scope_role_id,target_kind,target_id,enabled,created_at,updated_at) VALUES ('test.task',2,'person','1',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"))
+    apply_schema_updates(engine)
+    with engine.connect() as connection:
+        assert connection.scalar(text("SELECT enabled FROM domain_notification_rules WHERE event_type='test.task'")) == 0
