@@ -1,8 +1,9 @@
 """Source-preserving role inheritance. Never infer ministry scope from a role name."""
 
 from fastapi import HTTPException
-from sqlalchemy import and_, literal, or_, select, union_all
+from sqlalchemy import and_, or_, select, literal
 
+from src.app.departments.organisation import affiliations
 from src.app.access.models import MinistryBinding, MinistryPolicy, Role, RoleGrant
 from src.app.departments.models.database.models import (
     AppRole,
@@ -15,56 +16,33 @@ from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.people.models.database.models import Person
 
 
-def affiliations():
-    # Keep both ownership representations for upgraded churches.
-    links = (
-        select(Group.id.label("group_id"), Group.department_id)
-        .where(Group.department_id.is_not(None))
-        .union(select(DepartmentGroup.group_id, DepartmentGroup.department_id))
-        .subquery()
-    )
-    groups = (
-        select(
-            GroupMembership.person_id,
-            links.c.department_id,
-            literal("member").label("position"),
-            Group.id.label("group_id"),
-        )
-        .select_from(GroupMembership)
-        .join(Group, Group.id == GroupMembership.group_id)
-        .join(links, links.c.group_id == Group.id)
-        .where(
-            Group.status == "active",
-            Group.archived_at.is_(None),
-            GroupMembership.status == "active",
-            GroupMembership.date_left.is_(None),
-        )
-    )
-    direct = select(DepartmentPerson.person_id, DepartmentPerson.department_id, literal("member"), literal(None))
-    leaders = (
-        select(RoleAssignment.person_id, AppRole.department_id, literal("leader"), literal(None))
-        .join(AppRole, AppRole.id == RoleAssignment.role_id)
-        .where(RoleAssignment.scope_key == "ministry", AppRole.kind == "ministry_leader")
-    )
-    rows = union_all(groups, direct, leaders).subquery()
-    return (
-        select(rows, Department.ministry_key)
-        .join(Department, Department.id == rows.c.department_id)
-        .join(Person, Person.id == rows.c.person_id)
-        .where(Department.active.is_(True), Person.archived_at.is_(None))
-    ).subquery()
-
-
 def sources():
     a = affiliations()
-    return (
-        select(a, MinistryBinding.role_id)
-        .join(
-            MinistryBinding,
-            and_(MinistryBinding.ministry_key == a.c.ministry_key, MinistryBinding.position == a.c.position),
+    configured = (
+        select(
+            MinistryBinding.ministry_key,
+            MinistryBinding.position,
+            MinistryBinding.role_id,
         )
         .join(Role, Role.id == MinistryBinding.role_id)
-        .where(Role.key != "superadmin")
+        .where(Role.key.not_in(("superadmin", "ministry-coordinator")))
+    )
+    # Every appointment confers this one scoped grant. No secondary assignment to maintain.
+    mandatory = (
+        select(Department.ministry_key, literal("leader"), Role.id)
+        .select_from(Department)
+        .join(Role, Role.key == "ministry-coordinator")
+        .where(Department.active.is_(True))
+    )
+    bindings = configured.union_all(mandatory).subquery()
+    return (
+        select(a, bindings.c.role_id).join(
+            bindings,
+            and_(
+                bindings.c.ministry_key == a.c.ministry_key,
+                bindings.c.position == a.c.position,
+            ),
+        )
     ).subquery()
 
 
@@ -82,7 +60,11 @@ def ministry_ids(db, person_id, permission):
         db.scalars(
             select(s.c.department_id)
             .join(RoleGrant, RoleGrant.role_id == s.c.role_id)
-            .where(s.c.person_id == person_id, RoleGrant.scope == "ministry", RoleGrant.permission == permission)
+            .where(
+                s.c.person_id == person_id,
+                RoleGrant.scope == "ministry",
+                RoleGrant.permission == permission,
+            )
         )
     )
 
@@ -90,24 +72,18 @@ def ministry_ids(db, person_id, permission):
 def roster_ids(db, person_id, *, write=False):
     if not person_id:
         return set()
-    # Legacy leader rights stop the instant an explicit policy (even an empty one) is adopted.
-    legacy = (
-        select(AppRole.department_id)
-        .join(RoleAssignment)
-        .join(Department, Department.id == AppRole.department_id)
-        .where(
-            AppRole.kind == "ministry_leader",
-            RoleAssignment.scope_key == "ministry",
-            RoleAssignment.person_id == person_id,
-            Department.active.is_(True),
-            ~select(MinistryPolicy).where(MinistryPolicy.ministry_key == Department.ministry_key).exists(),
-        )
+    from src.app.departments.organisation import appointments
+
+    ids = set(db.scalars(appointments(person_id))) | ministry_ids(
+        db, person_id, "ministry.roster_manage"
     )
-    ids = set(db.scalars(legacy)) | ministry_ids(db, person_id, "ministry.roster_manage")
     return ids if write else ids | ministry_ids(db, person_id, "ministry.roster_view")
 
 
 def coordinator_groups(db, person_id):
+    from src.app.departments.organisation import links
+
+    linked = links()
     ids = ministry_ids(db, person_id, "ministry.groups")
     if not ids:
         return set()
@@ -116,9 +92,16 @@ def coordinator_groups(db, person_id):
             select(Group.id).where(
                 Group.status == "active",
                 Group.archived_at.is_(None),
+                Group.id.not_in(
+                    select(linked.c.group_id).where(linked.c.department_id.not_in(ids))
+                ),
                 or_(
                     Group.department_id.in_(ids),
-                    Group.id.in_(select(DepartmentGroup.group_id).where(DepartmentGroup.department_id.in_(ids))),
+                    Group.id.in_(
+                        select(DepartmentGroup.group_id).where(
+                            DepartmentGroup.department_id.in_(ids)
+                        )
+                    ),
                 ),
             )
         )
@@ -135,6 +118,7 @@ def explained(db, person_id):
                 s.c.position,
                 s.c.department_id,
                 Department.name.label("ministry"),
+                s.c.group_id,
                 Group.name.label("group_name"),
             )
             .select_from(s)
@@ -148,18 +132,24 @@ def explained(db, person_id):
 
 def require_context(db, ids):
     if db.scalar(
-        select(RoleGrant.role_id).where(RoleGrant.role_id.in_(ids), RoleGrant.scope == "ministry").limit(1)
+        select(RoleGrant.role_id)
+        .where(
+            RoleGrant.role_id.in_(ids), RoleGrant.scope.in_(("ministry", "led_group"))
+        )
+        .limit(1)
     ):
-        raise HTTPException(422, "Use Ministry roles to assign ministry-scoped permissions")
+        raise HTTPException(
+            422, "Use Ministry roles to assign ministry-scoped permissions"
+        )
 
 
 def role_snapshot(db):
     s = sources()
     return set(
         db.execute(
-            select(s.c.person_id, s.c.department_id, s.c.group_id, s.c.position, Role.key).join(
-                Role, Role.id == s.c.role_id
-            )
+            select(
+                s.c.person_id, s.c.department_id, s.c.group_id, s.c.position, Role.key
+            ).join(Role, Role.id == s.c.role_id)
         ).all()
     )
 
@@ -171,16 +161,37 @@ def guard_changes(db):
     from src.app.access.service import is_superadmin, lock_access_changes
     from src.app.users.models.database.models import User
 
-    watched = (Department, Group, DepartmentGroup, DepartmentPerson, GroupMembership, RoleAssignment, AppRole)
+    watched = (
+        Department,
+        Group,
+        DepartmentGroup,
+        DepartmentPerson,
+        GroupMembership,
+        RoleAssignment,
+        AppRole,
+    )
     changed = db.new | db.dirty | db.deleted
     if not any(
-        isinstance(o, watched) or (isinstance(o, Person) and inspect(o).attrs.archived_at.history.has_changes())
+        isinstance(o, watched)
+        or (
+            isinstance(o, Person) and inspect(o).attrs.archived_at.history.has_changes()
+        )
         for o in changed
     ):
         return
     lock_access_changes(db)
     if any(
-        isinstance(o, (Department, DepartmentPerson, DepartmentGroup, GroupMembership, Group, Person))
+        isinstance(
+            o,
+            (
+                Department,
+                DepartmentPerson,
+                DepartmentGroup,
+                GroupMembership,
+                Group,
+                Person,
+            ),
+        )
         for o in db.dirty | db.deleted
     ):
         db.info["check_leader_duties"] = True
@@ -192,8 +203,16 @@ def guard_changes(db):
         return
     # Only routine membership edits can be delegated. A group move, type change,
     # appointment or restore must never turn into an implicit grant of authority.
-    ordinary = all(isinstance(o, GroupMembership) for o in changed if isinstance(o, watched))
-    delegated = coordinator_groups(db, user.person_id) if user and user.enabled and ordinary else set()
+    ordinary = all(
+        isinstance(o, GroupMembership) for o in changed if isinstance(o, watched)
+    )
+    from src.app.access.leadership import managed_groups
+
+    delegated = (
+        coordinator_groups(db, user.person_id) | managed_groups(db, user.person_id)
+        if user and user.enabled and ordinary
+        else set()
+    )
     db.info["ministry_before"] = role_snapshot(db), delegated
 
 
@@ -203,20 +222,33 @@ def verify_changes(db):
         return
     before, delegated = snapshot
     for _, _, group, position, key in before ^ role_snapshot(db):
+        if position == "group_lead" and group in db.info.get(
+            "approved_leadership", set()
+        ):
+            continue
         if key != "ministry-member" or position != "member" or group not in delegated:
-            raise HTTPException(403, "A Superadmin must approve changes to membership granting ministry roles")
+            raise HTTPException(
+                403,
+                "A Superadmin must approve changes to membership granting ministry roles",
+            )
 
 
 def suggested(key):
+    from src.app.access.leadership import DEFAULT_TEAMS, team_role
+
     additional = {
         "service-leading": "service-leader",
+        "eldership": "elder",
+        "diaconate": "deacon",
         "worship": "team-member",
         "corporate-bible-reading": "team-member",
         "preaching": "preacher",
     }
     return {
         "leader": ["ministry-coordinator"],
-        "member": ["ministry-member"] + ([additional[key]] if key in additional else []),
+        "group_lead": [team_role(key)] if key in DEFAULT_TEAMS else [],
+        "member": ["ministry-member"]
+        + ([additional[key]] if key in additional else []),
     }
 
 
@@ -233,10 +265,24 @@ def initialise_mapping(db, key, actor):
     roles = dict(db.execute(select(Role.key, Role.id)).all())
     if any(k not in roles for keys in preset.values() for k in keys):
         raise HTTPException(409, "Starter roles need to be initialised before setup")
-    db.add(MinistryPolicy(ministry_key=key, revision=1))
+    db.add(
+        MinistryPolicy(
+            ministry_key=key, revision=1, group_leaders=bool(preset["group_lead"])
+        )
+    )
     db.flush()
     for position, keys in preset.items():
-        db.add_all([MinistryBinding(ministry_key=key, position=position, role_id=roles[k]) for k in keys])
+        keys = [k for k in keys if k != "ministry-coordinator"]
+        db.add_all(
+            [
+                MinistryBinding(ministry_key=key, position=position, role_id=roles[k])
+                for k in keys
+            ]
+        )
     AuditDAO(db).record(
-        "ministry_access", 0, "initialise", {"type": key, "mapping": preset}, actor_user_id=actor.user_id
+        "ministry_access",
+        0,
+        "initialise",
+        {"type": key, "mapping": preset},
+        actor_user_id=actor.user_id,
     )

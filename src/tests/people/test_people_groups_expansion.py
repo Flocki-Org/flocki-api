@@ -281,19 +281,15 @@ def test_ministry_leader_role_is_separate_from_group_membership(services):
     departments = services["departments"]
     jane = people.create_person(CreatePerson(first_name="Jane", last_name="Leader"))
     ministry = departments.create(DepartmentInput(
-        name="Worship Ministry",
+        name="Worship Ministry", ministry_type="worship",
         leader_person_id=jane.id,
         group_names=["Band"],
     ))
-    assert ministry.leader_role.name == "Worship Ministry Leader"
+    assert departments.ministries_for_person(jane.id).ministries[0].responsibilities == ["Coordinator"]
     assert ministry.leaders[0].person_id == jane.id
     assert [group.name for group in ministry.groups] == ["Band"]
 
     departments.update(ministry.id, DepartmentUpdate(name="Worship"))
-    renamed_ministry = departments.rename_leader_role(ministry.id, "Worship Lead")
-    assert renamed_ministry.name == "Worship"
-    assert renamed_ministry.leader_role.name == "Worship Lead"
-
     loose = groups.create(CreateGroup(name="Unassigned team"))
     assert loose.ministry is None
     assigned = departments.add_group(ministry.id, DepartmentGroupInput(group_id=loose.id))
@@ -309,11 +305,11 @@ def test_ministry_leader_role_is_separate_from_group_membership(services):
     groups.add_member(loose.id, AddGroupMember(person_id=jane.id, role_name="Member"))
     with_member = next(group for group in departments.get(ministry.id).groups if group.name == "Unassigned team")
     assert with_member.members[0].person_id == jane.id
-    assert with_member.members[0].role == "Member"
+    assert with_member.members[0].role is None
     assert groups.administrators(loose.id)[0].person.id == jane.id
     involvement = departments.ministries_for_person(jane.id)
-    assert involvement.ministries[0].role_name == "Worship Lead"
-    assert involvement.group_administrations[0].group_name == "Unassigned team"
+    assert len(involvement.ministries) == 1
+    assert set(involvement.ministries[0].responsibilities) == {"Coordinator", "Worship team member"}
 
 
 def test_import_is_idempotent(services):

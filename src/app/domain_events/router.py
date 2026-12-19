@@ -12,19 +12,20 @@ from fastapi import Header, APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import false, or_, select
 
-from src.app.access.models import Role
+from src.app.departments.organisation import group_members, group_ids, main_leaders, memberships
 from src.app.access.service import scopes_for
 from src.app.database import get_db
-from src.app.departments.models.database.models import AppRole, Department, DepartmentGroup, RoleAssignment
 from sqlalchemy.exc import IntegrityError
 
 from src.app.domain_events import email_templates, email_transport
 from src.app.domain_events.models import EmailVersion, EmailSuppression, EmailTemplate, EventType, Rule
 from src.app.domain_events.registry import CATALOG
+
 from src.app.domain_events.rule_input import RuleInput
 from src.app.domain_events.flow_rules import STEP_EVENTS
 from src.app.people_flows.models import Step, Flow
 from src.app.groups.models.database.models import Group, GroupMembership, GroupRole
+
 from src.app.people.models.database.models import Person
 from src.app.sermons.access import get_sermon_actor
 from src.app.slack import State as SlackState, read as read_slack
@@ -35,7 +36,6 @@ DB = Depends(get_db)
 Actor = Depends(get_sermon_actor)
 PERMISSION = "notifications.manage"
 ACTIVE_GROUP = (Group.status == "active", Group.archived_at.is_(None))
-ACTIVE_MEMBER = (GroupMembership.status == "active", GroupMembership.date_left.is_(None))
 PERSON_RECIPIENTS = {"person", "slack_dm", "email"}
 GROUP_RECIPIENTS = {"group", "slack_dm_group", "email_group"}
 
@@ -71,30 +71,18 @@ def access_for(db, actor):
     if person_id is None:
         return Access()
 
-    memberships = (
-        select(Group.id).join(GroupMembership, GroupMembership.group_id == Group.id)
-        .outerjoin(GroupRole, GroupRole.id == GroupMembership.role_id)
-        .where(GroupMembership.person_id == person_id, *ACTIVE_MEMBER, *ACTIVE_GROUP)
+    allowed = group_ids(person_id) if "group" in scopes else (
+        main_leaders().with_only_columns(GroupMembership.group_id)
+        .where(GroupMembership.person_id == person_id)
     )
-    if "group" not in scopes:
-        memberships = memberships.where(GroupRole.is_leader.is_(True), GroupRole.active.is_(True))
-
-    ministry_ids = (
-        select(Department.id).join(AppRole, AppRole.department_id == Department.id)
-        .join(RoleAssignment, RoleAssignment.role_id == AppRole.id)
-        .where(Department.active.is_(True), AppRole.kind == "ministry_leader", RoleAssignment.person_id == person_id,
-               RoleAssignment.scope_key == "ministry", RoleAssignment.group_id.is_(None))
-    )
-    attached_groups = select(DepartmentGroup.group_id).where(DepartmentGroup.department_id.in_(ministry_ids))
-    managed_ministries = select(Group.id).where(
-        *ACTIVE_GROUP, or_(Group.department_id.in_(ministry_ids), Group.id.in_(attached_groups)),
-    )
-    managed_groups = (
-        select(Group.id).join(RoleAssignment, RoleAssignment.group_id == Group.id)
-        .join(AppRole, AppRole.id == RoleAssignment.role_id)
-        .where(*ACTIVE_GROUP, AppRole.kind == "group_administrator", RoleAssignment.person_id == person_id)
-    )
-    return Access(group_ids=frozenset(db.scalars(memberships.union(managed_ministries, managed_groups))))
+    from src.app.access.group_scope import administered_groups
+    from src.app.access.ministry import coordinator_groups
+    from src.app.departments.organisation import appointments, links
+    link = links()
+    appointed = select(Group.id).join(link,link.c.group_id == Group.id).where(
+        *ACTIVE_GROUP,link.c.department_id.in_(appointments(person_id)))
+    return Access(group_ids=frozenset(set(db.scalars(allowed.union(appointed)))
+        | coordinator_groups(db, person_id) | administered_groups(db, person_id)))
 
 
 def active_groups(db, access):
@@ -108,13 +96,13 @@ def person_targets(db, access):
     stmt = (select(User.id, User.first_name, User.last_name, Person.first_name, Person.last_name)
             .outerjoin(Person, Person.id == User.person_id)
             .where(User.enabled.is_(True), or_(User.person_id.is_(None), Person.id.is_not(None) & Person.archived_at.is_(None))))
+    active = memberships().subquery()
     membership = (
-        select(User.id, GroupMembership.group_id).join(GroupMembership, GroupMembership.person_id == User.person_id)
-        .join(Group, Group.id == GroupMembership.group_id)
-        .where(User.enabled.is_(True), *ACTIVE_MEMBER, *ACTIVE_GROUP)
+        select(User.id, active.c.group_id).join(active, active.c.person_id == User.person_id)
+        .where(User.enabled.is_(True))
     )
     if not access.admin:
-        membership = membership.where(Group.id.in_(access.group_ids))
+        membership = membership.where(active.c.group_id.in_(access.group_ids))
         stmt = stmt.where(User.id.in_(membership.with_only_columns(User.id)))
     scopes = defaultdict(set)
     for user_id, group_id in db.execute(membership):
@@ -199,12 +187,6 @@ def identifier(value):
     return pk if 0 < pk <= 2_147_483_647 and str(pk) == value else None
 
 
-def group_members(group_id):
-    return select(GroupMembership.person_id).join(Group, Group.id == GroupMembership.group_id).where(
-        Group.id == group_id, *ACTIVE_GROUP, *ACTIVE_MEMBER,
-    )
-
-
 def active_user_query():
     return select(User.id).where(User.enabled.is_(True), or_(
         User.person_id.is_(None),
@@ -285,7 +267,7 @@ def may_dispatch_rule(db, rule):
         return False
     if rule.scope_id is not None and not group_active(db, rule.scope_id):
         return False
-    if rule.scope_role_id is not None and not db.get(Role, rule.scope_role_id):
+    if rule.scope_role_id is not None:
         return False
     definition = CATALOG[rule.event_type]
     return (definition.accepts_filter(rule.scope_id, rule.scope_role_id)
@@ -310,8 +292,6 @@ def validate_rule(db, access, data, actor=None):
     if not (definition and db.get(EventType, data.event_type)
             and definition.accepts_filter(data.scope_id, data.scope_role_id)):
         raise HTTPException(422, "Choose a filter supported for this activity")
-    if data.scope_role_id is not None and not db.get(Role, data.scope_role_id):
-        raise HTTPException(422, "Choose an existing role")
     if not target_allowed(db, data.target_kind, data.target_id, data.scope_id):
         raise HTTPException(422, "Choose an available recipient or mapped Slack channel")
     if data.target_kind.startswith("email"):
@@ -385,8 +365,7 @@ def list_rules(capability_only: bool = False, db=DB, actor=Actor):
         rules=[describe(rule) for rule in db.scalars(rules)],
         groups=[dict(id=i, label=name) for i, name in groups.items()],
         people=people,
-        roles=[dict(id=str(i), label=name) for i, name in db.execute(
-            select(Role.id, Role.name).order_by(Role.name, Role.id))] if access.admin else [],
+        roles=[],
         direct_messages=dm_targets(db, people),
         channels=channel_targets(db, access, groups),
     )
@@ -554,9 +533,7 @@ EMAIL_TOPICS = {"rosters": "Roster assignments", "services": "Services", "calend
 def unsubscribe_context(data, db):
     """The encrypted capability authorises only an email opt-out for this address."""
     from cryptography.fernet import InvalidToken
-    from sqlalchemy import delete
     from src.app.domain_events.email_limits import digest, unsubscribe_cipher
-    from src.app.notifications.models import Subscription
 
     try:
         uid, expected, group_id = unsubscribe_cipher().decrypt(data.token.encode()).decode().split(":")

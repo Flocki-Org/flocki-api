@@ -534,15 +534,16 @@ class ImportService:
         if group_ref is None:
             raise ImportRowError(ImportProblem.GROUP_UNKNOWN)
         external_id = f"{record.group_external_id}:{record.person_external_id}"
-        role = self.db.query(GroupRole).filter(GroupRole.name == (record.role_name or "Member")).first()
+        # A membership import must not appoint administrators or invent new positions.
+        # Preserve the source title in the import reference for later review.
+        role = self.db.query(GroupRole).filter_by(name="Member", is_leader=False).first()
         if role is None:
-            role = GroupRole(name=record.role_name or "Member", is_leader=(record.role_name == "Leader"), active=True)
+            role = GroupRole(name="Member",is_leader=False,active=True)
             self.db.add(role)
             self.db.flush()
         ref = self.import_dao.get_reference(source, "group_membership", external_id)
         if ref:
             membership = self.db.get(GroupMembership, ref.entity_id)
-            membership.role_id = role.id
             membership.status = record.status
             self.import_dao.save_reference(source, "group_membership", membership.id, external_id, self._raw(record))
             return "updated"
@@ -552,7 +553,6 @@ class ImportService:
             .first()
         )
         if existing:
-            existing.role_id = role.id
             existing.status = record.status
             self.import_dao.save_reference(source, "group_membership", existing.id, external_id, self._raw(record))
             return "updated"

@@ -29,3 +29,7 @@ python -m pytest
 
 See [operations](docs/operations.md) for Docker, Render and coverage, or [Opengrep](docs/opengrep.md) for static scans.
 For new app events and delivery rules, see [domain notifications](docs/domain-notifications.md).
+
+## Architecture
+
+[Church organisation and software access](docs/organisation-and-access.md)

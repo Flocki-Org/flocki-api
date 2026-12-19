@@ -127,12 +127,8 @@ class DashboardService:
         )
         has_email = select(PersonEmail.person_id)
         has_phone = select(PersonPhone.person_id)
-        active_memberships = (
-            select(GroupMembership.person_id)
-            .join(Group, Group.id == GroupMembership.group_id)
-            .join(Person, Person.id == GroupMembership.person_id)
-            .where(Group.status == "active", GroupMembership.status == "active", open_people, Person.archived_at.is_(None))
-        )
+        from src.app.departments.organisation import memberships
+        active_memberships = memberships().with_only_columns(GroupMembership.person_id).where(open_people).correlate(None)
         return DashboardSummary(
             people_total=base.count(),
             people_new_last_30_days=base.filter(Person.registered_date >= today - datetime.timedelta(days=30)).count(),

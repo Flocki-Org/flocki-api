@@ -90,7 +90,7 @@ def directory(db=DB, actor=Actor):
             for obj in db.scalars(select(model)):
                 key = f"{kind}:{obj.id}"
                 items.append(dict(key=key, name=label(obj) if model is User else obj.name,
-                                  available=kind != "role" and bool(eligible(db, [key])),
+                                  available=bool(eligible(db, [key])),
                                   assignable=bool(eligible(db, [key], assignment=True))))
     return items
 
@@ -99,7 +99,7 @@ def validate_owner(db, actor, key):
     if key:
         kind = key.split(":")[0]
         check(has(db, actor, targets[kind][1]) and eligible(db, [key], assignment=True),
-              "Choose an available account, group or role with People Flows access", 422)
+              "Choose an available account or group with People Flows access", 422)
 
 
 @router.get("/people-flow-notices/{eid}")
@@ -110,21 +110,12 @@ def notice_detail(eid: int, db=DB, actor=Actor):
 
 
 def assignment_keys(db, actor):
-    from src.app.groups.models.database.models import Group, GroupMembership
+    from src.app.departments.organisation import group_ids
 
     keys = [f"user:{actor.id}"]
     if actor.person_id:
         person(db, actor.person_id)
-        groups = select(Group.id).join(GroupMembership, Group.id == GroupMembership.group_id).where(
-            GroupMembership.person_id == actor.person_id, Group.status == "active", GroupMembership.status == "active")
-        keys.extend(f"group:{gid}" for gid in db.scalars(groups))
-        from src.app.access.service import effective_roles
-        roles = effective_roles()
-        role_ids = select(roles.c.role_id).where(roles.c.person_id == actor.person_id)
-    else:
-        from src.app.access.models import AccountRole
-        role_ids = select(AccountRole.role_id).where(AccountRole.user_id == actor.id)
-    keys.extend(f"role:{rid}" for rid in db.scalars(role_ids))
+        keys.extend(f"group:{gid}" for gid in db.scalars(group_ids(actor.person_id)))
     return keys
 
 
@@ -353,7 +344,6 @@ def record(db, actor, data, fid=None, rid=None):
         envelope = domain_events.publish(
             db, kind, entity_id=run.id, actor_id=actor.id,
             scope_id=int(owner_id) if owner_kind == "group" else None,
-            scope_role_id=int(owner_id) if owner_kind == "role" else None,
         )
     if kind and envelope is not None and f.state == "published":
         if op in ("advance", "complete"):

@@ -14,7 +14,6 @@ from src.app.departments.services.departmentService import (
     DepartmentView,
     NoDepartmentException,
     PersonMinistryInvolvement,
-    RenameRoleInput,
 )
 from src.app.people.services.peopleService import NoPersonException
 from src.app.users.models.user import User
@@ -139,18 +138,6 @@ def remove_ministry_leader(department_id: int, person_id: int, service: Departme
         return service.remove_leader(department_id, person_id)
     except (NoPersonException, NoDepartmentException) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
-
-
-@router.patch("/departments/{department_id}/leader-role", response_model=DepartmentView)
-def rename_ministry_leader_role(department_id: int, payload: RenameRoleInput,
-                                service: DepartmentService = Depends(DepartmentService),
-                                current_user: User = Depends(get_current_user)):
-    try:
-        return service.rename_leader_role(department_id, payload.name)
-    except NoDepartmentException as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
-    except DepartmentInUseException as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
 
 @router.get("/people/{person_id}/ministries", response_model=PersonMinistryInvolvement)

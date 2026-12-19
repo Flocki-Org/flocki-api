@@ -41,7 +41,7 @@ def client_and_session():
         db.add(DepartmentGroup(group_id=1, department_id=1))
         db.add(AppRole(id=1, name="Welcome ministry leader", kind="ministry_leader", department_id=1))
         db.add(RoleAssignment(role_id=1, person_id=6, scope_key="ministry"))
-        db.add(GroupRole(id=1, name="Leader", is_leader=True))
+        db.add(GroupRole(id=1, name="Leader", is_leader=True, designation="main-leader"))
         db.add_all([GroupMembership(group_id=1, person_id=2, role_id=1),
                     GroupMembership(group_id=1, person_id=3),
                     GroupMembership(group_id=1, person_id=4),
@@ -224,7 +224,7 @@ def test_activity_types_advertise_only_supported_filters(client_and_session):
     catalogue = {item["key"]: item for item in client.get(PATH, headers=ADMIN).json()["types"]}
     assert catalogue["service_plan.finalized"]["filter_kinds"] == []
     assert catalogue["calendar.event_created"]["filter_kinds"] == ["group"]
-    assert catalogue["people_flow.task_assigned"]["filter_kinds"] == ["group", "role"]
+    assert catalogue["people_flow.task_assigned"]["filter_kinds"] == ["group"]
     assert client.post(PATH, headers=ADMIN, json=payload(
         event_type="service_plan.finalized", scope_id=1)).status_code == 422
     assert client.post(PATH, headers=ADMIN, json=payload(
@@ -234,9 +234,7 @@ def test_activity_types_advertise_only_supported_filters(client_and_session):
     role_filter = payload(event_type="people_flow.task_assigned", scope_id=None,
                           scope_role_id=2, target_kind="group", target_id="2")
     result = client.post(PATH, headers=ADMIN, json=role_filter)
-    assert result.status_code == 201
-    assert result.json()["scope_role_id"] == 2
-    assert result.json()["target_id"] == "2"
+    assert result.status_code == 422
     assert client.post(PATH, headers=LEADER, json=role_filter).status_code == 403
     assert client.post(PATH, headers=ADMIN, json={**role_filter, "scope_id": 1}).status_code == 422
     assert client.post(PATH, headers=ADMIN, json={**role_filter, "scope_role_id": 999}).status_code == 422

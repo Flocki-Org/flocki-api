@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, or_, select, tuple_
 
 from src.app.departments.models.database.models import Department
+from src.app.departments.organisation import group_ids, group_members, member_ids
 from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.notifications.models import Notice, now
 from src.app.people.models.database.models import Person
@@ -34,14 +35,12 @@ def assignees(slot):
         if slot.purpose == "service_leader":
             if slot.response == "withdrawn":
                 return people.where(False)
-            from src.app.rosters.leading import member_ids
             people = people.where(Person.id.in_(member_ids(slot.department_id)))
         return people.where(Person.id == slot.person_id)
-    return people.join(GroupMembership).where(
-        GroupMembership.group_id == slot.group_id, GroupMembership.status == "active",
-        GroupMembership.date_left.is_(None),
-        GroupMembership.group_id.in_(select(Group.id).where(Group.archived_at.is_(None))),
-        GroupMembership.group_id.in_(ministry_groups(slot.department_id)),
+    return people.where(
+        Person.id.in_(group_members(slot.group_id).where(
+            GroupMembership.group_id.in_(ministry_groups(slot.department_id))
+        ))
     ).order_by(Person.first_name, Person.last_name, Person.id)
 
 
@@ -87,8 +86,7 @@ def my_assignments(service, actor, offset):
     result["linked"] = True
     services = {(s.series_id, s.original_date): s for s in service.list_occurrences(
         start, end, include_cancelled=False, order_of_service_only=True)}
-    teams = select(GroupMembership.group_id).where(GroupMembership.person_id == pid,
-                                                   GroupMembership.status == "active")
+    teams = group_ids(pid)
     slots = db.scalars(select(DutyAssignment).join(Department).where(
         *enabled_duties(), DutyAssignment.state == "published",
         or_(DutyAssignment.person_id == pid, DutyAssignment.group_id.in_(teams)),

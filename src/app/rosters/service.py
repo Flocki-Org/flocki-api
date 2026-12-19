@@ -3,17 +3,17 @@ from datetime import UTC, datetime
 from sqlalchemy import func, or_, select, tuple_
 
 from src.app.departments.ministry_types import CORPORATE_READING, WORSHIP
-from src.app.departments.models.database.models import Department, DepartmentGroup
+from src.app.departments.models.database.models import Department
 
 from src.app.groups.models.database.models import Group
 from src.app.rosters.models import DutyAssignment
 
 
 def ministry_groups(department_id):
-    linked = select(DepartmentGroup.group_id).where(DepartmentGroup.department_id == department_id)
-    return select(Group.id).where(Group.status == "active", or_(
-        Group.department_id == department_id, Group.id.in_(linked),
-    ))
+    from src.app.departments.organisation import links
+    link = links()
+    return select(Group.id).join(link, link.c.group_id == Group.id).where(
+        Group.status == "active", Group.archived_at.is_(None), link.c.department_id == department_id)
 
 
 def worship_plan_groups(db):

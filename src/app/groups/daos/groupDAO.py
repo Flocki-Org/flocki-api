@@ -158,7 +158,7 @@ class GroupDAO:
             .filter(models.GroupMembership.group_id == group_id)
         )
         if not include_inactive:
-            query = query.filter(models.GroupMembership.status == "active")
+            query = query.filter(models.GroupMembership.status == "active", models.GroupMembership.date_left.is_(None))
         return query.order_by(models.GroupMembership.id.asc()).all()
 
     def memberships_for_person(self, person_id):
@@ -174,15 +174,14 @@ class GroupDAO:
         )
 
     def leaders(self, group_id):
+        from sqlalchemy import select
+        from src.app.departments.organisation import main_leaders
+        leaders = main_leaders().where(models.GroupMembership.group_id == group_id).subquery()
         return (
             self.db.query(models.GroupMembership)
             .options(joinedload(models.GroupMembership.person), joinedload(models.GroupMembership.role))
-            .join(models.GroupRole)
-            .filter(
-                models.GroupMembership.group_id == group_id,
-                models.GroupMembership.status == "active",
-                models.GroupRole.is_leader.is_(True),
-            )
+            .filter(models.GroupMembership.group_id == group_id,
+                    models.GroupMembership.person_id.in_(select(leaders.c.person_id)))
             .all()
         )
 

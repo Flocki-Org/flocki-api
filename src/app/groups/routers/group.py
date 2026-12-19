@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi_pagination import Page, Params
 from sqlalchemy import select
 
+from src.app.access.leadership import assert_enabled, managed_groups, enabled
 from src.app.access.ministry import coordinator_groups
 from src.app.departments.ministry_types import BIBLE_STUDY
 from src.app.groups.services.groupService import (
@@ -15,10 +16,6 @@ from src.app.groups.services.groupService import (
     GroupCategoryView,
     GroupInUseException,
     GroupMemberView,
-    RenameAdministratorRole,
-    GroupRoleInput,
-    GroupRoleUpdate,
-    GroupRoleView,
     GroupService,
     GroupView,
     NoGroupException,
@@ -49,19 +46,29 @@ def can_assign_leaders(service, actor, group_id):
     db = service.group_dao.db
     if "global" in scopes_for(db, actor.person_id, "groups.assign_leaders", user_id=actor.user_id):
         return True
-    return group_id in administered_groups(db, actor.person_id)
+    return group_id in administered_groups(db, actor.person_id) or group_id in coordinator_groups(db, actor.person_id)
 
 
 def check_membership_change(service, actor, group_id, person_id, payload=None):
+    from src.app.access.service import lock_access_changes
+    db = service.group_dao.db
+    lock_access_changes(db)
     old = service.group_dao.get_membership(group_id, person_id)
     role_id = getattr(payload, "role_id", None)
     role_name = getattr(payload, "role_name", None)
     role = service.group_dao.get_role(role_id) if role_id else service.group_dao.get_role_by_name(role_name or "Member")
+    if role_name and role_name not in {"Leader", "Member"}:
+        raise HTTPException(422, "Choose Leader or Member")
+    if role_id and (not role or not role.active or (role.designation != "main-leader" and role.name != "Member")):
+        raise HTTPException(422, "Choose Leader or Member")
     leadership = (old and old.role and old.role.is_leader) or (role and role.is_leader) or role_name == "Leader"
     if leadership:
         if not can_assign_leaders(service, actor, group_id):
             raise HTTPException(403, "Group leader assignment permission required")
-    elif group_id not in coordinator_groups(service.group_dao.db, actor.person_id):
+        if role_name == "Leader" or (role_id and role.designation == "main-leader"):
+            assert_enabled(db, group_id)
+        db.info["approved_leadership"] = {group_id}
+    elif group_id not in (coordinator_groups(db, actor.person_id) | managed_groups(db, actor.person_id)):
         require_global(service.group_dao.db, actor.person_id, "groups.edit", user_id=actor.user_id)
 
 
@@ -103,51 +110,6 @@ def delete_group_category(category_id: int, service: GroupService = Depends(Grou
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
 
-@router.get("/groups/roles", response_model=List[GroupRoleView])
-def list_group_roles(include_inactive: bool = False, service: GroupService = Depends(GroupService),
-                     current_user: User = Depends(get_current_user)):
-    return service.list_roles(include_inactive)
-
-
-@router.post("/groups/roles", status_code=status.HTTP_201_CREATED, response_model=GroupRoleView)
-def create_group_role(payload: GroupRoleInput, service: GroupService = Depends(GroupService),
-                      current_user: User = Depends(get_current_user)):
-    try:
-        return service.create_role(payload)
-    except GroupInUseException as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
-
-
-@router.put("/groups/roles/{role_id}", response_model=GroupRoleView)
-def update_group_role(role_id: int, payload: GroupRoleUpdate, service: GroupService = Depends(GroupService),
-                      current_user: User = Depends(get_current_user)):
-    try:
-        return service.update_role(role_id, payload)
-    except NoGroupRoleException as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
-
-
-@router.delete("/groups/roles/{role_id}")
-def delete_group_role(role_id: int, service: GroupService = Depends(GroupService),
-                      current_user: User = Depends(get_current_user)):
-    try:
-        role = service.delete_role(role_id)
-    except NoGroupRoleException as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
-    if role is None:
-        return {"deleted": True}
-    return role
-
-
-@router.patch("/groups/administrator-role")
-def rename_group_administrator_role(payload: RenameAdministratorRole, service: GroupService = Depends(GroupService),
-                                    current_user: User = Depends(get_current_user)):
-    try:
-        return service.rename_administrator_role(payload.name)
-    except GroupInUseException as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
-
-
 @router.get("/groups", response_model=Page[GroupView])
 def list_groups(page: int = 1, page_size: int = 10, name: Optional[str] = None, category_id: Optional[int] = None,
                 group_status: Optional[str] = Query(None, alias="status"), include_members: bool = False,
@@ -156,7 +118,7 @@ def list_groups(page: int = 1, page_size: int = 10, name: Optional[str] = None, 
     db = service.group_dao.db
     allowed = None
     if "global" not in scopes_for(db, current_user.person_id, "groups.view", user_id=current_user.user_id):
-        allowed = study_groups(db, current_user.person_id) | administered_groups(db, current_user.person_id) | coordinator_groups(db, current_user.person_id)
+        allowed = study_groups(db, current_user.person_id) | administered_groups(db, current_user.person_id) | coordinator_groups(db, current_user.person_id) | managed_groups(db, current_user.person_id)
     return service.search(
         Params(page=page, size=page_size), name, category_id, group_status, include_members,
         department_id=department_id, unassigned=unassigned, allowed_ids=allowed,
@@ -169,6 +131,11 @@ def create_group(payload: CreateGroup, service: GroupService = Depends(GroupServ
     try:
         if payload.leader_person_id and not can_assign_leaders(service, current_user, None):
             raise HTTPException(403, "Group leader assignment permission required")
+        if payload.leader_person_id and payload.department_id:
+            db = service.group_dao.db
+            ministry = db.get(Department, payload.department_id)
+            if not ministry or not ministry.active or not enabled(db, ministry):
+                raise HTTPException(409, "Group leaders are disabled for this ministry")
         _check_home_venue_links(service.group_dao.db, current_user, payload.venue_ids)
         return service.create(payload)
     except (NoGroupException, NoPersonException, NoAddressException) as exc:
@@ -180,6 +147,28 @@ def get_group(group_id: int, include_members: bool = False, service: GroupServic
               current_user: User = Depends(get_current_user)):
     try:
         view = service.get(group_id, include_members=include_members)
+        if include_members:
+            from src.app.departments.organisation import links, owners
+            from src.app.departments.organisation import affiliations
+            from src.app.access.service import is_superadmin
+            from src.app.groups.models.database.models import Group
+            from src.app.people.models.database.models import Person
+            from src.app.groups.services.groupService import MinistryRef
+            db = service.group_dao.db
+            ministries = owners(db, group_id)
+            view.linked = bool(ministries)
+            if len(ministries) == 1:
+                ministry = ministries[0]
+                view.ministry = MinistryRef(id=ministry.id, name=ministry.name)
+                a = affiliations()
+                view.coordinators = [" ".join(filter(None, [p.first_name, p.last_name])) for p in
+                    db.scalars(select(Person).join(a, Person.id == a.c.person_id)
+                               .where(a.c.department_id == ministry.id, a.c.position == "leader"))]
+                if is_superadmin(db, current_user.person_id) or group_id in coordinator_groups(db, current_user.person_id):
+                    link = links()
+                    view.destinations = [dict(id=g.id, name=g.name) for g in db.scalars(
+                        select(Group).join(link, link.c.group_id==Group.id).where(
+                            link.c.department_id == ministry.id, Group.status == "active", Group.id != group_id))]
         if not include_members:
             view.leaders = service.leaders(group_id)
         return view
@@ -285,18 +274,6 @@ def remove_member(group_id: int, person_id: int, service: GroupService = Depends
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
 
-@router.post("/groups/{group_id}/administrators", response_model=GroupView)
-def add_group_administrator(group_id: int, payload: AddGroupMember, service: GroupService = Depends(GroupService),
-                            current_user: User = Depends(get_current_user)):
-    try:
-        service.add_administrator(group_id, payload.person_id)
-        return service.get(group_id, include_members=True)
-    except GroupInUseException as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
-    except (NoGroupException, NoPersonException) as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
-
-
 @router.delete("/groups/{group_id}/administrators/{person_id}", response_model=GroupView)
 def remove_group_administrator(group_id: int, person_id: int, service: GroupService = Depends(GroupService),
                                current_user: User = Depends(get_current_user)):
@@ -305,3 +282,8 @@ def remove_group_administrator(group_id: int, person_id: int, service: GroupServ
         return service.get(group_id, include_members=True)
     except (NoGroupException, NoPersonException) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+
+@router.post("/groups/{group_id}/administrators", deprecated=True)
+def retired_administrator(group_id: int, current_user: User = Depends(get_current_user)):
+    raise HTTPException(410, "Appoint a coordinator or a group leader under Leadership")

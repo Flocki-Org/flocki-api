@@ -3,7 +3,8 @@
 from fastapi import HTTPException
 from sqlalchemy import and_, or_, select
 
-from src.app.access.ministry import affiliations, roster_ids
+from src.app.access.ministry import roster_ids
+from src.app.departments.organisation import affiliations, group_members, member_ids
 from src.app.access.service import scopes_for
 from src.app.departments.ministry_types import SERVICE_LEADING
 from src.app.departments.models.database.models import Department
@@ -23,11 +24,6 @@ def ministry(db, *, active=True, lock=False):
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
     return db.scalar(query)
-
-
-def member_ids(mid):
-    a = affiliations()
-    return select(a.c.person_id).where(a.c.department_id == mid, a.c.position == "member")
 
 
 def eligible(db, mid, pid):
@@ -117,24 +113,14 @@ def retire(db, slot):
 
 
 def notify(db, slot):
-    from src.app.access.ministry import sources
-    from src.app.access.models import PersonRole, Role, RoleGrant
     from src.app.users.models.database.models import User
 
-    s = sources()
-
-    managers = (
-        select(s.c.person_id)
-        .join(RoleGrant, RoleGrant.role_id == s.c.role_id)
-        .where(
-            s.c.department_id == slot.department_id,
-            RoleGrant.permission == "ministry.roster_manage",
-            RoleGrant.scope == "ministry",
-        )
+    positions = affiliations()
+    coordinators = select(positions.c.person_id).where(
+        positions.c.department_id == slot.department_id, positions.c.position == "leader"
     )
-    admins = select(PersonRole.person_id).join(Role).where(Role.key == "superadmin")
     for uid in db.scalars(
-        select(User.id).where(User.enabled.is_(True), User.person_id.in_(admins.union(managers)))
+        select(User.id).where(User.enabled.is_(True), User.person_id.in_(coordinators))
     ):
         if not db.scalar(
             select(Notice.id).where(
@@ -281,7 +267,7 @@ def legacy_preview(db, department):
 
     from src.app.departments.models.database.models import DepartmentGroup
     from src.app.events.models.database.models import MinistryRosterSettings
-    from src.app.groups.models.database.models import Group, GroupMembership
+    from src.app.groups.models.database.models import Group
 
     settings = db.get(MinistryRosterSettings, "service_leaders")
     group = db.get(Group, settings.group_id) if settings else None
@@ -300,22 +286,7 @@ def legacy_preview(db, department):
     )
     add = bool(group and not blocked and group.department_id is None)
     members = set(db.scalars(member_ids(department.id)))
-    extra = (
-        set(
-            db.scalars(
-                select(GroupMembership.person_id)
-                .join(Person)
-                .where(
-                    GroupMembership.group_id == group.id,
-                    GroupMembership.status == "active",
-                    GroupMembership.date_left.is_(None),
-                    Person.archived_at.is_(None),
-                )
-            )
-        )
-        if add
-        else set()
-    )
+    extra = set(db.scalars(group_members(group.id))) if add else set()
     pending = []
     for occ, person in db.execute(
         select(EventOccurrence, Person)

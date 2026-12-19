@@ -76,6 +76,7 @@ class GroupRoleUpdate(BaseModel):
 
 
 class GroupRoleView(BaseModel):
+    main_leader: bool = False
     id: int
     name: str
     description: Optional[str] = None
@@ -157,6 +158,9 @@ class GroupAdministratorView(BaseModel):
 
 
 class GroupView(BaseModel):
+    linked: bool = False
+    coordinators: list[str] = Field(default_factory=list)
+    destinations: list[dict] = Field(default_factory=list)
     venue_ids: list[int] = Field(default_factory=list)
     id: int
     name: str
@@ -483,8 +487,8 @@ class GroupService:
         leaders = []
         loaded_members = group.memberships if include_members else []
         if include_members:
-            members = [self._member(row) for row in loaded_members if row.status == "active"]
-            leaders = [member for member in members if member.role and member.role.is_leader]
+            members = [self._member(row) for row in loaded_members if row.status == "active" and row.date_left is None and row.person.archived_at is None]
+            leaders = [member for member in members if member.role and member.role.main_leader]
         admin_role = self.role_dao.get_by_kind("group_administrator")
         return GroupView(
             id=group.id,
@@ -531,6 +535,7 @@ class GroupService:
 
     def _role(self, role):
         return GroupRoleView(
+            main_leader=role.designation == "main-leader" and role.active and role.is_leader,
             id=role.id,
             name=role.name,
             description=role.description,
@@ -545,10 +550,14 @@ class GroupService:
             if role is None:
                 raise NoGroupRoleException("Group role does not exist")
             return role
+        if role_name == "Leader":
+            main = self.group_dao.db.query(models.GroupRole).filter_by(designation="main-leader").first()
+            if main:
+                return main
         name = role_name or "Member"
         role = self.group_dao.get_role_by_name(name)
         if role is None:
-            role = self.group_dao.add_role(models.GroupRole(name=name, is_leader=name == "Leader", active=True))
+            role = self.group_dao.add_role(models.GroupRole(name=name, is_leader=name == "Leader", designation="main-leader" if name == "Leader" else None, active=True))
         return role
 
     def _require_group(self, group_id):

@@ -1,4 +1,4 @@
-from datetime import datetime, date
+from datetime import datetime
 from typing import List
 
 from fastapi import Depends
@@ -253,10 +253,9 @@ class PeopleDAO:
                 ~models.Person.phones.any(models.PersonPhone.phone_type == "mobile"),
             ))
         elif kind == "without_group":
-            from src.app.groups.models.database.models import GroupMembership
-            query = query.filter(~models.Person.id.in_(
-                select(GroupMembership.person_id).where(GroupMembership.status == "active")
-            ))
+            from src.app.departments.organisation import memberships
+            active = memberships().subquery()
+            query = query.filter(~models.Person.id.in_(select(active.c.person_id)))
         elif kind == "inactive":
             query = query.filter(models.Person.lifecycle_status == "inactive")
         return query.order_by(models.Person.last_name.asc(), models.Person.first_name.asc()).all()

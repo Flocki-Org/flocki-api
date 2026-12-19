@@ -89,15 +89,6 @@ class DepartmentGroupInput(BaseModel):
     description: Optional[str] = None
 
 
-class RenameRoleInput(BaseModel):
-    name: str
-
-
-class MinistryRoleView(BaseModel):
-    id: int
-    name: str
-
-
 class MinistryImageRef(BaseModel):
     id: int
 
@@ -141,7 +132,6 @@ class DepartmentView(BaseModel):
     parent_id: Optional[int] = None
     active: bool = True
     child_ids: list[int] = []
-    leader_role: Optional[MinistryRoleView] = None
     leaders: list[MinistryPersonView] = Field(default_factory=list)
     groups: list[MinistryGroupView] = Field(default_factory=list)
     members: list[MinistryPersonView] = Field(default_factory=list)
@@ -151,18 +141,11 @@ class DepartmentView(BaseModel):
 class PersonMinistryLink(BaseModel):
     department_id: int
     name: str
-    role_name: str
-
-
-class PersonGroupAdminLink(BaseModel):
-    group_id: int
-    group_name: str
-    role_name: str
+    responsibilities: list[str]
 
 
 class PersonMinistryInvolvement(BaseModel):
     ministries: list[PersonMinistryLink] = Field(default_factory=list)
-    group_administrations: list[PersonGroupAdminLink] = Field(default_factory=list)
 
 
 def _person_photo(person):
@@ -315,17 +298,11 @@ class DepartmentService:
         self.role_dao.delete_assignment(link)
         return self.get(department_id)
 
-    def rename_leader_role(self, department_id, name):
-        self._require(department_id)
-        role = self.role_dao.get_ministry_leader_role(department_id)
-        if role is None:
-            raise NoDepartmentException("This ministry has no leader role yet")
-        role.name = self._unique_role_name(name, ignore_id=role.id)
-        self.role_dao.save_role(role)
-        return self.get(department_id)
-
     def add_person(self, department_id, payload: DepartmentPersonInput):
         ministry = self._require(department_id)
+        from src.app.departments.ministry_types import GROUP_IDENTITIES
+        if ministry.ministry_key in GROUP_IDENTITIES:
+            raise DepartmentInUseException("Add this person to a ministry group")
         if ministry.ministry_key == BIBLE_STUDY:
             raise DepartmentInUseException("Add this person to a Bible Study group")
         if self.people_dao.get_person_by_id(payload.person_id) is None:
@@ -384,42 +361,20 @@ class DepartmentService:
     def ministries_for_person(self, person_id):
         if self.people_dao.get_person_by_id(person_id) is None:
             raise NoPersonException(f"No person with the following ID: {person_id}")
-        ministries = []
-        administrations = []
-        for assignment in self.role_dao.assignments_for_person(person_id):
-            role = assignment.role
-            if role is None:
-                continue
-            if role.kind == "ministry_leader" and role.department_id:
-                department = self.department_dao.get(role.department_id)
-                if department is not None:
-                    ministries.append(PersonMinistryLink(
-                        department_id=department.id,
-                        name=department.name,
-                        role_name=role.name,
-                    ))
-            elif role.kind == "group_administrator" and assignment.group_id:
-                group = self.group_dao.get(assignment.group_id)
-                if group is not None:
-                    administrations.append(PersonGroupAdminLink(
-                        group_id=group.id,
-                        group_name=group.name,
-                        role_name=role.name,
-                    ))
-        return PersonMinistryInvolvement(ministries=ministries, group_administrations=administrations)
+        from src.app.departments.organisation import functions
 
-    def for_person(self, person_id):
-        links = self.department_dao.departments_for_person(person_id)
-        results = []
-        for link in links:
-            department = self.department_dao.get(link.department_id)
-            if department is not None:
-                results.append({
-                    "department_id": department.id,
-                    "name": department.name,
-                    "parent_id": department.parent_id,
-                })
-        return results
+        by_ministry = {}
+        for item in functions(self.department_dao.db, person_id):
+            mid = item["department_id"]
+            link = by_ministry.setdefault(mid, PersonMinistryLink(
+                department_id=mid, name=item["ministry"], responsibilities=[],
+            ))
+            label = {"leader": "Coordinator", "group_lead": "Group leader"}.get(
+                item["position"], item["identity_label"] or "Member"
+            )
+            if label not in link.responsibilities:
+                link.responsibilities.append(label)
+        return PersonMinistryInvolvement(ministries=list(by_ministry.values()))
 
     def _require(self, department_id):
         department = self.department_dao.get(department_id)
@@ -497,7 +452,7 @@ class DepartmentService:
                 person_id=person.id,
                 first_name=person.first_name or "",
                 last_name=person.last_name or "",
-                role=membership.role.name if membership.role else None,
+                role="Leader" if membership.role and membership.role.designation == "main-leader" else None,
                 **_person_photo(person),
             ))
         for people in members_by_group.values():
@@ -522,7 +477,6 @@ class DepartmentService:
             address_map_enabled=department.address_map_enabled is True,
             roster_enabled=department.roster_enabled is True,
             child_ids=[row.id for row in rows if row.parent_id == department.id],
-            leader_role=MinistryRoleView(id=role.id, name=role.name) if role else None,
             leaders=leaders,
             groups=[
                 MinistryGroupView(

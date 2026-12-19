@@ -5,8 +5,7 @@ from sqlalchemy import String as SqlString
 from sqlalchemy import and_, extract, func, or_, select, cast
 
 from src.app.customfields.models.database.models import CustomFieldValue
-from src.app.departments.models.database.models import DepartmentPerson
-from src.app.groups.models.database.models import GroupMembership
+from src.app.departments.organisation import group_members, member_ids
 from src.app.people.models.database import models
 
 
@@ -77,16 +76,9 @@ def apply_people_filters(query, filters):
     if filters.household_id:
         query = query.filter(person.households.any(models.Household.id == filters.household_id))
     if filters.group_id:
-        query = query.filter(person.id.in_(
-            select(GroupMembership.person_id).where(
-                GroupMembership.group_id == filters.group_id,
-                GroupMembership.status == "active",
-            )
-        ))
+        query = query.filter(person.id.in_(group_members(filters.group_id)))
     if filters.department_id:
-        query = query.filter(person.id.in_(
-            select(DepartmentPerson.person_id).where(DepartmentPerson.department_id == filters.department_id)
-        ))
+        query = query.filter(person.id.in_(member_ids(filters.department_id)))
     if filters.custom_field_id and filters.custom_field_value is not None:
         term = f"%{filters.custom_field_value}%"
         query = query.filter(person.id.in_(

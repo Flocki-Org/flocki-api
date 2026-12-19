@@ -31,7 +31,10 @@ def test_two_main_leaders_share_only_current_study_access(portal):
         group_id = study.id
         main = db.scalar(select(GroupRole).where(GroupRole.designation == "main-leader"))
         member = db.scalar(select(GroupRole).where(GroupRole.name == "Member"))
-        assistant = db.scalar(select(GroupRole).where(GroupRole.name == "Assistant leader"))
+        # A legacy title must survive an upgrade without being promoted.
+        assistant = GroupRole(name="Assistant leader", is_leader=True)
+        db.add(assistant)
+        db.flush()
         for pid, role in [(admin, main), (viewer, main), (target, member)]:
             db.add(GroupMembership(group_id=study.id, person_id=pid, role_id=role.id))
         for pid, role in [(viewer, assistant), (outside, member)]:

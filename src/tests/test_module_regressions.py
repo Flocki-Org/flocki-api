@@ -15,7 +15,7 @@ from src.app.audit.models.database.models import AuditLog
 from src.app.customfields.validation import CustomFieldValidationError, normalise_custom_value
 from src.app.dashboard.services.dashboardService import DashboardLayoutInput, DashboardService, WIDGET_IDS
 from src.app.database import Base
-from src.app.departments.ministry_types import WORSHIP, custom_key, legacy_ministry_type, shown_in_main_menu
+from src.app.departments.ministry_types import WORSHIP, custom_key, shown_in_main_menu
 from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.images.routers import image
 from src.app.imports.models.bundle import ImportBundle
@@ -111,8 +111,6 @@ def test_dashboard_membership_counts_use_active_groups_and_current_people(db):
 
 
 def test_ministry_type_decision_uses_stable_identity_and_preserves_explicit_unpin():
-    assert legacy_ministry_type("  Worship   Team ") == WORSHIP
-    assert legacy_ministry_type("New Worship Team") is None
     assert custom_key("Café  team") == custom_key("CAFE\u0301 team")
     assert custom_key("Café team") != custom_key("Café teams")
     worship = SimpleNamespace(name="Renamed", ministry_key=WORSHIP, show_in_main_menu=None)

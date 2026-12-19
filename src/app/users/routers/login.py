@@ -5,6 +5,7 @@ from google.oauth2 import id_token
 from pydantic import BaseModel, SecretStr
 from sqlalchemy import select
 
+from src.app.access.leadership import managed_groups
 from src.app.access.ministry import coordinator_groups, roster_ids
 from src.app.rosters.service import led_ministry_ids
 from src.app.users.models.database.models import ProfileAvatar
@@ -160,6 +161,7 @@ class CurrentAccount(BaseModel):
     led_study_ids: list[int] = []
     led_ministry_ids: list[int] = []
     roster_ministry_ids: list[int] = []
+    managed_group_ids: list[int] = []
     coordinated_group_ids: list[int] = []
     administered_group_ids: list[int] = []
     avatar_version: str | None = None
@@ -186,6 +188,7 @@ def auth_me(response: Response, actor: TokenData = Depends(get_current_user), au
         led_study_ids=sorted(study_groups(db, user.person_id)),
         led_ministry_ids=led_ministry_ids(db, user.person_id),
         roster_ministry_ids=sorted(roster_ids(db, user.person_id)),
+        managed_group_ids=sorted(managed_groups(db, user.person_id)),
         coordinated_group_ids=sorted(coordinator_groups(db, user.person_id)),
         administered_group_ids=sorted(administered_groups(db, user.person_id)),
         avatar_version=db.scalar(select(ProfileAvatar.version).where(ProfileAvatar.user_id == user.id)),

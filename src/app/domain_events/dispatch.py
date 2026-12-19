@@ -179,7 +179,7 @@ def matching_rules(event, *, after=0):
         Rule.target_kind.in_((*AUDIENCES, "person", "email", "slack_dm", "channel")),
         Rule.updated_at <= event.created_at,
         or_(Rule.scope_id.is_(None), Rule.scope_id == event.scope_id),
-        or_(Rule.scope_role_id.is_(None), Rule.scope_role_id == event.scope_role_id),
+        Rule.scope_role_id.is_(None),
     ).order_by(Rule.id)
 
 

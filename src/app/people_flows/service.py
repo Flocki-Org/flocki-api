@@ -1,10 +1,12 @@
 from datetime import timedelta
 from fastapi import HTTPException
 from sqlalchemy import or_, select, func
+
 from src.app.access.models import AccountRole, Role
 from src.app.access.service import scopes_for, effective_roles
 from src.app.groups.models.database.models import Group, GroupMembership
-from src.app.notifications.models import now
+from src.app.notifications.models import Notice, now
+
 from src.app.people.models.database.models import Person
 from src.app.users.models.database.models import User
 from .models import Flow, Step, Run, Entry, Delivery
@@ -72,7 +74,7 @@ def resolve_entry(db, user, eid):
                     f"/notifications/flow-step/{eid}")
 
 
-targets = {"user": (User, "users.view"), "role": (Role, "roles.view"), "group": (Group, "groups.view")}
+targets = {"user": (User, "users.view"), "group": (Group, "groups.view")}
 
 
 def members(db, key):
@@ -80,17 +82,12 @@ def members(db, key):
     pk = int(raw)
     if kind == "user":
         return User.id == pk
-    if kind == "role":
-        roles = effective_roles()
-        return or_(User.person_id.in_(select(roles.c.person_id).where(roles.c.role_id == pk)),
-                   User.person_id.is_(None) & User.id.in_(select(AccountRole.user_id).where(AccountRole.role_id == pk)))
-    return User.person_id.in_(select(GroupMembership.person_id).join(Group, Group.id == GroupMembership.group_id)
-                              .where(Group.id == pk, Group.status == "active", GroupMembership.status == "active"))
+    from src.app.departments.organisation import group_members
+    return User.person_id.in_(group_members(pk)) if kind == "group" else False
 
 
 def recipient_query(db, keys, *, assignment=False):
-    if not assignment:
-        keys = [key for key in keys if key.startswith(("user:", "group:"))]
+    keys = [key for key in keys if key.startswith(("user:", "group:"))]
     return select(User).where(User.enabled.is_(True), or_(False, *(members(db, key) for key in keys)),
                                or_(User.person_id.is_(None), User.person_id.in_(select(Person.id).where(*live))))
 

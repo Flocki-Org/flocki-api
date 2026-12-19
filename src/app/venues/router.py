@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from src.app.access.group_scope import administered_groups, study_groups, study_people
 from src.app.database import get_db
 from src.app.events.permissions import has_global, require_permission
-from src.app.groups.models.database.models import Group, GroupMembership
+from src.app.groups.models.database.models import Group
 from src.app.people.models.database.models import Person
 from src.app.sermons.access import get_sermon_actor
 from src.app.venues.models import Venue, VenueImage, group_venues
@@ -55,9 +55,8 @@ def _address_scope(db, actor, group=None):
         return None  # Any person's address is allowed.
     if group is None or group.id not in study_groups(db, actor.person_id):
         return set()
-    return set(db.scalars(select(GroupMembership.person_id).where(
-        GroupMembership.group_id == group.id, GroupMembership.status == "active"
-    )))
+    from src.app.departments.organisation import group_members
+    return set(db.scalars(group_members(group.id)))
 
 
 def _may_use_home(db, actor, person_id):

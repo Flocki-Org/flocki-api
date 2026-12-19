@@ -23,7 +23,7 @@ class Definition:
             "global": (),
             "optional": ("group",),
             "group": ("group",),
-            "party": ("group", "role"),
+            "party": ("group",),
         }[self.scope_kind]
 
     def accepts_filter(self, group_id, role_id):
@@ -32,7 +32,7 @@ class Definition:
         if group_id is not None:
             return "group" in self.filter_kinds
         if role_id is not None:
-            return "role" in self.filter_kinds
+            return False
         return self.scope_kind != "group"
 
 

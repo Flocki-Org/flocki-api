@@ -11,7 +11,6 @@ from starlette.responses import Response
 from src.app.events.models.events import (
     CancelOccurrence,
     CancelRange,
-    ConfigureServiceLeaders,
     ServiceLeaderAssignment,
     ServiceLeaderPerson,
     ServiceLeaderRoster,
@@ -380,19 +379,6 @@ def service_leader_roster(service: EventService = Depends(EventService), current
     people = db.scalars(select(Person).where(Person.id.in_(leading.member_ids(department.id)))
                         .order_by(Person.first_name, Person.last_name, Person.id))
     return ServiceLeaderRoster(members=[service._service_leader_person(p) for p in people])
-
-
-@router.get("/worship/group", response_model=ServiceLeaderRoster)
-def worship_group(service: EventService = Depends(EventService), current_user=Depends(get_sermon_actor)):
-    require_permission(service.dao.db, current_user, "groups.view")
-    return service.ministry_roster("worship")
-
-
-@router.put("/worship/group", response_model=ServiceLeaderRoster)
-def configure_worship_group(payload: ConfigureServiceLeaders, service: EventService = Depends(EventService),
-                            current_user=Depends(get_sermon_actor)):
-    require_permission(service.dao.db, current_user, "groups.edit")
-    return _handle(service.configure_ministry_roster, "worship", payload)
 
 
 @router.put("/events/occurrences/{series_id}/{original_date}/service-leader", response_model=Optional[ServiceLeaderPerson])

@@ -1,10 +1,9 @@
 """A preaching roster defaults the single sermon on the exact service occurrence."""
 from fastapi import HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import select
 
 from src.app.departments.ministry_types import PREACHING
-from src.app.departments.models.database.models import Department, DepartmentGroup, DepartmentPerson
-from src.app.groups.models.database.models import Group, GroupMembership
+from src.app.departments.models.database.models import Department
 from src.app.people.models.database.models import Person
 from src.app.rosters.models import DutyAssignment
 from src.app.rosters.replies import publish_duty
@@ -41,13 +40,8 @@ def single_sermon(rows):
 def eligible_member(db, ministry_id, person_id):
     if not person_id:
         return False
-    direct = select(DepartmentPerson.person_id).where(DepartmentPerson.department_id == ministry_id)
-    linked_groups = select(DepartmentGroup.group_id).where(DepartmentGroup.department_id == ministry_id)
-    grouped = (select(GroupMembership.person_id).join(Group, Group.id == GroupMembership.group_id)
-               .where(GroupMembership.status == "active", Group.status == "active",
-                      or_(Group.department_id == ministry_id, Group.id.in_(linked_groups))))
-    return db.scalar(select(Person.id).where(Person.id == person_id, Person.archived_at.is_(None),
-                                              or_(Person.id.in_(direct), Person.id.in_(grouped)))) is not None
+    from src.app.departments.organisation import member_ids
+    return bool(db.scalar(select(Person.id).where(Person.id == person_id, Person.id.in_(member_ids(ministry_id)))))
 
 
 def reconcile_preaching_slot(db, occurrence, item, expected):

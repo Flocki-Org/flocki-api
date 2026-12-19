@@ -30,7 +30,7 @@ class Action(Input):
         return self
 
 
-Owner = Annotated[str, Field(pattern=r"^(user|group|role):[1-9][0-9]{0,8}$")]
+Owner = Annotated[str, Field(pattern=r"^(user|group):[1-9][0-9]{0,8}$")]
 
 
 class Assignment(Input):

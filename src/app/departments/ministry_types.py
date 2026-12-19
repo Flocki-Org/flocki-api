@@ -1,6 +1,5 @@
-"""Stable ministry identities. Only the upgrade reads historical display names."""
+"""Stable ministry identifiers. A display name never assigns a predefined type."""
 import hashlib
-import re
 import unicodedata
 
 from sqlalchemy import text
@@ -10,7 +9,16 @@ BIBLE_STUDY = "bible-study"
 WORSHIP = "worship"
 PREACHING = "preaching"
 SERVICE_LEADING = "service-leading"
+ELDERSHIP = "eldership"
+DIACONATE = "diaconate"
+IDENTITY_LABELS = {
+    ELDERSHIP: "Elder", DIACONATE: "Deacon",
+    WORSHIP: "Worship team member", SERVICE_LEADING: "Service leader",
+}
+GROUP_IDENTITIES = tuple(IDENTITY_LABELS)
 BUILTIN_TYPES = {
+    ELDERSHIP: "Eldership",
+    DIACONATE: "Diaconate",
     SERVICE_LEADING: "Service Leading",
     CORPORATE_READING: "Corporate Bible Reading",
     PREACHING: "Preaching",
@@ -39,20 +47,6 @@ def custom_key(label):
     return "custom:" + hashlib.sha256(clean_label(label).casefold().encode()).hexdigest()
 
 
-def legacy_ministry_type(name):
-    name = clean_label(name).casefold()
-    if re.fullmatch(r"(?:corporate )?(?:bible|scripture) read(?:ing|ers?)(?: ministry)?", name):
-        return CORPORATE_READING
-    aliases = {
-        "bible study ministry": BIBLE_STUDY,
-        "worship ministry": WORSHIP, "worship team": WORSHIP, "worship team ministry": WORSHIP,
-        "preachers": "preaching", "preaching ministry": "preaching",
-        "hospitality ministry": "hospitality", "hospitality team": "hospitality",
-        "ushering": "ushers", "ushers ministry": "ushers",
-    }
-    return aliases.get(name) or next((key for key, label in BUILTIN_TYPES.items() if label.casefold() == name), None)
-
-
 def backfill_ministry_types(connection):
     rows = connection.execute(text(
         "SELECT id, name, ministry_key, show_in_main_menu, active FROM ministries ORDER BY id"
@@ -67,8 +61,7 @@ def backfill_ministry_types(connection):
         "JOIN ministry_roster_settings s ON g.id = s.group_id WHERE s.purpose = 'worship'"
     )).scalars())
     used = {row["ministry_key"] for row in rows if row["ministry_key"]}
-    explicit = {legacy_ministry_type(row["name"]) for row in rows if not row["ministry_key"]}
-    # When several legacy ministries look alike, prefer the one already connected to the feature.
+    # Only explicit feature links establish a predefined type on untyped data.
     def priority(row):
         return (row["id"] not in reader_ids | worship_ids, not row["active"], row["id"])
 
@@ -76,12 +69,11 @@ def backfill_ministry_types(connection):
         row_id, key = row["id"], row["ministry_key"]
         label = None
         if not key:
-            candidate = legacy_ministry_type(row["name"])
-            if not candidate:
-                if row_id in reader_ids and CORPORATE_READING not in explicit:
-                    candidate = CORPORATE_READING
-                elif row_id in worship_ids and WORSHIP not in explicit:
-                    candidate = WORSHIP
+            candidate = None
+            if row_id in reader_ids:
+                candidate = CORPORATE_READING
+            elif row_id in worship_ids:
+                candidate = WORSHIP
             if candidate and candidate not in used:
                 key = candidate
             else:

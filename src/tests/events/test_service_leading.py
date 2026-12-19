@@ -5,7 +5,8 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from src.app.departments.models.database.models import Department, DepartmentPerson
+from src.app.departments.models.database.models import Department
+from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.events.routers.event import get_plan
 from src.app.rosters.models import DutyAssignment
 from src.app.rosters.replies import record
@@ -35,7 +36,7 @@ def test_leader_publish_replace_decline_and_scope(db, events, actor_factory):
     db.add(ministry)
     db.flush()
     for person in [first, second]:
-        db.add(DepartmentPerson(department_id=ministry.id, person_id=person.person_id))
+        db.add(GroupMembership(group=Group(name="Sunday team", department_id=ministry.id), person_id=person.person_id))
     db.commit()
     payload = DutyInput(
         label="Lead", service_series_id=series.id, service_original_date=day, person_id=first.person_id
@@ -77,7 +78,7 @@ def test_leader_publish_replace_decline_and_scope(db, events, actor_factory):
 
 def test_legacy_import_reuses_group_is_repeatable_and_never_invites(db, events, actor_factory):
     from datetime import timedelta
-    from src.app.events.models.events import ConfigureServiceLeaders
+    from src.app.events.models.database.models import MinistryRosterSettings
     from src.app.events.routers.event import preview_leaders, migrate_leaders
     from src.app.groups.models.database.models import Group, GroupMembership
     from src.app.rosters.models import DutyReply
@@ -86,12 +87,13 @@ def test_legacy_import_reuses_group_is_repeatable_and_never_invites(db, events, 
     admin = db.scalar(select(User).where(User.email == "plan-admin@example.test"))
     day = date.today() + timedelta(days=7 - date.today().isoweekday() + 7)
     series = _sunday_service(events, db, start_date=day)
-    configured = events.configure_ministry_roster(
-        "service_leaders", ConfigureServiceLeaders(group_name="Sunday leads")
-    )
-    db.add(GroupMembership(group_id=configured.group_id, person_id=first.person_id))
+    team = Group(name="Sunday leads")
+    db.add(team)
+    db.flush()
+    configured = MinistryRosterSettings(purpose="service_leaders", group_id=team.id)
+    db.add_all([configured, GroupMembership(group=team, person_id=first.person_id)])
+    events._materialise(events.dao.get_series(series.id), day, commit=False).service_leader_id = first.person_id
     db.commit()
-    events.assign_service_leader(series.id, day, first.person_id)
     ministry = Department(name="Leads", ministry_key="service-leading", roster_enabled=True)
     db.add(ministry)
     db.commit()
@@ -124,7 +126,7 @@ def test_plan_and_roster_share_a_single_writer_and_final_plan_review(db, events,
     db.add(ministry)
     db.flush()
     for user in (first, second):
-        db.add(DepartmentPerson(department_id=ministry.id, person_id=user.person_id))
+        db.add(GroupMembership(group=Group(name="Sunday team", department_id=ministry.id), person_id=user.person_id))
     db.commit()
     rejected(assign_service_leader, series.id, day, change, events, first)
     assign_service_leader(series.id, day, change, events, admin)
@@ -170,7 +172,7 @@ def test_revoked_membership_invalidates_upcoming_invitation_even_after_rejoining
     department = Department(name="Leads", ministry_key="service-leading", roster_enabled=True)
     db.add(department)
     db.flush()
-    link = DepartmentPerson(department_id=department.id, person_id=person.person_id)
+    link = GroupMembership(group=Group(name="Team", department_id=department.id), person_id=person.person_id)
     db.add(link)
     db.commit()
     assign_service_leader(series.id, day, ServiceLeaderAssignment(person_id=person.person_id), events, admin)
@@ -181,7 +183,7 @@ def test_revoked_membership_invalidates_upcoming_invitation_even_after_rejoining
     db.delete(link)
     db.commit()
     assert slot.response == "withdrawn"
-    db.add(DepartmentPerson(department_id=department.id, person_id=person.person_id))
+    db.add(GroupMembership(group=Group(name="Team", department_id=department.id), person_id=person.person_id))
     db.commit()
     assert current(events, slot.id, person.person_id) is None
     rejected(get_plan, series.id, day, events, person)

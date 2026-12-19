@@ -10,13 +10,14 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, load_only, selectinload
 
 from src.app.access.ministry import coordinator_groups, roster_ids
+from src.app.access.leadership import managed_groups
 from src.app.access.group_scope import administered_groups, study_groups
 from src.app.access.service import is_superadmin, scopes_for
 from src.app.config import settings
 from src.app.database import get_db
 from src.app.departments.ministry_types import WORSHIP
-from src.app.departments.models.database.models import Department, DepartmentGroup, DepartmentPerson
-from src.app.groups.models.database.models import Group, GroupMembership
+from src.app.departments.models.database.models import Department, DepartmentGroup
+from src.app.groups.models.database.models import Group
 from src.app.people.models.database.models import Address, Household, PeopleAddress, Person
 from src.app.users.routers.login import get_current_user
 
@@ -41,7 +42,7 @@ def pinned_ministries(db: Session = Depends(get_db), actor=Depends(get_current_u
     global_groups = global_access(db, actor, "groups.view")
     all_maps = global_access(db, actor, "addresses.view")
     led = study_groups(db, actor.person_id)
-    scoped = led | administered_groups(db, actor.person_id) | coordinator_groups(db, actor.person_id)
+    scoped = led | administered_groups(db, actor.person_id) | coordinator_groups(db, actor.person_id) | managed_groups(db, actor.person_id)
     led_ministries = set(db.scalars(select(Group.department_id).where(Group.id.in_(led)))) if led else set()
     ministries = db.scalars(select(Department).where(
         Department.active.is_(True),
@@ -175,14 +176,9 @@ def member_map(kind: Literal["groups", "ministries"], item_id: int, db: Session 
     item = db.get(Group if kind == "groups" else Department, item_id)
     if not item or (item.status != "active" if kind == "groups" else not item.active or not item.address_map_enabled):
         raise HTTPException(404, "Map not found")
-    membership = select(GroupMembership.person_id).join(Group).where(Group.status == "active", GroupMembership.status == "active")
-    if kind == "groups":
-        query = select(Person).where(Person.id.in_(membership.where(Group.id == item_id)))
-    else:
-        linked_groups = select(DepartmentGroup.group_id).where(DepartmentGroup.department_id == item_id)
-        direct_people = select(DepartmentPerson.person_id).where(DepartmentPerson.department_id == item_id)
-        query = select(Person).where(or_(Person.id.in_(direct_people), Person.id.in_(
-            membership.where(or_(Group.department_id == item_id, Group.id.in_(linked_groups))))))
+    from src.app.departments.organisation import group_members, member_ids
+    ids = group_members(item_id) if kind == "groups" else member_ids(item_id)
+    query = select(Person).where(Person.id.in_(ids))
     return render_map(db, item.name, query)
 
 
