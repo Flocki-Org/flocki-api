@@ -42,6 +42,15 @@ def describe(db, f, actor, audit=False):
     check(manager or (visible(db, actor) and f.state != "draft"), "Flow unavailable", 404)
     result = dict(id=f.id, name=f.name, description=f.description, state=f.state, revision=f.revision,
                   options=f.options, steps=[stage(s, manager) for s in steps(db, f)])
+    from src.app.domain_events.models import Rule
+    from src.app.domain_events.flow_rules import ENTER
+    audiences = {}
+    for sid, kind in db.execute(select(Rule.step_id, Rule.target_kind).join(Step, Step.id == Rule.step_id)
+                                .where(Step.flow == f.id, Rule.event_type == ENTER, Rule.enabled.is_(True))):
+        label_kind = "channel" if kind == "channel" else "group" if kind.endswith("group") else "user"
+        audiences.setdefault(sid, set()).add(label_kind)
+    for item in result["steps"]:
+        item["audience"] = sorted(audiences.get(item["id"], ()))
     if not audit and visible(db, actor):
         result["count"] = db.scalar(runs().where(Run.flow == f.id, Run.status == "active").with_only_columns(func.count(Run.id)))
     if manager:
@@ -196,6 +205,17 @@ def edit(data: Definition, fid: int | None = None, db=DB, actor=Actor):
             s.due_days = item.due_days
         s.name, s.instructions, s.actions = item.name, item.instructions, []
         db.add(s)
+        if item.rules:
+            from src.app.domain_events.router import access_for, validate_rule
+            from src.app.domain_events.models import Rule
+            check(item.id is None and not item.actions, "Edit saved step rules separately", 409)
+            db.flush()
+            access = access_for(db, actor)
+            for draft in item.rules:
+                check(draft.step_id is None, "Step is assigned when saving", 422)
+                bound = draft.model_copy(update={"step_id": s.id})
+                validate_rule(db, access, bound, actor)
+                db.add(Rule(**bound.model_dump(), created_by=actor.id))
         if item.actions:
             check(item.id is None, "Edit saved step rules under Notification Rules", 409)
             check(has(db, actor, "notifications.manage"), "Notification permission required", 403)

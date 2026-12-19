@@ -6,10 +6,10 @@ import re
 import secrets
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Literal
 
 from fastapi import Header, APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 from sqlalchemy import false, or_, select
 
 from src.app.access.models import Role
@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from src.app.domain_events import email_templates, email_transport
 from src.app.domain_events.models import EmailVersion, EmailSuppression, EmailTemplate, EventType, Rule
 from src.app.domain_events.registry import CATALOG
+from src.app.domain_events.rule_input import RuleInput
 from src.app.domain_events.flow_rules import STEP_EVENTS
 from src.app.people_flows.models import Step, Flow
 from src.app.groups.models.database.models import Group, GroupMembership, GroupRole
@@ -37,20 +38,6 @@ ACTIVE_GROUP = (Group.status == "active", Group.archived_at.is_(None))
 ACTIVE_MEMBER = (GroupMembership.status == "active", GroupMembership.date_left.is_(None))
 PERSON_RECIPIENTS = {"person", "slack_dm", "email"}
 GROUP_RECIPIENTS = {"group", "slack_dm_group", "email_group"}
-
-
-class RuleInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    event_type: Annotated[str, Field(min_length=1, max_length=64)]
-    scope_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
-    scope_role_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
-    target_kind: Literal["person", "group", "channel", "slack_dm", "slack_dm_group",
-                         "email", "email_group"]
-    template_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
-    target_id: Annotated[str, Field(min_length=1, max_length=32)]
-    enabled: bool = True
-    step_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
-    notify_actor: bool = True
 
 
 @dataclass(frozen=True)

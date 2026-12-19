@@ -528,3 +528,22 @@ def test_step_rule_migration_is_idempotent_and_silent(sample):
     rows = db.query(Rule).filter_by(step_id=step.id).all()
     assert sorted(r.target_kind for r in rows) == ["group", "person", "slack_dm"]
     assert all(not r.enabled and not r.notify_actor for r in rows)
+
+
+def test_new_flow_binds_staged_rules_only_after_validation(sample):
+    from src.app.domain_events import router as rules
+    from src.app.domain_events.flow_rules import ENTER
+    db, actor, flow = sample
+    data = Definition(name="Visits", steps=[dict(name="Call", rules=[
+        dict(event_type=ENTER, target_kind="group", target_id="1", notify_actor=False)])])
+    created = api.edit(data, None, db, actor)
+    step = created["steps"][0]
+    stored, = [r for r in rules.list_rules(False, db, actor)["rules"] if r.get("step_id") == step["id"]]
+    assert stored["target_id"] == "1" and not stored["notify_actor"]
+    assert step["audience"] == ["group"] and not db.query(Notice).count()
+    data.steps[0].rules[0].event_type = "person.created"
+    with pytest.raises(HTTPException) as invalid:
+        api.edit(data, None, db, actor)
+    assert invalid.value.status_code == 422
+    db.rollback()
+    assert db.query(api.Flow).filter_by(name="Visits").count() == 1

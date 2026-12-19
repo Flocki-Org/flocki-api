@@ -50,3 +50,11 @@ Each invitation belongs to an assignment and a People profile. The API writes th
 4. My Assignments shows a rolling 30 days in South African time and can page forward. Moved services follow the current date. A decline prevents the person being automatically selected for a new reading or preaching assignment. Existing saved plans remain under the planner's control.
 
 Deploy the web route before publishing with the updated API. The API applies revision 037 at startup. Use the existing HTTPS web origins for each enabled transport (`FLOCKI_SLACK_WEB_ORIGIN` and `FLOCKI_EMAIL_WEB_ORIGIN`). No new worker, cron job, Slack callback or secret is required.
+
+## People Flow step rules (revision 040)
+
+The central rules list and a saved step edit the same rule IDs. For new steps the flow save validates and inserts pending rules in its transaction. Managing a step rule requires global notification management and People Flow management. Recipients are people or groups. Assignment and permissions remain separate.
+
+Step entry matches enrolment and advancement. Step completion matches the step left during advancement or final completion. These are filters on one event, so overlapping destinations share a delivery key. Reopening a step sends no entry notification. A restricted entry inbox receipt is recorded immediately. Other deliveries use the normal queue. Interactive task messages still use the task integration.
+
+Deploy the API first, then refresh web clients. The migration consumes old step actions without publishing events, preserves paused rules and the operator preference, and creates a separate Slack DM rule for previously named accounts. Delivery checks the original flow creator's current permissions. Review migrated rules if the creator has lost access or the destination is unavailable. Saving a rule as an authorised manager transfers responsibility to that account.
