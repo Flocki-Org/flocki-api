@@ -332,7 +332,7 @@ def test_pending_pre_migration_step_slack_delivery(sample, monkeypatch, mode):
     db.commit()
 
     # Process the DM first: deduplication does not depend on poll ordering.
-    task.next_attempt += 1
+    task.next_attempt = notice.next_attempt + 1
     db.commit()
     notice_result = slack.process_outbox_one(db, now=notice.next_attempt)
     db.commit()
