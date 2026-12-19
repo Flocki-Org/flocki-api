@@ -143,4 +143,7 @@ def prepare(db, rule, event, job, link):
                                 heading="You have a new notification",
                                 body="Sign in to Flocki to view this activity or request access.")
         return render(generic, {}, recipient, link)
-    return render(template, context(db, user, event, detail, recipient), recipient, link)
+    values = context(db, user, event, detail, recipient)
+    if getattr(rule, "step_id", None):
+        values["event.label"] = CATALOG[rule.event_type].label
+    return render(template, values, recipient, link)

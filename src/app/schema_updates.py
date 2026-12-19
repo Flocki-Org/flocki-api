@@ -62,6 +62,7 @@ REVISIONS = (
     "037_roster_replies",
     "038_ministry_access",
     "039_notification_recipients",
+    "040_flow_rules",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -86,6 +87,9 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
         _sync_missing_indexes(connection)
         if "039_notification_recipients" in pending:
             _remove_role_recipients(connection)
+        if "040_flow_rules" in pending:
+            from src.app.domain_events.flow_rules import migrate
+            migrate(connection)
         if "034_notification_activity_filters" in pending:
             # Never turn an old worship-scoped rule into a church-wide send.
             # Keep the old filter visible for an administrator to review.
