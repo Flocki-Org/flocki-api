@@ -3,12 +3,13 @@ from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
 
 from src.app.domain_events import registry as domain_events
+from src.app.domain_events.flow_rules import import_actions, notify, step_rules, copy_rules
 from src.app.database import get_db
 from src.app.sermons.access import get_sermon_actor
 from .models import Flow, Step, Run, Entry, Revision, CardComment
 from .schemas import Options, Definition, Move, Enrol, Assignment, CommentInput
 from .service import (Person, User, check, has, visible, live, person, targets, label, stage,
-                      steps, card, transition, notify, eligible, notification_step)
+                      steps, card, transition, eligible, notification_step)
 
 
 def private(response: Response):
@@ -161,9 +162,19 @@ def edit(data: Definition, fid: int | None = None, db=DB, actor=Actor):
     if locked:
         check([(s.id, s.name) for s in old] == [(s.id, s.name) for s in data.steps]
               and f.options["flexible"] == data.options.flexible, "Duplicate this flow to change its structure")
-    else:
+    by_id = {s.id: s for s in old}
+    kept = [item.id for item in data.steps if item.id is not None]
+    check(len(set(kept)) == len(kept) and set(kept) <= by_id.keys(), "Invalid flow step", 422)
+    if not locked:
         for s in old:
-            db.delete(s)
+            if s.id in kept:
+                s.position = -s.position
+            else:
+                db.refresh(s, with_for_update=True)
+                for rule in step_rules(db, s.id):
+                    check(has(db, actor, "notifications.manage"), "Cannot remove a step with notification rules", 403)
+                    db.delete(rule)
+                db.delete(s)
         db.flush()
     f.name, f.description, f.options = data.name, data.description, data.options.model_dump()
     f.revision += 1
@@ -175,15 +186,21 @@ def edit(data: Definition, fid: int | None = None, db=DB, actor=Actor):
                 kind, raw = key.split(":")
                 model, permission = targets[kind]
                 check(has(db, actor, permission) and db.get(model, int(raw)), "Recipient unavailable", 422)
-        s = old[i] if locked else Step(flow=f.id, position=i+1)
+        s = by_id[item.id] if item.id else Step(flow=f.id)
+        s.position = i + 1
         if item.owner != s.owner:
             validate_owner(db, actor, item.owner)
         if "owner" in item.model_fields_set:
             s.owner = item.owner
         if "due_days" in item.model_fields_set:
             s.due_days = item.due_days
-        s.name, s.instructions, s.actions = item.name, item.instructions, [a.model_dump() for a in item.actions]
+        s.name, s.instructions, s.actions = item.name, item.instructions, []
         db.add(s)
+        if item.actions:
+            check(item.id is None, "Edit saved step rules under Notification Rules", 409)
+            check(has(db, actor, "notifications.manage"), "Notification permission required", 403)
+            db.flush()
+            import_actions(db, f, s, [a.model_dump() for a in item.actions], actor.id)
     return save(db, actor, f)
 
 
@@ -196,7 +213,13 @@ def lifecycle(fid: int, operation: str, revision: int, db=DB, actor=Actor):
         db.add(copy)
         db.flush()
         for s in steps(db, f):
-            db.add(Step(flow=copy.id, name=s.name, position=s.position, instructions=s.instructions, actions=s.actions, owner=s.owner, due_days=s.due_days))
+            new = Step(flow=copy.id, name=s.name, position=s.position, instructions=s.instructions,
+                       actions=[], owner=s.owner, due_days=s.due_days)
+            db.add(new)
+            db.flush()
+            if step_rules(db, s.id):
+                check(has(db, actor, "notifications.manage"), "Notification permission required", 403)
+                copy_rules(db, s, new)
         return save(db, actor, copy)
     check((operation == "publish" and f.state == "draft" and steps(db, f)) or
           (operation == "archive" and f.state != "archived"))
@@ -292,14 +315,9 @@ def record(db, actor, data, fid=None, rid=None):
     db.add(event)
     db.flush()
     step = db.get(Step, run.step)
-    recipients = set()
-    outcome = notify(db, event, f, step, slack_recipients=recipients) if op in ("enrol", "advance") else {}
-    result = dict(card=card(db, run, p, False), **outcome)
-    event.result = result
+    result = dict(card=card(db, run, p, False))
     from src.app.slack import capture
     capture(db, "task", run.id, version=run.version, revision=f.revision, done=op in ("advance", "complete"))
-    for uid in sorted(recipients):
-        capture(db, "step_notice", run.id, version=run.version, revision=f.revision, entry=event.id, recipient=uid)
     owner = run.assignee or step.owner
     kind = {
         "enrol": "people_flow.enrolled",
@@ -312,11 +330,18 @@ def record(db, actor, data, fid=None, rid=None):
         # describe the resulting owner. Individual membership isn't an assignment.
         scope_owner = previous_owner if op == "complete" else owner
         owner_kind, _, owner_id = (scope_owner or "").partition(":")
-        domain_events.publish(
+        envelope = domain_events.publish(
             db, kind, entity_id=run.id, actor_id=actor.id,
             scope_id=int(owner_id) if owner_kind == "group" else None,
             scope_role_id=int(owner_id) if owner_kind == "role" else None,
         )
+    if kind and envelope is not None and f.state == "published":
+        if op in ("advance", "complete"):
+            envelope.completed_step_id = previous
+        if op in ("enrol", "advance"):
+            envelope.entered_step_id = step.id
+            result.update(notify(db, envelope, event))
+    event.result = result
     db.commit()
     return result
 

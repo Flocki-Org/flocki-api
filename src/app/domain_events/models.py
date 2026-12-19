@@ -26,6 +26,8 @@ class EmailTemplate(Base):
 
 class Rule(Base):
     __tablename__ = "domain_notification_rules"
+    step_id = Column(Integer, index=True)
+    notify_actor = Column(Boolean, default=True)
     template_id = Column(Integer, ForeignKey("notification_email_templates.id"))
     id = Column(Integer, primary_key=True)
     event_type = Column(String(64), ForeignKey("domain_event_types.key"), nullable=False)
@@ -44,6 +46,8 @@ class DomainEvent(Base):
     __tablename__ = "domain_events"
     id = Column(Integer, primary_key=True)
     event_type = Column(String(64), ForeignKey("domain_event_types.key"), nullable=False)
+    entered_step_id = Column(Integer)
+    completed_step_id = Column(Integer)
     entity_id = Column(Integer, nullable=False)
     actor_id = Column(Integer)
     scope_id = Column(Integer)
