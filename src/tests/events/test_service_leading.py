@@ -3,7 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.dialects import postgresql
 
 from src.app.departments.models.database.models import Department
 from src.app.groups.models.database.models import Group, GroupMembership
@@ -47,9 +48,25 @@ def test_leader_publish_replace_decline_and_scope(db, events, actor_factory):
         create_slot(ministry.id, payload, actor, events)
 
     def post(item):
-        return publish(ministry.id, Batch(slots=[dict(id=item["id"], revision=item["revision"])]), actor, events)[
-            0
-        ]
+        # SQLite omits row locks. Check the actual publish statements using PostgreSQL's dialect.
+        locks = []
+
+        def capture_lock(conn, clauseelement, multiparams, params, execution_options):
+            if getattr(clauseelement, "is_select", False):
+                sql = str(clauseelement.compile(dialect=postgresql.dialect()))
+                if "FROM event_occurrences " in sql and "FOR UPDATE" in sql:
+                    locks.append(sql)
+
+        bind = db.get_bind()
+        event.listen(bind, "before_execute", capture_lock)
+        try:
+            batch = Batch(slots=[dict(id=item["id"], revision=item["revision"])])
+            result = publish(ministry.id, batch, actor, events)[0]
+        finally:
+            event.remove(bind, "before_execute", capture_lock)
+        assert locks
+        assert all(sql.rstrip().endswith("FOR UPDATE OF event_occurrences") for sql in locks)
+        return result
 
     current = post(row)
     assert get_plan(series.id, day, events, first).can_finalise
