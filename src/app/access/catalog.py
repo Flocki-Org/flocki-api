@@ -24,6 +24,9 @@ ENTITY_LABELS = {
 }
 ACTIONS = {"view": "View", "create": "Create", "edit": "Edit", "delete": "Delete"}
 EXTRAS = {
+    "ministry.roster_view": "View this ministry’s published roster",
+    "ministry.roster_manage": "Manage this ministry’s roster",
+    "ministry.groups": "Manage this ministry’s group membership",
     "integrations.manage": "Manage integrations",
     "notifications.manage": "Manage notification rules",
     "people_flows.view": "View People Flows and progress",
@@ -55,12 +58,15 @@ EXTRAS = {
     "audit.view": "View administrative audit history",
 }
 SCOPES = {
+    "ministry.roster_view": ("ministry",),
+    "ministry.roster_manage": ("ministry",),
+    "ministry.groups": ("ministry",),
     "notifications.manage": ("global", "group"),
-    "services.view": ("global", "assigned", "team"),
-    "services.edit": ("global", "assigned"),
-    "services.finalise": ("global", "assigned"),
+    "services.view": ("global", "leading", "assigned", "team"),
+    "services.edit": ("global", "leading", "assigned"),
+    "services.finalise": ("global", "leading", "assigned"),
     "services.music_edit": ("global", "team"),
-    "service_booklets.view": ("global", "assigned", "team"),
+    "service_booklets.view": ("global", "leading", "assigned", "team"),
     "sermons.view": ("global", "own"),
     "sermons.edit": ("global", "own"),
 }
@@ -81,6 +87,15 @@ def grant(*keys, scope="global"):
 
 
 STARTER_ROLES = {
+    "ministry-coordinator": ("Ministry Coordinator", "Coordinate groups and schedules only within the granting ministry.",
+        grant("ministry.roster_view", "ministry.roster_manage", "ministry.groups", scope="ministry")),
+    "ministry-member": ("Ministry Member", "See the published schedule of the granting ministry.",
+        grant("ministry.roster_view", scope="ministry")),
+    "service-planner": ("Service Planner", "Plan all services independently of ministry membership.",
+        grant("services.view", "services.edit", "services.finalise", "service_templates.use", "service_booklets.view", "songs.view")),
+    "rostered-service-leader": ("Service Leader (rostered services only)", "Plan only services you lead.",
+        grant("services.view", "services.edit", "services.finalise", "service_booklets.view", scope="leading")
+        + grant("service_templates.use", "songs.view")),
     "superadmin": ("Superadmin", "Full access, including administration and private material.", ()),
     "elder": ("Elder", "Appoint leaders across groups and ministries.", grant("people.view", "people_flows.view", "people_flows.progress", "people_flows.manage", "groups.view", "people.lookup", "groups.assign_leaders", "departments.view", "departments.assign_leaders") + grant("notifications.manage", scope="group")),
     "deacon": ("Deacon", "Appoint leaders across groups.", grant("people.view", "people_flows.view", "people_flows.progress", "people_flows.manage", "groups.view", "people.lookup", "groups.assign_leaders")),

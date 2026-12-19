@@ -16,6 +16,8 @@ class DutyAssignment(Base):
     start_time = Column(Time)
     label = Column(String(120), nullable=False)
     plan_item_kind = Column(String(24))
+    purpose = Column(String(24))
+    replaces_id = Column(Integer)
     person_id = Column(Integer, ForeignKey("people.id"))
     group_id = Column(Integer, ForeignKey("groups.id"))
     state = Column(String(16), nullable=False, default="draft")
@@ -39,6 +41,9 @@ class DutyAssignment(Base):
         CheckConstraint("state IN ('draft', 'published', 'cancelled')", name="ck_duty_state"),
         CheckConstraint("response IS NULL OR response IN ('accepted', 'declined', 'withdrawn')", name="ck_duty_response"),
         CheckConstraint("response_source IS NULL OR response_source IN ('automatic', 'assignee')", name="ck_duty_response_source"),
+        Index("ux_service_leader_duty", "service_series_id", "service_original_date", "state", unique=True,
+              postgresql_where=(purpose == "service_leader") & (state != "cancelled"),
+              sqlite_where=(purpose == "service_leader") & (state != "cancelled")),
         Index("ix_ministry_duty_service", "service_series_id", "service_original_date", "state"),
         Index("ix_ministry_duty_department", "department_id", "duty_date", "service_original_date"),
     )

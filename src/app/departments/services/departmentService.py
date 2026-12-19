@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from src.app.departments.icons import MinistryIcon
-from src.app.departments.ministry_types import BIBLE_STUDY, BUILTIN_TYPES, clean_label, custom_key, shown_in_main_menu
+from src.app.departments.ministry_types import SERVICE_LEADING, BIBLE_STUDY, BUILTIN_TYPES, clean_label, custom_key, shown_in_main_menu
 from src.app.departments.daos.departmentDAO import DepartmentDAO
 from src.app.departments.daos.roleDAO import RoleDAO
 from src.app.departments.models.database import models
@@ -50,6 +50,7 @@ class MinistryTypeInput(BaseModel):
 
 
 class DepartmentInput(MinistryTypeInput):
+    apply_role_defaults: bool = False
     icon: MinistryIcon | None = None
     show_in_main_menu: bool | None = None
     address_map_enabled: bool = False
@@ -127,6 +128,7 @@ class MinistryGroupView(BaseModel):
 
 
 class DepartmentView(BaseModel):
+    access_configured: bool = False
     icon: MinistryIcon | None = None
     ministry_type: Optional[str] = None
     ministry_type_label: Optional[str] = None
@@ -206,20 +208,27 @@ class DepartmentService:
                 raise DepartmentInUseException("A ministry already uses this type. Open that ministry instead.") from None
             raise
 
-    def create(self, payload: DepartmentInput):
+    def create(self, payload: DepartmentInput, actor=None):
         self._validate_parent(None, payload.parent_id)
         if payload.leader_person_id and self.people_dao.get_person_by_id(payload.leader_person_id) is None:
             raise NoPersonException(f"No person with the following ID: {payload.leader_person_id}")
         label = (payload.custom_type_label if payload.ministry_type == "custom" else
                  clean_label(payload.name)[:100] if payload.ministry_type is None else None)
+        key = custom_key(label) if label is not None else payload.ministry_type
+        if label and any(clean_label(other.custom_type_label or "").casefold() == label.casefold()
+                         for other in self.department_dao.list_departments(True)):
+            raise DepartmentInUseException("This custom type already exists")
+        if payload.apply_role_defaults:
+            from src.app.access.ministry import initialise_mapping
+            initialise_mapping(self.department_dao.db, key, actor)
         department = models.Department(
             name=payload.name.strip(),
             icon=payload.icon,
-            ministry_key=custom_key(label) if label is not None else payload.ministry_type,
+            ministry_key=key,
             custom_type_label=label,
             show_in_main_menu=payload.show_in_main_menu,
             address_map_enabled=payload.address_map_enabled,
-            roster_enabled=payload.roster_enabled,
+            roster_enabled=payload.roster_enabled if "roster_enabled" in payload.model_fields_set else key == SERVICE_LEADING,
             description=payload.description,
             parent_id=payload.parent_id,
             active=payload.active,
@@ -245,8 +254,32 @@ class DepartmentService:
         new_type = data.pop("ministry_type", None)
         label = data.pop("custom_type_label", None)
         if new_type:
-            department.ministry_key = custom_key(label) if label is not None else new_type
+            from src.app.rosters.models import DutyAssignment
+            next_key = custom_key(label) if label is not None else new_type
+            if label is not None and department.ministry_key.startswith("custom:"):
+                next_key = department.ministry_key
+                if any(clean_label(other.custom_type_label or "").casefold() == label.casefold()
+                       for other in self.department_dao.list_departments(True) if other.id != department.id):
+                    raise DepartmentInUseException("This custom type already exists")
+            if (next_key != department.ministry_key and SERVICE_LEADING in (next_key, department.ministry_key)
+                    and self.department_dao.db.scalar(select(DutyAssignment.id).where(
+                        DutyAssignment.department_id == department.id).limit(1))):
+                raise DepartmentInUseException("Keep the ministry type for existing roster history")
+            department.ministry_key = next_key
             department.custom_type_label = label
+        if department.ministry_key == SERVICE_LEADING and (
+                data.get("active") is False or data.get("roster_enabled") is False and department.roster_enabled):
+            from src.app.rosters.models import DutyAssignment
+            from src.app.events.models.database.models import EventOccurrence
+            from datetime import date
+            from sqlalchemy import func, and_
+            if self.department_dao.db.scalar(select(DutyAssignment.id).outerjoin(EventOccurrence, and_(
+                EventOccurrence.series_id == DutyAssignment.service_series_id,
+                EventOccurrence.original_date == DutyAssignment.service_original_date)).where(
+                    DutyAssignment.department_id == department.id, DutyAssignment.state != "cancelled",
+                    func.coalesce(EventOccurrence.moved_to_date, DutyAssignment.service_original_date) >= date.today()
+                ).limit(1)):
+                raise DepartmentInUseException("Cancel upcoming leader duties before disabling this roster")
         for key, value in data.items():
             setattr(department, key, value)
         return self._view(self._save_typed(self.department_dao.save, department), self.department_dao.list_departments(True))
@@ -474,7 +507,9 @@ class DepartmentService:
             for group in groups if group.status == "active"
             for member in members_by_group.get(group.id, [])
         }
+        from src.app.access.models import MinistryPolicy
         return DepartmentView(
+            access_configured=bool(department.ministry_key and self.department_dao.db.get(MinistryPolicy, department.ministry_key)),
             id=department.id,
             name=department.name,
             icon=department.icon,

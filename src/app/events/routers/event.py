@@ -1,3 +1,5 @@
+from src.app.rosters import leading
+from sqlalchemy import select
 from src.app.rosters.service import with_roster_counts
 from src.app.sermons.access import get_sermon_actor
 import datetime
@@ -178,7 +180,9 @@ def upcoming_services(days: int = Query(28, ge=1, le=180), service: EventService
     if not grant_scopes(service.dao.db, current_user, "services.view"):
         forbid()
     rows = _handle(service.list_occurrences, today, today + datetime.timedelta(days=days), None, None, True, True)
-    return visible_occurrences(service.dao.db, current_user, rows, services_only=True)
+    visible = visible_occurrences(service.dao.db, current_user, rows, services_only=True)
+    leading.annotate(service.dao.db, visible)
+    return visible
 
 
 # Series
@@ -369,16 +373,13 @@ def duplicate_occurrence(series_id: int, original_date: datetime.date, payload: 
 @router.get("/services/service-leaders", response_model=ServiceLeaderRoster)
 def service_leader_roster(service: EventService = Depends(EventService), current_user=Depends(get_sermon_actor)):
     db = service.dao.db
-    if not (has_global(db, current_user, "groups.view") or has_global(db, current_user, "services.edit")):
+    department = leading.ministry(db)
+    if not department or not leading.can_assign(db, current_user, department.id):
         forbid()
-    return service.ministry_roster("service_leaders")
-
-
-@router.put("/services/service-leaders", response_model=ServiceLeaderRoster)
-def configure_service_leaders(payload: ConfigureServiceLeaders, service: EventService = Depends(EventService),
-                              current_user=Depends(get_sermon_actor)):
-    require_permission(service.dao.db, current_user, "groups.edit")
-    return _handle(service.configure_ministry_roster, "service_leaders", payload)
+    from src.app.people.models.database.models import Person
+    people = db.scalars(select(Person).where(Person.id.in_(leading.member_ids(department.id)))
+                        .order_by(Person.first_name, Person.last_name, Person.id))
+    return ServiceLeaderRoster(members=[service._service_leader_person(p) for p in people])
 
 
 @router.get("/worship/group", response_model=ServiceLeaderRoster)
@@ -397,8 +398,33 @@ def configure_worship_group(payload: ConfigureServiceLeaders, service: EventServ
 @router.put("/events/occurrences/{series_id}/{original_date}/service-leader", response_model=Optional[ServiceLeaderPerson])
 def assign_service_leader(series_id: int, original_date: datetime.date, payload: ServiceLeaderAssignment,
                           service: EventService = Depends(EventService), current_user=Depends(get_sermon_actor)):
-    require_permission(service.dao.db, current_user, "services.assign_leader")
-    return _handle(service.assign_service_leader, series_id, original_date, payload.person_id)
+    db = service.dao.db
+    department = leading.ministry(db, lock=True)
+    if not department or not leading.can_assign(db, current_user, department.id):
+        forbid()
+    require_plan(db, current_user, _handle(service.get_plan, series_id, original_date))
+    return _handle(leading.change, service, department, series_id, original_date, payload)
+
+
+@router.post("/events/occurrences/{series_id}/{original_date}/service-leader/confirm")
+def confirm_leader(series_id: int, original_date: datetime.date, payload: ServiceLeaderAssignment,
+                   service: EventService = Depends(EventService), current_user=Depends(get_sermon_actor)):
+    db = service.dao.db
+    from src.app.sermons.service import lock_occurrence
+    existing = service.dao.get_occurrence(series_id, original_date)
+    if not existing:
+        raise HTTPException(404, "Service not found")
+    occ = lock_occurrence(db, existing)
+    plan = service.get_plan(series_id, original_date)
+    require_plan(db, current_user, plan, "services.edit")
+    require_plan(db, current_user, plan, "services.finalise")
+    if (not occ.leader_review or occ.service_leader_id != payload.person_id
+            or occ.service_leader_slot_id != payload.slot_id or plan.leader_reply in ("declined", "unavailable")):
+        raise HTTPException(409, "Review the latest leader first")
+    occ.leader_review = False
+    occ.final_leader_id = occ.service_leader_id
+    db.commit()
+    return {"confirmed": True}
 
 
 @router.get("/events/occurrences/{series_id}/{original_date}/plan", response_model=PlanView)
@@ -466,3 +492,27 @@ def song_usage_detail(song_id: int, usage_service: SongUsageService = Depends(So
                       current_user=Depends(get_sermon_actor)):
     require_permission(usage_service.dao.db, current_user, "song_usage.view")
     return usage_service.detail(song_id)
+
+
+@router.get("/services/service-leaders/migration")
+def preview_leaders(service: EventService = Depends(EventService), current_user=Depends(get_sermon_actor)):
+    from src.app.access.service import require_group_admin
+    db = service.dao.db
+    require_group_admin(db, current_user)
+    department = leading.ministry(db)
+    if not department:
+        raise HTTPException(404, "Create the Service Leading ministry first")
+    data = leading.legacy_preview(db, department)
+    return {**data, "revision": leading.fingerprint(data)}
+
+
+@router.post("/services/service-leaders/migration")
+def migrate_leaders(revision: str, service: EventService = Depends(EventService), current_user=Depends(get_sermon_actor)):
+    from src.app.access.service import require_group_admin, lock_access_changes
+    db = service.dao.db
+    lock_access_changes(db)
+    require_group_admin(db, current_user)
+    department = leading.ministry(db, lock=True)
+    if not department:
+        raise HTTPException(404, "Create the Service Leading ministry first")
+    return _handle(leading.import_legacy, service, department, revision)

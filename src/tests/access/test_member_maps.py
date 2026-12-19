@@ -251,3 +251,48 @@ def test_worship_sidebar_defaults_on_and_respects_explicit_setting(portal):
     assert pins(song_reader)[0]["name"] == "Music Team"
     assert client.request("PUT", f"/departments/{mid}", headers=admin, json={"active": False}).status_code == 200
     assert not pins(admin)
+
+
+def test_new_ministry_coordinator_and_member_have_distinct_live_access(portal):
+    from src.app.rosters import router as rosters
+    from src.app.groups.routers import group
+    from src.app.access.service import scopes_for
+    client, engine, (_, target, viewer, outside), _ = portal
+    for router in (member_maps.router, department.router, rosters.router, group.router):
+        client.app.include_router(router, dependencies=[Depends(enforce_access)])
+    with Session(engine) as db:
+        ReferenceSeed(db).seed()
+    admin, _ = sign_in(client, "admin@example.com")
+    viewer_auth, _ = sign_in(client, "maya@example.com")
+    results = []
+    for key, name, leader in [("service-leading", "Service leaders", viewer), ("hospitality", "Hospitality", target)]:
+        create = client.post("/departments", headers=admin, json={
+            "name": name, "ministry_type": key, "apply_role_defaults": True, "group_names": [name],
+            "leader_person_id": leader, "roster_enabled": True})
+        assert create.status_code == 201, create.text
+        results.append(create.json())
+    first, second = results
+    assert first["show_in_main_menu"] and first["access_configured"]
+    assert [p["id"] for p in client.get("/ministry-rosters", headers=viewer_auth).json()] == [first["id"]]
+    first_url = f"/groups/{first['groups'][0]['id']}/members"
+    second_url = f"/groups/{second['groups'][0]['id']}/members"
+    assert client.get(second_url, headers=viewer_auth).status_code == 403
+    assert client.post(first_url, headers=viewer_auth, json={"person_id": outside}).status_code == 403
+    path = f"/access/membership-requests/{first['groups'][0]['id']}"
+    assert client.post(f"/access/membership-requests/{second['groups'][0]['id']}/people/{outside}",
+                       headers=viewer_auth).status_code == 403
+    result = client.post(f"{path}/people/{outside}", headers=viewer_auth)
+    assert result.status_code == 200, result.text
+    with Session(engine) as db:
+        assert not scopes_for(db, outside, "services.edit")
+    decision = f"{path}/{result.json()['requests'][0]['id']}/decision"
+    body = {"approve": True, "roles": result.json()["roles"]}
+    assert client.post(decision, headers=viewer_auth, json=body).status_code == 403
+    assert client.post(decision, headers=admin, json=body).status_code == 200
+    assert client.post(decision, headers=admin, json=body).status_code == 409
+    with Session(engine) as db:
+        assert scopes_for(db, outside, "services.edit") == {"global"}
+        assert not scopes_for(db, viewer, "services.edit")
+    assert client.request("DELETE", first_url + f"/{outside}", headers=admin).status_code == 200
+    with Session(engine) as db:
+        assert not scopes_for(db, outside, "services.edit")

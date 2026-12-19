@@ -60,6 +60,7 @@ REVISIONS = (
     "035_notification_access_requests",
     "036_notification_email",
     "037_roster_replies",
+    "038_ministry_access",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"

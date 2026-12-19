@@ -3,6 +3,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from src.app.access.ministry import coordinator_groups
 from src.app.access.group_scope import administered_groups, study_groups, study_people
 from src.app.access.service import is_superadmin, require_global, scopes_for
 from src.app.database import get_db
@@ -170,7 +171,7 @@ def enforce_access(request: Request, db: Session = Depends(get_db), auth: AuthSe
     if is_superadmin(db, actor.person_id):
         return
     if permission == "groups.view" and request.method == "GET" and "global" not in scopes_for(db, actor.person_id, permission, user_id=actor.user_id):
-        visible = study_groups(db, actor.person_id) | administered_groups(db, actor.person_id)
+        visible = study_groups(db, actor.person_id) | administered_groups(db, actor.person_id) | coordinator_groups(db, actor.person_id)
         group_id = request.path_params.get("group_id")
         if visible and (path in {"/groups", "/groups/roles"} or group_id and str(group_id).isdigit() and int(group_id) in visible):
             return
@@ -183,7 +184,7 @@ def enforce_access(request: Request, db: Session = Depends(get_db), auth: AuthSe
     if permission == "member_change":
         # The handler checks the old and requested membership roles.
         return
-    if permission == "people.lookup" and administered_groups(db, actor.person_id):
+    if permission == "people.lookup" and (administered_groups(db, actor.person_id) or coordinator_groups(db, actor.person_id)):
         return
     if permission == "people.lookup" and any("global" in scopes_for(db, actor.person_id, grant, user_id=actor.user_id) for grant in
         ("people.lookup", "people.view", "users.invite", "roles.view", "roles.assign")):

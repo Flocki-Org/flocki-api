@@ -31,6 +31,11 @@ def upcoming(day, start, at):
 def assignees(slot):
     people = select(Person).where(*live)
     if slot.person_id:
+        if slot.purpose == "service_leader":
+            if slot.response == "withdrawn":
+                return people.where(False)
+            from src.app.rosters.leading import member_ids
+            people = people.where(Person.id.in_(member_ids(slot.department_id)))
         return people.where(Person.id == slot.person_id)
     return people.join(GroupMembership).where(
         GroupMembership.group_id == slot.group_id, GroupMembership.status == "active",
@@ -91,7 +96,7 @@ def my_assignments(service, actor, offset):
             tuple_(DutyAssignment.service_series_id, DutyAssignment.service_original_date).in_(list(services))),
     ))
     for slot in slots:
-        if slot.group_id and not db.scalar(assignees(slot).where(Person.id == pid)):
+        if (slot.group_id or slot.purpose) and not db.scalar(assignees(slot).where(Person.id == pid)):
             continue
         occurrence = services.get((slot.service_series_id, slot.service_original_date))
         day, clock = (occurrence.date, occurrence.start_time) if occurrence else (slot.duty_date, slot.start_time)
@@ -99,6 +104,16 @@ def my_assignments(service, actor, offset):
             result["assignments"].append(dict(
                 id=slot.id, revision=slot.revision, response=personal_response(slot, pid),
                 **summary(db, slot, day, clock, occurrence.title if occurrence else None)))
+            if slot.purpose == "service_leader" and occurrence and occurrence.id:
+                result["assignments"][-1]["plan_key"] = occurrence.id
+    leaders = {s.id: s for s in services.values() if s.id}
+    if any("plan_key" in row for row in result["assignments"]):
+        from src.app.events.permissions import visible_occurrences
+        allowed = {s.id for s in visible_occurrences(db, actor, list(leaders.values()), services_only=True)}
+        for row in result["assignments"]:
+            key = row.pop("plan_key", None)
+            if key in allowed:
+                row.update(series_id=leaders[key].series_id, original_date=leaders[key].original_date)
     result["assignments"].sort(key=lambda row: (row["date"], row["time"] or time.min, row["id"]))
     return result
 
@@ -137,6 +152,9 @@ def record(db, slot, pid, choice):
         slot.replies.append(reply)
     reply.response, reply.responded_at = choice, now()
     reply.delivery, reply.token_hash, reply.destination_hash = "answered", None, None
+    if slot.purpose == "service_leader":
+        from src.app.rosters.leading import reconcile
+        reconcile(db, slot)
     db.commit()
     return {"response": choice}
 

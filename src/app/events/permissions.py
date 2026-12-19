@@ -3,6 +3,7 @@
 from fastapi import HTTPException
 from sqlalchemy import and_, or_, select
 
+from src.app.rosters.leading import leads, can_assign
 from src.app.access.service import scopes_for
 from src.app.events.models.database.models import EventOccurrence, ServicePlanItem
 from src.app.events.models.events import OccurrencePlanItemInput
@@ -45,10 +46,10 @@ def allows_plan(db, actor, plan, permission="services.view", groups=None):
     # Series templates are not assignments to every date. Only actual saved occurrences qualify.
     if not person_id or plan.occurrence.id is None:
         return False
-    if "assigned" in scopes and (
-        (plan.service_leader and plan.service_leader.id == person_id)
-        or (plan.initialised and any(item.person_id == person_id for item in plan.items))
-    ):
+    if scopes.intersection({"leading", "assigned"}) and plan.service_leader and plan.service_leader.id == person_id:
+        if db.scalar(select(EventOccurrence.id).where(EventOccurrence.id == plan.occurrence.id, leads(person_id))):
+            return True
+    if "assigned" in scopes and plan.initialised and any(item.person_id == person_id for item in plan.items):
         return True
     if "team" in scopes:
         groups = active_groups(db, actor) if groups is None else groups
@@ -75,8 +76,8 @@ def visible_occurrences(db, actor, rows, *, services_only=False):
     ids = {row.id for row in rows if row.id is not None and row.event_type.has_order_of_service}
     if ids and "global" not in scopes:
         filters = []
-        if assigned:
-            filters.append(EventOccurrence.service_leader_id == person_id)
+        if person_id and scopes.intersection({"leading", "assigned"}):
+            filters.append(leads(person_id))
         if groups:
             filters.append(EventOccurrence.worship_team_group_id.in_(groups))
         if filters:
@@ -105,10 +106,9 @@ def visible_occurrences(db, actor, rows, *, services_only=False):
 def visible_series_ids(db, actor):
     scopes = grant_scopes(db, actor, "services.view")
     person_id = getattr(actor, "person_id", None)
-    matchers = []
+    matchers = [leads(person_id)] if person_id and scopes.intersection({"leading", "assigned"}) else []
     if person_id and "assigned" in scopes:
         matchers.extend([
-            EventOccurrence.service_leader_id == person_id,
             and_(EventOccurrence.plan_initialised.is_(True),
                  or_(and_(Sermon.id.is_(None), ServicePlanItem.person_id == person_id), Sermon.preacher_id == person_id)),
         ])
@@ -134,6 +134,7 @@ def plan_capabilities(db, actor, plan):
     ))
     return plan.model_copy(update={
         "can_edit": can_edit,
+        "can_assign_leader": bool(plan.leading_ministry_id and can_assign(db, actor, plan.leading_ministry_id)),
         "worship_team_options": plan.worship_team_options if can_edit else [],
         "can_edit_songs": can_edit_songs,
         "can_finalise": finalise,

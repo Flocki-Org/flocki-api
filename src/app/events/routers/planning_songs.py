@@ -119,7 +119,8 @@ def _past_usage_visibility(db, actor):
         return None
     person_id = getattr(actor, "person_id", None)
     entries = aliased(ServicePlanItem)
-    visible = []
+    from src.app.rosters.leading import leads
+    visible = [leads(person_id)] if person_id and scopes.intersection({"leading", "assigned"}) else []
     if person_id is not None and "assigned" in scopes:
         is_direct = (select(entries.id)
                      .outerjoin(Sermon, Sermon.id == entries.sermon_id)
@@ -127,8 +128,7 @@ def _past_usage_visibility(db, actor):
                          and_(Sermon.id.is_(None), entries.person_id == person_id),
                          Sermon.preacher_id == person_id,
                      )).correlate(EventOccurrence).exists())
-        visible.extend([EventOccurrence.service_leader_id == person_id,
-                        and_(EventOccurrence.plan_initialised.is_(True), is_direct)])
+        visible.append(and_(EventOccurrence.plan_initialised.is_(True), is_direct))
     groups = active_groups(db, actor) if "team" in scopes else set()
     if groups:
         has_team = (select(entries.id)

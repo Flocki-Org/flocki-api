@@ -455,9 +455,20 @@ class EventService:
         occurrence.cancel_reason = reason
         self.dao.flush()
         if not was_cancelled:
+            self._cancel_leader(occurrence)
             schedule_notice(self.dao.db, occurrence, "cancelled")
         self.dao.save()
         return self._single_view(series, original_date, occurrence)
+
+    def _cancel_leader(self, occurrence):
+        from src.app.rosters.leading import lookup, retire, set_leader
+        db = self.dao.db
+        for state in ("draft", "published"):
+            slot = lookup(db, occurrence.series_id, occurrence.original_date, state)
+            if slot:
+                retire(db, slot)
+                if state == "published":
+                    set_leader(db, occurrence, None, None)
 
     def restore_occurrence(self, series_id, original_date):
         series = self._require_series(series_id)
@@ -489,6 +500,7 @@ class EventService:
             cancelled.append((day, occurrence))
         self.dao.flush()
         for occurrence in changed:
+            self._cancel_leader(occurrence)
             schedule_notice(self.dao.db, occurrence, "cancelled")
         self.dao.save()
         return [self._single_view(series, day, occurrence) for day, occurrence in cancelled]
@@ -769,6 +781,9 @@ class EventService:
         self.dao.replace_occurrence_items(occurrence.id, new_items)
         if "service_theme" in payload.model_fields_set:
             occurrence.service_theme = (payload.service_theme or "").strip() or None
+        if payload.status == "draft":
+            occurrence.leader_review = False
+            occurrence.final_leader_id = None
         occurrence.plan_status = payload.status
         occurrence.plan_initialised = True
         if payload.status == "final":
@@ -977,6 +992,16 @@ class EventService:
                 cursor += datetime.timedelta(minutes=minutes)
             item_views.append(item_view)
         leader = self.dao.db.get(Person, occurrence.service_leader_id) if occurrence and occurrence.service_leader_id else None
+        from src.app.rosters import leading
+        ministry = leading.ministry(self.dao.db)
+        slot = next((d for d in duties if d.purpose == leading.PURPOSE), None)
+        answer = personal_response(slot) if slot else None
+        review = bool(occurrence and occurrence.leader_review)
+        previous = self.dao.db.get(Person, occurrence.final_leader_id) if review and occurrence.final_leader_id else None
+        if slot and slot.response == "withdrawn":
+            answer = "unavailable"
+        if ministry and leader and not leading.eligible(self.dao.db, ministry.id, leader.id):
+            answer = "unavailable"
         if fill_reader:
             matched = reading_match(item_views, duties)
             if matched:
@@ -994,8 +1019,12 @@ class EventService:
                 else self.dao.db.get(Group, slot.group_id).name,
             plan_item_kind=slot.plan_item_kind,
             response=personal_response(slot),
-        ) for slot in duties]
+        ) for slot in duties if slot.purpose != leading.PURPOSE]
         return PlanView(occurrence=view, initialised=initialised, service_leader=self._service_leader_person(leader),
+                        leading_ministry_id=ministry.id if ministry else None,
+                        leading_roster=bool(ministry and ministry.roster_enabled),
+                        leader_reply=answer, leader_review=review, final_leader_name=_person_name(previous) if previous else None,
+                        leader_slot_id=slot.id if slot else None, leader_revision=slot.revision if slot else None,
                         roster_duties=roster_views, rostered_preacher=preacher,
                         service_theme=occurrence.service_theme if occurrence else None,
                         worship_team_group_id=saved_team.id if saved_team else None,

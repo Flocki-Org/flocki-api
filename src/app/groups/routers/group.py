@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi_pagination import Page, Params
 from sqlalchemy import select
 
+from src.app.access.ministry import coordinator_groups
 from src.app.departments.ministry_types import BIBLE_STUDY
 from src.app.groups.services.groupService import (
     AddGroupMember,
@@ -60,7 +61,7 @@ def check_membership_change(service, actor, group_id, person_id, payload=None):
     if leadership:
         if not can_assign_leaders(service, actor, group_id):
             raise HTTPException(403, "Group leader assignment permission required")
-    else:
+    elif group_id not in coordinator_groups(service.group_dao.db, actor.person_id):
         require_global(service.group_dao.db, actor.person_id, "groups.edit", user_id=actor.user_id)
 
 
@@ -155,7 +156,7 @@ def list_groups(page: int = 1, page_size: int = 10, name: Optional[str] = None, 
     db = service.group_dao.db
     allowed = None
     if "global" not in scopes_for(db, current_user.person_id, "groups.view", user_id=current_user.user_id):
-        allowed = study_groups(db, current_user.person_id) | administered_groups(db, current_user.person_id)
+        allowed = study_groups(db, current_user.person_id) | administered_groups(db, current_user.person_id) | coordinator_groups(db, current_user.person_id)
     return service.search(
         Params(page=page, size=page_size), name, category_id, group_status, include_members,
         department_id=department_id, unassigned=unassigned, allowed_ids=allowed,

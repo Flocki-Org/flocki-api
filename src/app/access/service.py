@@ -7,7 +7,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.app.access.catalog import CATALOGUE, STARTER_ROLES
-from src.app.access.models import GroupAccessRole, AccountRole, PersonRole, Role, RoleGrant
+from src.app.access.ministry import explained, ministry_roles, require_context
+from src.app.access.models import MinistryBinding, GroupAccessRole, AccountRole, PersonRole, Role, RoleGrant
 from src.app.audit.daos.auditDAO import AuditDAO
 from src.app.people.models.database.models import Person
 from src.app.users.models.database.models import User
@@ -66,6 +67,7 @@ class RoleIdsInput(BaseModel):
 
 
 class PersonAccessView(BaseModel):
+    ministry_sources: list[dict] = Field(default_factory=list)
     person_id: int
     role_ids: list[int]
     roles: list[RoleView]
@@ -96,7 +98,7 @@ def inherited_roles():
 
 
 def effective_roles():
-    return select(PersonRole.person_id, PersonRole.role_id).union(inherited_roles()).subquery()
+    return select(PersonRole.person_id, PersonRole.role_id).union(inherited_roles(), ministry_roles()).subquery()
 
 
 def _effective(db, person_id):
@@ -204,7 +206,7 @@ def bootstrap_superadmin(db: Session, user_id: int | None = None):
         if role is None:
             # A locally created office role keeps its name, assignments and grants.
             # Allocate a distinct display name for the built-in designation.
-            if key in {"elder", "deacon"}:
+            if key in {"elder", "deacon", "ministry-member", "ministry-coordinator", "service-planner", "rostered-service-leader"}:
                 suffix = 1
                 while db.scalar(select(Role.id).where(Role.name_key == name.casefold())) is not None:
                     suffix += 1
@@ -268,7 +270,7 @@ def get_person_access(db, person_id) -> PersonAccessView:
     if db.get(Person, person_id) is None:
         raise HTTPException(404, "Person not found")
     roles = _effective(db, person_id)
-    return PersonAccessView(person_id=person_id, role_ids=[r.id for r in _person_roles(db, person_id)],
+    return PersonAccessView(person_id=person_id, ministry_sources=explained(db, person_id), role_ids=[r.id for r in _person_roles(db, person_id)],
                             roles=[get_role_view(r) for r in roles], effective_permissions=_aggregate(roles))
 
 
@@ -296,6 +298,12 @@ def save_role(db, actor, payload: RoleInput, role_id=None) -> RoleView:
     if role_id:
         role = _require_custom_role(db, role_id)
         _has_ceiling(db, actor.person_id, role.grants, actor_user_id=actor.user_id)
+        if db.scalar(select(MinistryBinding.role_id).where(MinistryBinding.role_id == role_id).limit(1)):
+            require_group_admin(db, actor)
+        if any(g.scope == "ministry" for g in payload.grants):
+            if any(db.scalar(select(t.role_id).where(t.role_id == role_id).limit(1))
+                   for t in (PersonRole, AccountRole, GroupAccessRole)):
+                raise HTTPException(409, "Remove non-ministry assignments first")
         audit_action = "update"
         previous = {(g.permission, g.scope) for g in role.grants}
     else:
@@ -325,6 +333,8 @@ def delete_role(db, actor, role_id):
     require_global(db, actor.person_id, "roles.delete", user_id=actor.user_id)
     role = _require_custom_role(db, role_id)
     _has_ceiling(db, actor.person_id, role.grants, actor_user_id=actor.user_id)
+    if db.scalar(select(MinistryBinding.role_id).where(MinistryBinding.role_id == role_id).limit(1)):
+        raise HTTPException(409, "Remove this role from ministry mappings first")
     if (db.scalar(select(GroupAccessRole.group_id).where(GroupAccessRole.role_id == role_id).limit(1)) is not None
             or db.scalar(select(PersonRole.person_id).where(PersonRole.role_id == role_id).limit(1)) is not None
             or db.scalar(select(AccountRole.user_id).where(AccountRole.role_id == role_id).limit(1)) is not None):
@@ -336,6 +346,7 @@ def delete_role(db, actor, role_id):
 
 def set_person_roles(db, actor, person_id, ids) -> PersonAccessView:
     lock_access_changes(db)
+    require_context(db, ids)
     require_global(db, actor.person_id, "roles.assign", user_id=actor.user_id)
     require_can_manage_person(db, actor.person_id, person_id, actor_user_id=actor.user_id)
     person = db.get(Person, person_id)
@@ -395,6 +406,7 @@ def get_standalone_access(db, user_id: int) -> StandaloneAccessView:
 
 def set_standalone_roles(db, actor, user_id: int, ids: list[int]) -> StandaloneAccessView:
     lock_access_changes(db)
+    require_context(db, ids)
     require_global(db, actor.person_id, "roles.assign", user_id=actor.user_id)
     user = _standalone_user(db, user_id)
     _has_ceiling(db, actor.person_id, load_grants(db, None, user_id=user.id), actor_user_id=actor.user_id)
@@ -430,6 +442,7 @@ def require_group_admin(db, actor):
 def assign_group_access(db, actor, group_id, ids):
     from src.app.groups.models.database.models import Group
     lock_access_changes(db)
+    require_context(db, ids)
     require_group_admin(db, actor)
     group = db.get(Group, group_id)
     if not group:
@@ -473,3 +486,24 @@ def protect_access_membership(db, context, instances):
     actor = db.get(User, uid) if uid else None
     if not actor or not actor.enabled or not is_superadmin(db, actor.person_id):
         raise HTTPException(403, "Only a Superadmin can change membership or status of a group granting access")
+
+
+@event.listens_for(Session, "before_flush")
+def protect_ministry_roles(db, context, instances):
+    from src.app.access.ministry import guard_changes
+    guard_changes(db)
+
+
+@event.listens_for(Session, "after_flush_postexec")
+def check_ministry_roles(db, context):
+    from src.app.access.ministry import verify_changes
+    verify_changes(db)
+    if db.info.pop("check_leader_duties", False):
+        from src.app.rosters.leading import withdraw_ineligible
+        withdraw_ineligible(db)
+
+
+@event.listens_for(Session, "after_rollback")
+def clear_ministry_check(db):
+    db.info.pop("ministry_before", None)
+    db.info.pop("check_leader_duties", None)

@@ -40,7 +40,7 @@ def create_department(payload: DepartmentInput, service: DepartmentService = Dep
         if payload.leader_person_id:
             from src.app.access.service import require_global
             require_global(service.department_dao.db, current_user.person_id, "departments.assign_leaders", user_id=current_user.user_id)
-        return service.create(payload)
+        return service.create(payload, actor=current_user) if payload.apply_role_defaults else service.create(payload)
     except NoPersonException as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     except DepartmentInUseException as exc:
