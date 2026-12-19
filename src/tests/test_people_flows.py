@@ -29,7 +29,7 @@ def sample():
         db.commit()
         actor = db.get(User, 1)
         data = Definition(name="Classes", steps=[
-            dict(name=f"Class {i}", actions=[] if i == 3 else [dict(targets=["user:2", "group:1", "role:1"])])
+            dict(name=f"Class {i}", actions=[] if i == 3 else [dict(targets=["user:2", "group:1"])])
             for i in range(1, 5)])
         f = api.edit(data, None, db, actor)
         f = api.lifecycle(f["id"], "publish", 1, db, actor)
@@ -280,7 +280,7 @@ def test_step_enter_slack_delivery(sample, monkeypatch, mode):
     step.name = "Send welcome email"
     step.instructions = "Use the approved welcome template."
     step.owner = None if mode == "notice_only" else "user:2" if mode == "same_dm" else "group:1"
-    # Overlapping group, role and individually named targets still produce one DM.
+    # Overlapping group and individually named targets still produce one DM.
     step.actions = [*step.actions, {"enabled": True, "targets": ["user:2", "user:1"]}]
     c = dict(install="church", enabled=True, generation="1",
              routes=[dict(owner="group:1", kind="task", channel="C1", private=False,
@@ -369,9 +369,10 @@ def test_outbox_retries_only_the_failed_task_destination(sample, monkeypatch):
 
     db, actor, f = sample
     step = db.query(Step).filter_by(flow=f["id"]).order_by(Step.position).first()
-    step.owner, step.actions = "role:1", []
+    db.add(GroupMembership(group_id=1, person_id=1))
+    step.owner, step.actions = "group:1", []
     config = dict(install="church", enabled=True, generation="one", fields={},
-                  routes=[dict(owner="role:1", kind="task", private=True, recipients=[1, 2])])
+                  routes=[dict(owner="group:1", kind="task", private=True, recipients=[1, 2])])
     slack.put(db, "config", config)
     db.commit()
     monkeypatch.setenv("FLOCKI_SLACK_KEY", "enabled")
@@ -451,3 +452,21 @@ def test_transition_domain_events_follow_effective_owner_and_command_idempotency
         ("people_flow.task_assigned", 1, None),
         ("people_flow.task_completed", 1, None),
     ]]
+
+
+def test_role_recipients_rejected_and_mixed_actions_cleaned(sample):
+    from pydantic import ValidationError
+    from src.app.schema_updates import _remove_role_recipients
+    from src.app.people_flows.models import Step
+    from src.app.people_flows.service import eligible
+
+    db, actor, flow = sample
+    with pytest.raises(ValidationError):
+        Definition(name="Care", steps=[dict(name="Contact", actions=[dict(targets=["role:1"])])])
+    assert not eligible(db, ["role:1"])
+    step = db.query(Step).filter_by(flow=flow["id"]).first()
+    step.actions = [dict(targets=["role:1"]), dict(targets=["group:1", "role:1", "user:2"], enabled=True)]
+    db.flush()
+    _remove_role_recipients(db.connection())
+    db.refresh(step)
+    assert step.actions == [dict(targets=["group:1", "user:2"], enabled=True)]

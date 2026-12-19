@@ -19,14 +19,14 @@ def test_notification_rules_use_canonical_channel_mappings(monkeypatch):
     assert calls == [config]
 
 
-def test_unscoped_slack_channel_uses_intersection_of_trusted_group_and_role(monkeypatch):
+def test_unscoped_slack_channel_uses_intersection_of_trusted_groups(monkeypatch):
     cfg = {"install": "workspace", "enabled": True, "token": "encrypted", "bot": "bot"}
     mappings = [
         dict(owner="group:20", channel="C_WELCOME", trusted_only=True),
-        dict(owner="role:28", channel="C_WELCOME", trusted_only=True),
+        dict(owner="group:28", channel="C_WELCOME", trusted_only=True),
         dict(owner="group:21", channel="C_WELCOME", trusted_only=False),
     ]
-    eligible = {"group:20": {1, 2, 4}, "role:28": {2, 3, 4}}
+    eligible = {"group:20": {1, 2, 4}, "group:28": {2, 3, 4}}
 
     def trusted(db, owner, *, assignment):
         assert assignment is False
@@ -41,5 +41,5 @@ def test_unscoped_slack_channel_uses_intersection_of_trusted_group_and_role(monk
     assert slack_destination(None, 21, "C_WELCOME") == (cfg, None)
     assert slack_destination(None, 22, "C_WELCOME") is None
     assert slack_destination(None, None, "C_UNMAPPED") is None
-    eligible["role:28"] = {3, 4}
+    eligible["group:28"] = {3, 4}
     assert slack_destination(None, None, "C_WELCOME") is None

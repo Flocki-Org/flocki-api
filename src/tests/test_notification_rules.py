@@ -5,7 +5,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from src.app.access.models import AccountRole, GroupAccessRole, PersonRole, Role, RoleGrant
+from src.app.access.models import PersonRole, Role, RoleGrant
 from src.app.access.policy import rule as access_rule
 from src.app.database import Base, get_db
 from src.app.departments.models.database.models import AppRole, Department, DepartmentGroup, RoleAssignment
@@ -181,24 +181,11 @@ def test_dm_rules_allow_only_opted_in_verified_accounts_and_respect_group_scope(
 
 
 
-def test_group_and_role_recipient_queries_respect_scope_and_current_membership(client_and_session):
+def test_group_recipient_queries_respect_scope_and_current_membership(client_and_session):
     client, session = client_and_session
-    with next(session()) as db:
-        db.add_all([
-            Role(id=3, key="test-team-role", name="Test role", name_key="test role"),
-            Role(id=4, key="test-outside-role", name="Outside role", name_key="outside role"),
-            GroupAccessRole(group_id=1, role_id=3),
-            GroupAccessRole(group_id=2, role_id=4),
-            PersonRole(person_id=5, role_id=3),
-            User(id=7, first_name="Unlinked account", email="7@example.test"),
-            AccountRole(user_id=7, role_id=3),
-        ])
-        db.commit()
-
-    listing = client.get(PATH, headers=LEADER).json()
-    assert {"id": "3", "label": "Test role", "scope_ids": [1]} in listing["roles"]
-    assert "4" not in {option["id"] for option in listing["roles"]}
-    assert client.post(PATH, headers=LEADER, json=payload(target_kind="role", target_id="4")).status_code == 422
+    assert client.get(PATH, headers=LEADER).json()["roles"] == []
+    for kind in ("role", "email_role", "slack_dm_role"):
+        assert client.post(PATH, headers=ADMIN, json=payload(target_kind=kind, target_id="2")).status_code == 422
     assert client.post(PATH, headers=LEADER, json=payload(target_kind="group", target_id="2")).status_code == 422
 
     def create(actor, **kwargs):
@@ -208,10 +195,7 @@ def test_group_and_role_recipient_queries_respect_scope_and_current_membership(c
 
     scopes = {
         create(LEADER, target_kind="group", target_id="1"): [2, 3, 4],
-        create(LEADER, target_kind="role", target_id="3"): [2, 3, 4],
         create(LEADER, target_kind="slack_dm_group", target_id="1"): [2, 3, 4],
-        create(LEADER, target_kind="slack_dm_role", target_id="3"): [2, 3, 4],
-        create(ADMIN, scope_id=None, target_kind="role", target_id="3"): [2, 3, 4, 5, 7],
         create(ADMIN, scope_id=None, target_kind="group", target_id="2"): [5],
     }
     with next(session()) as db:

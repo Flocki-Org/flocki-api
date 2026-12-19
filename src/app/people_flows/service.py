@@ -88,13 +88,15 @@ def members(db, key):
                               .where(Group.id == pk, Group.status == "active", GroupMembership.status == "active"))
 
 
-def recipient_query(db, keys):
-    return select(User).where(User.enabled.is_(True), or_(*(members(db, key) for key in keys)),
+def recipient_query(db, keys, *, assignment=False):
+    if not assignment:
+        keys = [key for key in keys if key.startswith(("user:", "group:"))]
+    return select(User).where(User.enabled.is_(True), or_(False, *(members(db, key) for key in keys)),
                                or_(User.person_id.is_(None), User.person_id.in_(select(Person.id).where(*live))))
 
 
 def eligible(db, keys, *, assignment=False):
-    return {user.id for user in db.scalars(recipient_query(db, keys))
+    return {user.id for user in db.scalars(recipient_query(db, keys, assignment=assignment))
             if not assignment or visible(db, user)}
 
 

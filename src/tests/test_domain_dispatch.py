@@ -201,21 +201,20 @@ def test_whole_church_dm_addresses_only_the_selected_linked_account(database, mo
     asyncio.run(verify())
 
 
-def test_group_and_role_fanout_is_paged_deduplicated_and_rechecked(database, monkeypatch):
+def test_overlapping_group_fanout_is_paged_deduplicated_and_rechecked(database, monkeypatch):
     from src.app.domain_events import router
 
-    members = {"group": [1, 2, 3], "role": [2, 4], "slack_dm_group": [1, 2, 3],
-               "slack_dm_role": [2, 4]}
+    members = {"7": [1, 2, 3], "8": [2, 4], "9": [1, 2, 3], "10": [2, 4]}
     cursors = []
     delivered = []
 
     def eligible(db, rule, *, after, limit):
         cursors.append((rule.target_kind, after, limit))
-        return [u for u in members[rule.target_kind] if u > after][:limit]
+        return [u for u in members[rule.target_id] if u > after][:limit]
 
     monkeypatch.setattr(router, "may_dispatch_rule", lambda *_: True)
     monkeypatch.setattr(router, "recipient_user_ids", eligible)
-    monkeypatch.setattr(router, "rule_contains_user", lambda db, rule, uid: uid in members[rule.target_kind])
+    monkeypatch.setattr(router, "rule_contains_user", lambda db, rule, uid: uid in members[rule.target_id])
     monkeypatch.setattr(router, "dm_targets", lambda db, people: [p for p in people if p["id"] in ("2", "4")])
     monkeypatch.setattr(dispatch, "RULE_BATCH", 2)
     monkeypatch.setattr(dispatch, "deliver_inbox",
@@ -233,7 +232,7 @@ def test_group_and_role_fanout_is_paged_deduplicated_and_rechecked(database, mon
         sessions = async_sessionmaker(engine)
         with Session(database) as db:
             db.add_all([Rule(event_type="person.created", enabled=True, target_kind=kind, target_id=str(i))
-                        for i, kind in enumerate(members, 7)])
+                        for i, kind in enumerate(["group", "group", "slack_dm_group", "slack_dm_group"], 7)])
             db.flush()
             publish(db, "person.created", entity_id=1)
             db.commit()
@@ -242,7 +241,7 @@ def test_group_and_role_fanout_is_paged_deduplicated_and_rechecked(database, mon
                 if not await dispatch.fan_out_one(db):
                     break
         # User 3 leaves the group after fan-out; they shouldn't receive this older job.
-        members["group"].remove(3)
+        members["7"].remove(3)
         for _ in range(10):
             async with sessions.begin() as db:
                 if not await dispatch.deliver_one(db):
