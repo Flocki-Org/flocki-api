@@ -10,7 +10,7 @@ from src.app.database import get_db
 from src.app.events.models.database.models import EventOccurrence
 from src.app.events.permissions import allows_plan, grant_scopes, visible_occurrences
 from src.app.events.services.eventService import EventService, NoSeriesException, NoOccurrenceException, NoOrderOfServiceException
-from src.app.groups.models.database.models import GroupMembership
+from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.notifications.models import Notice, Subscription, Watch, now
 from src.app.notifications.service import SECTIONS
 from src.app.sermons.access import get_sermon_actor
@@ -155,6 +155,27 @@ def audiences(db, actor, service):
             from src.app.domain_events.models import DomainEvent
             published = db.get(DomainEvent, id)
             return inbox_target(db, actor, published, lookup) if published else None
+        if kind == "membership_request":
+            from src.app.access.models import MembershipRequest
+            from src.app.access.service import is_superadmin
+            request = db.get(MembershipRequest, id)
+            if request and request.state == "pending" and is_superadmin(db, actor.person_id):
+                return db.get(Group, request.group_id).name, f"/groups/{request.group_id}"
+            return None
+        if kind == "leader_review":
+            from src.app.rosters import leading
+            from src.app.rosters.models import DutyAssignment
+            from src.app.rosters.service import personal_response
+            slot = db.get(DutyAssignment, id)
+            if not slot or slot.state != "published" or not leading.can_assign(db, actor, slot.department_id):
+                return None
+            occ = service.dao.get_occurrence(slot.service_series_id, slot.service_original_date)
+            if not occ or occ.status == "cancelled" or occ.service_leader_slot_id != slot.id:
+                return None
+            if personal_response(slot) != "declined" and slot.response != "withdrawn" and not occ.leader_review:
+                return None
+            day = occ.moved_to_date or occ.original_date
+            return f"Service leader · {day:%d %b}", f"/ministries/{slot.department_id}/roster?start={day}"
         if kind == "roster_duty":
             from src.app.rosters.replies import current, local_now
             from src.app.rosters.service import personal_response
@@ -221,6 +242,8 @@ def audiences(db, actor, service):
 
 
 TITLES = {
+    "membership_request": "Review ministry membership",
+    "leader_review": "Review service leader",
     "roster_assigned": "You’re on the roster",
     "domain_activity": "New Flocki notification", "domain_access_requested": "Access requested",
     "flow_entered": "Entered a People Flow step",

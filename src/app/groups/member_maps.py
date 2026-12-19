@@ -9,13 +9,13 @@ from pydantic import BaseModel
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, load_only, selectinload
 
+from src.app.access.ministry import coordinator_groups, roster_ids
 from src.app.access.group_scope import administered_groups, study_groups
 from src.app.access.service import is_superadmin, scopes_for
 from src.app.config import settings
 from src.app.database import get_db
 from src.app.departments.ministry_types import WORSHIP
 from src.app.departments.models.database.models import Department, DepartmentGroup, DepartmentPerson
-from src.app.rosters.service import led_ministry_ids
 from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.people.models.database.models import Address, Household, PeopleAddress, Person
 from src.app.users.routers.login import get_current_user
@@ -41,20 +41,22 @@ def pinned_ministries(db: Session = Depends(get_db), actor=Depends(get_current_u
     global_groups = global_access(db, actor, "groups.view")
     all_maps = global_access(db, actor, "addresses.view")
     led = study_groups(db, actor.person_id)
-    scoped = led | administered_groups(db, actor.person_id)
+    scoped = led | administered_groups(db, actor.person_id) | coordinator_groups(db, actor.person_id)
     led_ministries = set(db.scalars(select(Group.department_id).where(Group.id.in_(led)))) if led else set()
     ministries = db.scalars(select(Department).where(
         Department.active.is_(True),
         or_(Department.show_in_main_menu.is_(True),
-            and_(Department.ministry_key == WORSHIP, Department.show_in_main_menu.is_(None))),
+            and_(Department.ministry_key.in_((WORSHIP, "service-leading")), Department.show_in_main_menu.is_(None))),
     ).order_by(Department.name, Department.id)).all()
-    led_rosters = set(led_ministry_ids(db, actor.person_id))
+    led_rosters = roster_ids(db, actor.person_id)
     global_rosters = overview or global_access(db, actor, "departments.edit")
     rows = []
     for ministry in ministries:
         groups = []
         if not overview:
-            query = select(Group.id, Group.name).where(Group.department_id == ministry.id, Group.status == "active")
+            linked = select(DepartmentGroup.group_id).where(DepartmentGroup.department_id == ministry.id)
+            query = select(Group.id, Group.name).where(or_(Group.department_id == ministry.id, Group.id.in_(linked)),
+                                                        Group.status == "active", Group.archived_at.is_(None))
             if not global_groups:
                 query = query.where(Group.id.in_(scoped))
             groups = [dict(row._mapping) for row in db.execute(query.order_by(Group.name, Group.id))]

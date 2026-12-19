@@ -9,7 +9,9 @@ CORPORATE_READING = "corporate-bible-reading"
 BIBLE_STUDY = "bible-study"
 WORSHIP = "worship"
 PREACHING = "preaching"
+SERVICE_LEADING = "service-leading"
 BUILTIN_TYPES = {
+    SERVICE_LEADING: "Service Leading",
     CORPORATE_READING: "Corporate Bible Reading",
     PREACHING: "Preaching",
     WORSHIP: "Worship",
@@ -25,7 +27,7 @@ BUILTIN_TYPES = {
 
 def shown_in_main_menu(ministry):
     return ministry.show_in_main_menu is True or (
-        ministry.show_in_main_menu is None and ministry.ministry_key == WORSHIP
+        ministry.show_in_main_menu is None and ministry.ministry_key in (WORSHIP, SERVICE_LEADING)
     )
 
 

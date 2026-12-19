@@ -111,10 +111,5 @@ def with_roster_counts(db, occurrences):
 
 
 def led_ministry_ids(db, person_id):
-    if person_id is None:
-        return []
-    from src.app.departments.models.database.models import AppRole, Department, RoleAssignment
-    return sorted(set(db.scalars(select(AppRole.department_id).join(RoleAssignment).join(
-        Department, Department.id == AppRole.department_id,
-    ).where(RoleAssignment.person_id == person_id, RoleAssignment.scope_key == "ministry",
-            AppRole.kind == "ministry_leader", Department.active.is_(True)))))
+    from src.app.access.ministry import roster_ids
+    return sorted(roster_ids(db, person_id, write=True))

@@ -226,6 +226,9 @@ class CreatedSeriesView(SeriesView):
 
 
 class OccurrenceView(BaseModel):
+    leader_enabled: bool = False
+    leader_name: Optional[str] = None
+    leader_reply: Optional[str] = None
     venue_override: bool = False
     key: str = Field(description="Stable reference: '<series_id>:<original_date>'")
     id: Optional[int] = Field(None, description="Set once the occurrence has been saved")
@@ -430,6 +433,8 @@ class ConfigureServiceLeaders(BaseModel):
 
 
 class ServiceLeaderAssignment(BaseModel):
+    slot_id: Optional[int] = None
+    revision: Optional[int] = None
     person_id: Optional[int] = Field(..., gt=0)
 
 class RosterDutyView(BaseModel):
@@ -448,6 +453,14 @@ class WorshipTeamOption(BaseModel):
 
 
 class PlanView(BaseModel):
+    leading_ministry_id: Optional[int] = None
+    leading_roster: bool = False
+    leader_reply: Optional[str] = None
+    leader_review: bool = False
+    final_leader_name: Optional[str] = None
+    leader_slot_id: Optional[int] = None
+    leader_revision: Optional[int] = None
+    can_assign_leader: bool = False
     rostered_preacher: Optional[RosteredPreacher] = None
     roster_duties: List[RosterDutyView] = Field(default_factory=list)
     can_edit: bool = False

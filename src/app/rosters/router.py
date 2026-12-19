@@ -5,9 +5,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import or_, select, tuple_
 
+from src.app.access.ministry import roster_ids
 from src.app.access.service import is_superadmin, scopes_for
 from src.app.departments.ministry_types import CORPORATE_READING
-from src.app.departments.models.database.models import AppRole, Department, DepartmentPerson, RoleAssignment
+from src.app.departments.models.database.models import Department, DepartmentPerson
 from src.app.events.models.events import PlanView
 from src.app.events.permissions import plan_capabilities, require_plan
 from src.app.events.routers.event import _handle
@@ -15,7 +16,8 @@ from src.app.events.services.eventService import EventService
 from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.people.models.database.models import Person
 from src.app.rosters.models import DutyAssignment
-from src.app.rosters import replies
+from src.app.rosters import leading, replies
+from src.app.departments.ministry_types import SERVICE_LEADING
 from src.app.rosters.service import ministry_groups, personal_response
 from src.app.sermons.service import lock_occurrence
 from src.app.users.routers.login import get_current_user
@@ -27,22 +29,13 @@ def _global(db, actor, permission):
     return "global" in scopes_for(db, actor.person_id, permission, user_id=actor.user_id)
 
 
-def _leader(db, actor, department_id):
-    return actor.person_id is not None and bool(db.scalar(
-        select(RoleAssignment.id).join(AppRole).where(
-            RoleAssignment.person_id == actor.person_id, RoleAssignment.scope_key == "ministry",
-            AppRole.kind == "ministry_leader", AppRole.department_id == department_id,
-        ).limit(1)
-    ))
-
-
 def require_roster(db, actor, department_id, *, write=False):
     department = db.get(Department, department_id)
     if not department or not department.active:
         raise HTTPException(404, "Ministry not found")
     editor = (is_superadmin(db, actor.person_id) or _global(db, actor, "departments.edit")
-              or _leader(db, actor, department_id))
-    if not editor and (write or not _global(db, actor, "departments.view")):
+              or department_id in roster_ids(db, actor.person_id, write=True))
+    if not editor and (write or (not _global(db, actor, "departments.view") and department_id not in roster_ids(db, actor.person_id))):
         raise HTTPException(403, "You do not have access to this ministry roster")
     if not department.roster_enabled:
         raise HTTPException(404, "Roster is disabled for this ministry")
@@ -99,18 +92,22 @@ class Batch(BaseModel):
     slots: list[SlotVersion] = Field(min_length=1, max_length=400)
 
 
-def view(db, row, *, editor=False):
-    answer = personal_response(row)
+def view(db, row, *, editor=False, hide_reply=False):
+    answer = "withdrawn" if row.purpose and row.response == "withdrawn" else personal_response(row)
+    if hide_reply:
+        answer = None
     assignee = db.get(Person if row.person_id else Group, row.person_id or row.group_id)
     return {**{key: getattr(row, key) for key in DutyInput.model_fields}, "id": row.id,
             "department_id": row.department_id, "state": row.state, "revision": row.revision,
-            "response": answer, "response_source": "assignee" if answer else None,
+            "reply_hidden": hide_reply, "response": answer, "response_source": "assignee" if answer else None,
             "team_replies": replies.team_replies(db, row) if editor and row.group_id and row.state == "published" else [],
             "assignee_name": display(assignee) if row.person_id else assignee.name}
 
 
 def valid_choice(service, department, payload):
     db = service.dao.db
+    if department.ministry_key == SERVICE_LEADING:
+        leading.check(db, department, payload)
     if payload.plan_item_kind == "reading" and department.ministry_key != CORPORATE_READING:
         raise HTTPException(422, "Only the Corporate Bible Reading ministry can link reader assignments to a plan")
     if payload.person_id and not db.scalar(ministry_people(department.id).where(Person.id == payload.person_id)):
@@ -196,10 +193,12 @@ def roster(department_id: int, start: date, end: date, actor=Depends(get_current
         "services": [{"series_id": row.series_id, "original_date": row.original_date,
                       "date": row.date, "time": row.start_time, "title": row.title, "status": row.status}
                      for row in services],
-        "people": [{"id": member.id, "name": display(member)} for member in db.scalars(ministry_people(department_id))] if editor else [],
-        "teams": [{"id": team.id, "name": team.name} for team in db.scalars(
+        "people": [{"id": member.id, "name": display(member)} for member in db.scalars(
+            ministry_people(department_id).where(Person.id.in_(leading.member_ids(department_id)))
+            if department.ministry_key == SERVICE_LEADING else ministry_people(department_id))] if editor else [],
+        "teams": [] if department.ministry_key == SERVICE_LEADING else [{"id": team.id, "name": team.name} for team in db.scalars(
             select(Group).where(Group.id.in_(ministry_groups(department_id))).order_by(Group.name))] if editor else [],
-        "slots": [view(db, row, editor=editor) for row in slots if editor or row.state == "published"],
+        "slots": [view(db, row, editor=editor, hide_reply=not editor and row.person_id != actor.person_id) for row in slots if editor or row.state == "published"],
     }
 
 
@@ -304,6 +303,10 @@ def create_slot(department_id: int, payload: DutyInput, actor=Depends(get_curren
     db.scalar(select(Department).where(Department.id == department_id).with_for_update())
     valid_choice(service, department, payload)
     row = DutyAssignment(department_id=department_id, **payload.model_dump())
+    if department.ministry_key == SERVICE_LEADING:
+        if any(leading.lookup(db, row.service_series_id, row.service_original_date, state) for state in ("published", "draft")):
+            raise HTTPException(409, "Edit the existing leader for this service")
+        row.purpose = leading.PURPOSE
     db.add(row)
     db.commit()
     return view(db, row)
@@ -320,6 +323,19 @@ def edit_slot(department_id: int, slot_id: int, payload: DutyChange, actor=Depen
         raise HTTPException(409, "This assignment was cancelled")
     valid_choice(service, department, payload)
     changes = payload.model_dump(exclude={"revision"})
+    if department.ministry_key == SERVICE_LEADING:
+        if (row.service_series_id, row.service_original_date) != (payload.service_series_id, payload.service_original_date):
+            raise HTTPException(409, "Cancel the old assignment before moving it to another service")
+        if row.state == "published":
+            if leading.lookup(db, row.service_series_id, row.service_original_date, "draft"):
+                raise HTTPException(409, "Edit the draft replacement instead")
+            if row.person_id == payload.person_id and row.response != "withdrawn":
+                raise HTTPException(409, "Choose a different leader")
+            replacement = DutyAssignment(department_id=department.id, purpose=leading.PURPOSE,
+                                         replaces_id=row.id, **changes)
+            db.add(replacement)
+            db.commit()
+            return view(db, replacement)
     if row.state == "published" and any(getattr(row, key) != value for key, value in changes.items()):
         row.state = "draft"
         replies.clear_invitations(db, row)
@@ -335,6 +351,9 @@ def publish(department_id: int, payload: Batch, actor=Depends(get_current_user),
             service: EventService = Depends(EventService)):
     db = service.dao.db
     department, _ = require_roster(db, actor, department_id, write=True)
+    db.refresh(department, with_for_update=True)
+    if not department.active or not department.roster_enabled:
+        raise HTTPException(409, "The roster has been disabled")
     if len({slot.id for slot in payload.slots}) != len(payload.slots):
         raise HTTPException(422, "Each assignment can only appear once")
     rows = [lock_slot(db, department_id, slot.id, slot.revision) for slot in sorted(payload.slots, key=lambda item: item.id)]
@@ -342,7 +361,10 @@ def publish(department_id: int, payload: Batch, actor=Depends(get_current_user),
         if row.state != "draft":
             raise HTTPException(409, "Only draft assignments can be published")
         valid_choice(service, department, DutyInput(**{key: getattr(row, key) for key in DutyInput.model_fields}))
-        replies.publish_duty(db, row)
+        if department.ministry_key == SERVICE_LEADING:
+            leading.publish(service, row)
+        else:
+            replies.publish_duty(db, row)
         row.revision += 1
     db.flush()
     services = {(row.service_series_id, row.service_original_date) for row in rows
@@ -357,13 +379,20 @@ def publish(department_id: int, payload: Batch, actor=Depends(get_current_user),
 def cancel_slot(department_id: int, slot_id: int, payload: SlotVersion, actor=Depends(get_current_user),
                 service: EventService = Depends(EventService)):
     db = service.dao.db
-    require_roster(db, actor, department_id, write=True)
+    department, _ = require_roster(db, actor, department_id, write=True)
+    db.refresh(department, with_for_update=True)
     if slot_id != payload.id:
         raise HTTPException(422, "Assignment does not match")
     row = lock_slot(db, department_id, slot_id, payload.revision)
-    replies.clear_invitations(db, row)
-    row.state = "cancelled"
-    row.revision += 1
+    if row.purpose == leading.PURPOSE:
+        if row.state == "published" and leading.lookup(db, row.service_series_id, row.service_original_date, "draft"):
+            raise HTTPException(409, "Cancel the draft replacement first")
+        leading.retire(db, row)
+        leading.reconcile(db, row)
+    else:
+        replies.clear_invitations(db, row)
+        row.state = "cancelled"
+        row.revision += 1
     db.commit()
     return view(db, row, editor=True)
 
@@ -399,9 +428,7 @@ def accessible_rosters(actor=Depends(get_current_user), service: EventService = 
     if not all_visible:
         if not actor.person_id:
             return []
-        managed_ids = select(AppRole.department_id).join(RoleAssignment).where(
-            RoleAssignment.person_id == actor.person_id, RoleAssignment.scope_key == "ministry", AppRole.kind == "ministry_leader"
-        )
+        managed_ids = roster_ids(db, actor.person_id)
         query = query.where(Department.id.in_(managed_ids))
     return [{"id": row.id, "name": row.name, "ministry_type": row.ministry_key} for row in db.scalars(query)]
 
@@ -450,6 +477,9 @@ def save_quick_assignments(service, department, assignments):
         data = assignment.model_dump()
         # The ministry type, not the caller, controls service plan linking.
         data["plan_item_kind"] = None
+        if department.ministry_key == SERVICE_LEADING:
+            leading.check(db, department, assignment)
+            data.update(purpose=leading.PURPOSE, label="Lead service")
         if assignment.person_id and assignment.person_id not in member_ids:
             raise HTTPException(422, "Choose active members of this ministry. Nothing was saved.")
         if assignment.group_id and assignment.group_id not in group_ids:
