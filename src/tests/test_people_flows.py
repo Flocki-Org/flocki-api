@@ -27,6 +27,8 @@ def sample():
         db.flush()
         db.add_all([PersonRole(person_id=i, role_id=1) for i in (1, 2)])
         db.commit()
+        from src.app.domain_events.registry import seed_catalogue
+        seed_catalogue(db)
         actor = db.get(User, 1)
         data = Definition(name="Classes", steps=[
             dict(name=f"Class {i}", actions=[] if i == 3 else [dict(targets=["user:2", "group:1"])])
@@ -271,7 +273,7 @@ def test_current_assignee_can_comment_without_progress(sample, monkeypatch, key)
 
 @pytest.mark.parametrize("mode", ["channel", "outsiders", "same_dm", "unlinked", "muted",
                                   "disabled", "removed", "stale", "notice_only", "relaxed"])
-def test_step_enter_slack_delivery(sample, monkeypatch, mode):
+def test_pending_pre_migration_step_slack_delivery(sample, monkeypatch, mode):
     from src.app import slack
     from src.app.people_flows.models import Run, Step
 
@@ -308,6 +310,15 @@ def test_step_enter_slack_delivery(sample, monkeypatch, mode):
     cmd = Enrol(person=3, revision=2, command=uuid4())
     result = api.enrol(f["id"], cmd, db, actor)
     assert api.enrol(f["id"], cmd, db, actor) == result
+    from src.app.domain_events.models import Rule
+    from src.app.domain_events.flow_rules import ENTER
+    assert not db.query(slack.Job).filter_by(kind="step_notice").count()
+    # Simulate a queued DM from before cutover.
+    dm_rule = Rule(step_id=step.id, event_type=ENTER, target_kind="slack_dm", target_id="2", created_by=1)
+    db.add(dm_rule)
+    slack.capture(db, "step_notice", result["card"]["id"], version=1, revision=f["revision"],
+                  entry=db.query(Notice).one().target_id, recipient=2)
+    db.commit()
     notice = db.query(slack.Job).filter_by(kind="step_notice").one()
     task = db.query(slack.Job).filter_by(kind="task").one()
     assert notice.data["recipient"] == 2
@@ -315,13 +326,13 @@ def test_step_enter_slack_delivery(sample, monkeypatch, mode):
     if mode == "disabled":
         db.get(User, 2).enabled = False
     if mode == "removed":
-        step.actions = [{"enabled": True, "targets": ["group:1"]}]
+        db.delete(dm_rule)
     if mode == "stale":
         db.get(Run, task.target).version += 1
     db.commit()
 
     # Process the DM first: deduplication does not depend on poll ordering.
-    task.next_attempt += 1
+    task.next_attempt = notice.next_attempt + 1
     db.commit()
     notice_result = slack.process_outbox_one(db, now=notice.next_attempt)
     db.commit()
@@ -469,3 +480,69 @@ def test_role_recipients_rejected_and_mixed_actions_cleaned(sample):
     _remove_role_recipients(db.connection())
     db.refresh(step)
     assert step.actions == [dict(targets=["group:1", "user:2"], enabled=True)]
+
+
+def test_shared_step_rules_reorder_duplicate_and_disable(sample):
+    from src.app.domain_events import router as rules
+    from src.app.domain_events.models import Rule, DomainEvent, Delivery
+    from src.app.domain_events.flow_rules import ENTER, COMPLETE
+    from src.app.domain_events.dispatch import matching_rules
+    db, actor, flow = sample
+    first = flow["steps"][0]["id"]
+    page = rules.list_rules(False, db, actor)
+    bound = [r for r in page["rules"] if r.get("step_id") == first]
+    assert len(bound) == 2
+    for row in bound:
+        rules.delete_rule(row["id"], db, actor)
+    payload = rules.RuleInput(event_type=COMPLETE, step_id=first, target_kind="group", target_id="1")
+    with pytest.raises(HTTPException):
+        rules.create_rule(payload.model_copy(update={"step_id": None}), db, actor)
+    rule = rules.create_rule(payload, db, actor)
+    clone = api.lifecycle(flow["id"], "duplicate", 2, db, actor)
+    copied = db.query(Rule).filter_by(step_id=clone["steps"][0]["id"]).one()
+    assert copied.id != rule["id"] and copied.event_type == COMPLETE
+    steps = [dict(id=s["id"], name=s["name"]) for s in flow["steps"]]
+    steps[1:] = reversed(steps[1:])
+    updated = api.edit(Definition(name="Changed", revision=2, steps=steps), flow["id"], db, actor)
+    assert [s["id"] for s in updated["steps"]] == [s["id"] for s in steps]
+    rid = api.enrol(flow["id"], Enrol(person=3, revision=3, command=uuid4()), db, actor)["card"]["id"]
+    assert not db.query(Notice).count()
+    api.move(rid, Move(operation="advance", revision=3, version=1, command=uuid4()), db, actor)
+    event = db.query(DomainEvent).filter_by(event_type="people_flow.task_advanced").one()
+    assert {r.event_type for r in db.scalars(matching_rules(event))} == {ENTER, COMPLETE}
+    assert db.query(Delivery).one().status == "sent"
+
+
+def test_step_rule_migration_is_idempotent_and_silent(sample):
+    from src.app.domain_events.flow_rules import migrate
+    from src.app.domain_events.models import Rule, DomainEvent
+    db, actor, flow = sample
+    step = db.get(api.Step, flow["steps"][2]["id"])
+    step.actions = [dict(enabled=False, targets=["user:2", "group:1", "role:1"])]
+    db.flush()
+    migrate(db.connection())
+    migrate(db.connection())
+    db.refresh(step)
+    assert step.actions == [] and not db.query(DomainEvent).count()
+    rows = db.query(Rule).filter_by(step_id=step.id).all()
+    assert sorted(r.target_kind for r in rows) == ["group", "person", "slack_dm"]
+    assert all(not r.enabled and not r.notify_actor for r in rows)
+
+
+def test_new_flow_binds_staged_rules_only_after_validation(sample):
+    from src.app.domain_events import router as rules
+    from src.app.domain_events.flow_rules import ENTER
+    db, actor, flow = sample
+    data = Definition(name="Visits", steps=[dict(name="Call", rules=[
+        dict(event_type=ENTER, target_kind="group", target_id="1", notify_actor=False)])])
+    created = api.edit(data, None, db, actor)
+    step = created["steps"][0]
+    stored, = [r for r in rules.list_rules(False, db, actor)["rules"] if r.get("step_id") == step["id"]]
+    assert stored["target_id"] == "1" and not stored["notify_actor"]
+    assert step["audience"] == ["group"] and not db.query(Notice).count()
+    data.steps[0].rules[0].event_type = "person.created"
+    with pytest.raises(HTTPException) as invalid:
+        api.edit(data, None, db, actor)
+    assert invalid.value.status_code == 422
+    db.rollback()
+    assert db.query(api.Flow).filter_by(name="Visits").count() == 1

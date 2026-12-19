@@ -302,3 +302,34 @@ def test_filter_migration_does_not_broaden_existing_service_rules(database):
     with Session(database) as db:
         rows = list(db.scalars(select(Rule).order_by(Rule.id)))
         assert [(r.scope_id, r.enabled) for r in rows] == [(2, False), (None, True), (2, True)]
+
+
+def test_flow_transition_shares_delivery_keys_across_step_and_general_rules(database):
+    from src.app.domain_events.flow_rules import ENTER, COMPLETE
+
+    with Session(database) as db:
+        db.add_all([
+            Rule(event_type="people_flow.task_advanced", target_kind="person", target_id="1"),
+            Rule(event_type=ENTER, step_id=8, target_kind="person", target_id="1"),
+            Rule(event_type=COMPLETE, step_id=7, target_kind="email", target_id="1"),
+            Rule(event_type=ENTER, step_id=7, target_kind="slack_dm", target_id="1"),
+        ])
+        db.flush()
+        event = publish(db, "people_flow.task_advanced", entity_id=42)
+        event.entered_step_id, event.completed_step_id = 8, 7
+        db.flush()
+        # The restricted inbox receipt was delivered during the flow transaction.
+        db.add(Delivery(event_id=event.id, target_kind="person", target_id="1", status="sent"))
+        db.commit()
+
+    async def verify():
+        engine = dispatch.make_engine(database.url)
+        sessions = async_sessionmaker(engine)
+        async with sessions.begin() as db:
+            assert await dispatch.fan_out_one(db)
+        async with sessions() as db:
+            rows = await db.execute(select(Delivery.target_kind, Delivery.status).order_by(Delivery.id))
+            assert rows.all() == [("person", "sent"), ("email", "pending")]
+        await engine.dispose()
+
+    asyncio.run(verify())

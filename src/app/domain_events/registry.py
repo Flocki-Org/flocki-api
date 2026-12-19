@@ -37,6 +37,8 @@ class Definition:
 
 
 CATALOG = {
+    "people_flow.step_entered": Definition("People Flow step entered", "global", "people_flows.view", "people_flows"),
+    "people_flow.step_completed": Definition("People Flow step completed", "global", "people_flows.view", "people_flows"),
     "sermon.created": Definition("Sermon created", "global", "sermons.view", "sermons", "sermon", "sermon_created"),
     "sermon.share_ready": Definition("Sermon ready to share", "global", "sermons.view", "sermons", "sermon"),
     "person.created": Definition("Person added", "global", "people.view", "people", "person", "person_created"),
@@ -70,5 +72,7 @@ def publish(db, event_type, *, entity_id, actor_id=None, scope_id=None, scope_ro
         raise ValueError("Domain event requires positive database identifiers")
     if not definition.accepts_filter(scope_id, scope_role_id):
         raise ValueError("Event does not accept this activity party")
-    db.add(DomainEvent(event_type=event_type, entity_id=entity_id, actor_id=actor_id,
-                       scope_id=scope_id, scope_role_id=scope_role_id))
+    event = DomainEvent(event_type=event_type, entity_id=entity_id, actor_id=actor_id,
+                       scope_id=scope_id, scope_role_id=scope_role_id)
+    db.add(event)
+    return event

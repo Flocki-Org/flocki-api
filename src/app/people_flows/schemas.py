@@ -1,4 +1,5 @@
 from datetime import date
+from src.app.domain_events.rule_input import RuleInput
 from typing import Annotated, Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, StringConstraints, model_validator
@@ -42,6 +43,7 @@ class Assignment(Input):
 
 
 class Stage(Input):
+    rules: list[RuleInput] = Field(default_factory=list, max_length=100)
     owner: Owner | None = None
     due_days: int | None = Field(None, ge=0, le=3650)
     id: int | None = None

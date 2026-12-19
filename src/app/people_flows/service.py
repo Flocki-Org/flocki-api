@@ -1,9 +1,12 @@
 from datetime import timedelta
 from fastapi import HTTPException
 from sqlalchemy import or_, select, func
-from src.app.access.service import scopes_for
-from src.app.groups.models.database.models import Group
+
+from src.app.access.models import AccountRole, Role
+from src.app.access.service import scopes_for, effective_roles
+from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.notifications.models import Notice, now
+
 from src.app.people.models.database.models import Person
 from src.app.users.models.database.models import User
 from .models import Flow, Step, Run, Entry, Delivery
@@ -48,8 +51,8 @@ def notification_step(db, user, eid):
     if not row:
         return None
     p, step, flow, run = row
-    keys = [k for action in step.actions if action["enabled"] for k in action["targets"]]
-    if not keys or not db.scalar(recipient_query(db, keys).where(User.id == user.id)):
+    from src.app.domain_events.flow_rules import current_recipient
+    if not current_recipient(db, step, user.id):
         return None
     return dict(person=label(p), flow=flow.name, step=step.name,
                 instructions=step.instructions, due=due_date(run, step))
@@ -94,43 +97,17 @@ def eligible(db, keys, *, assignment=False):
             if not assignment or visible(db, user)}
 
 
-def named_notification_keys(step):
-    return {key for action in step.actions if action["enabled"]
-            for key in action["targets"] if key.startswith("user:")}
-
-
-def notify(db, entry, flow, step, *, slack_recipients=None):
-    sent, outcomes = set(), []
-    for action in step.actions:
-        if not action["enabled"]:
-            continue
-        users = eligible(db, action["targets"])
-        if not flow.options["notify_actor"]:
-            users.discard(entry.actor)
-        outcomes.append(dict(eligible=len(users), added=len(users - sent)))
-        sent.update(users)
-    if slack_recipients is not None:
-        slack_recipients.update(uid for uid in sent if f"user:{uid}" in named_notification_keys(step))
-    for uid in sent:
-        notice = Notice(user_id=uid, target_type="flow_entry", target_id=entry.id,
-                        kind="flow_entered", section="people_flows")
-        db.add(notice)
-        db.flush()
-        db.add(Delivery(entry=entry.id, recipient=uid, notice=notice.id))
-    return dict(delivered=len(sent), warning=bool(outcomes and not sent), outcomes=outcomes)
-
-
 def steps(db, flow):
     return list(db.scalars(select(Step).where(Step.flow == flow.id).order_by(Step.position)))
 
 
 def stage(s, manager=False):
-    audience = sorted({key.split(":")[0] for a in s.actions if a["enabled"] for key in a["targets"]})
+    audience = []
     result = dict(id=s.id, name=s.name, instructions=s.instructions, audience=audience)
     result["due_days"] = s.due_days
     if manager:
         result["owner"] = s.owner
-        result["actions"] = s.actions
+        result["actions"] = []
     return result
 
 

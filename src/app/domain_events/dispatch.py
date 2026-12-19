@@ -153,13 +153,29 @@ def slack_dm_destination(db, user_id, event):
     if not config.get("enabled") or not config.get("token"):
         return None
     member = dm_member(db, user_id, config)
+    if member and getattr(event, "entered_step_id", None):
+        from src.app.people_flows.models import Run, Step
+        from src.app.slack import audience
+        run = db.get(Run, event.entity_id)
+        if run and run.status == "active" and run.step == event.entered_step_id:
+            owner = run.assignee or db.get(Step, run.step).owner
+            private = any(r["kind"] == "task" and r["owner"] == owner and r.get("private")
+                          for r in config.get("routes", []))
+            if owner and (owner.startswith("user:") or private) and member in audience(db, config, "task", owner):
+                return None
     return (config, member) if member else None
 
 
 def matching_rules(event, *, after=0):
     # An explicit subscription starts when configured. It never replays historic events.
+    from .flow_rules import ENTER, COMPLETE
+    triggers = [(Rule.event_type == event.event_type) & Rule.step_id.is_(None)]
+    if event.entered_step_id:
+        triggers.append((Rule.event_type == ENTER) & (Rule.step_id == event.entered_step_id))
+    if event.completed_step_id:
+        triggers.append((Rule.event_type == COMPLETE) & (Rule.step_id == event.completed_step_id))
     return select(Rule).where(
-        Rule.id > after, Rule.event_type == event.event_type, Rule.enabled.is_(True),
+        Rule.id > after, or_(*triggers), Rule.enabled.is_(True),
         Rule.target_kind.in_((*AUDIENCES, "person", "email", "slack_dm", "channel")),
         Rule.updated_at <= event.created_at,
         or_(Rule.scope_id.is_(None), Rule.scope_id == event.scope_id),
@@ -237,6 +253,8 @@ def authorized_rule(db, job, event):
             (Rule.scope_id.is_(None) & Rule.scope_role_id.is_(None)), Rule.id)
     return next((rule for rule in db.scalars(rules.execution_options(yield_per=RULE_BATCH))
                  if not (rule.target_kind == "email_group" and "mute:group:" + rule.target_id in muted)
+                 and not (rule.step_id and not rule.notify_actor and job.target_kind != "channel"
+                          and str(event.actor_id) == job.target_id)
                  and may_dispatch_rule(db, rule)
                  and (rule.target_kind not in AUDIENCES or rule_contains_user(db, rule, int(job.target_id)))), None)
 
@@ -258,7 +276,7 @@ async def deliver_one(session, *, at=None):
         job.status = await session.run_sync(deliver_inbox, int(job.target_id), event, job)
     else:
         try:
-            label = CATALOG[event.event_type].label
+            label = CATALOG[rule.event_type].label
             if job.target_kind == "email":
                 job.rule_id = rule.id
                 provider = email_transport.provider()

@@ -517,7 +517,9 @@ def open_link(origin, path):
 
 
 def publish_step_notice(db, c, j, run, step, origin):
-    from src.app.people_flows.service import named_notification_keys, notification_step
+    # Drain pre-migration jobs only. New DMs use the domain dispatcher.
+    from src.app.people_flows.service import notification_step
+    from src.app.domain_events.flow_rules import ENTER, step_rules
 
     data = j.data
     flow = db.get(Flow, run.flow)
@@ -525,7 +527,9 @@ def publish_step_notice(db, c, j, run, step, origin):
         return "obsolete"
     uid = data["recipient"]
     key = f"user:{uid}"
-    if (key not in named_notification_keys(step) or uid not in eligible(db, [key])
+    if (not any(r.enabled and r.event_type == ENTER and r.target_kind == "slack_dm"
+                and r.target_id == str(uid) for r in step_rules(db, step.id))
+            or uid not in eligible(db, [key])
             or not notification_step(db, db.get(User, uid), data["entry"])):
         return "obsolete"
     dest = links(db, c).get(uid)
