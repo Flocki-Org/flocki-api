@@ -14,7 +14,7 @@ from src.app.access.group_scope import administered_groups, study_groups
 from src.app.access.service import is_superadmin, scopes_for
 from src.app.config import settings
 from src.app.database import get_db
-from src.app.departments.ministry_types import WORSHIP
+from src.app.departments.ministry_types import BIBLE_STUDY, WORSHIP
 from src.app.departments.models.database.models import Department, DepartmentGroup
 from src.app.groups.map_places import (
     VenueLayer, area_cell, empty_venues, first_home, people_pins, person_name, placed as is_placed,
@@ -205,6 +205,23 @@ def people_map(filters=Depends(build_people_filters), placed: bool | None = Quer
     return render_map(db, "People", query, "exact", venues=layer, placed_only=placed)
 
 
+def can_plan_studies(db, actor):
+    return all(global_access(db, actor, key) for key in ("addresses.view", "people.view", "groups.view"))
+
+
+@router.get("/member-maps/ministries/{item_id}/study-planning")
+def study_planning(item_id: int, period: int = Query(56, ge=1, le=180),
+                   db: Session = Depends(get_db), actor=Depends(get_current_user)):
+    from src.app.groups.study_planning import planning_data
+
+    if not can_plan_studies(db, actor):
+        raise HTTPException(403, "Directory, group and address access required")
+    ministry = db.get(Department, item_id)
+    if not mappable(ministry) or ministry.ministry_key != BIBLE_STUDY:
+        raise HTTPException(404, "Study planning is unavailable")
+    return planning_data(db, item_id, ministry_groups(item_id), period, is_superadmin(db, actor.person_id))
+
+
 @router.get("/member-maps/{kind}/{item_id}")
 def member_map(kind: Literal["groups", "ministries"], item_id: int,
                group_id: int | None = Query(None, gt=0, description="Ministry maps only: show one group in the ministry"),
@@ -247,6 +264,8 @@ def member_map(kind: Literal["groups", "ministries"], item_id: int,
     result = render_map(db, name, select(Person).where(Person.id.in_(ids)), precision, venues=layer)
     if kind == "ministries":
         result["group"] = group
+        if item.ministry_key == BIBLE_STUDY and precision == "exact" and can_plan_studies(db, actor):
+            result["study_planning"] = True
     return result
 
 

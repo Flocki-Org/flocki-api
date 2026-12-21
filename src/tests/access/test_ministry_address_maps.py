@@ -377,3 +377,51 @@ def test_people_map_uses_directory_filters_and_placement(portal):
                       params={"baptism_date_from": "2021-01-01", "baptism_date_to": "2015-01-01"}).status_code == 422
     with_venues = client.get("/member-maps/people", headers=admin, params={"show_venues": True}).json()
     assert "venues" in with_venues and with_venues["venues"] == []
+
+
+def test_planning_map_limits_directory_and_separates_attendance(ministry):
+    from src.app.events.models.database.models import EventOccurrence
+    client, engine, ids, series, admin = ministry
+    path = f"/member-maps/ministries/{ids['study']}"
+    plan = path + "/study-planning"
+    maya, _ = sign_in(client, "maya@example.com")
+    assert client.get(plan, headers=maya).status_code == 403
+    assert client.get(plan, headers=admin, params={"period": 181}).status_code == 422
+    assert client.get(path, headers=admin).json()["study_planning"]
+    assert "study_planning" not in client.get(path, headers=maya).json()
+    with Session(engine) as db:
+        guest = db.scalar(select(Person).where(Person.first_name == "Maya"))
+        guest.lifecycle_status = "regular_attender"
+        lydia = db.scalar(select(Person).where(Person.first_name == "Lydia"))
+        lydia.membership_status = "member"
+        grant(db, guest.id, "planning", "people.view", "addresses.view", "groups.view")
+        today = datetime.date.today()
+        for key in ["home", "hall"]:
+            db.add(EventOccurrence(series_id=series[key], original_date=today,
+                                   attendance_group=ids["tuesday"], attendance_version=1,
+                                   attendance_data={"members": [{"id": lydia.id}],
+                                                    "published": {"marks": [2], "note": "Private note",
+                                                                  "extra": [{"person_id": guest.id}]},
+                                                    "draft": {"marks": [1]}}))
+        db.commit()
+    response = client.get(plan, headers=admin)
+    assert response.status_code == 200, response.text
+    assert "no-store" in response.headers["cache-control"]
+    assert all(x not in response.text for x in ("Private Street", "Quiet", "Gone", "Private note"))
+    data = response.json()
+    people = {p["name"].split()[0]: p for p in data["people"]}
+    assert people["Lydia"]["membership"] == "member"
+    assert people["Lydia"]["group_ids"] == [ids["tuesday"]]
+    assert people["Lydia"]["attendance"] == "none"
+    assert people["Maya"]["attendance"] == "present" and not people["Maya"]["group_ids"]
+    assert people["Noah"]["latitude"] is None and people["Noah"]["attendance"] == "unknown"
+    assert any(v["group_id"] == ids["tuesday"] and not v["option"] for v in data["venues"])
+    assert any(v["group_id"] == ids["thursday"] and v["option"] for v in data["venues"])
+    limited = client.get(plan, headers=maya).json()
+    assert not limited["attendance_available"] and all(p["attendance"] is None for p in limited["people"])
+    with Session(engine) as db:
+        row = db.scalar(select(EventOccurrence).where(EventOccurrence.series_id == series["hall"]))
+        row.attendance_data = {"draft": {"marks": [2]}}
+        db.commit()
+    assert next(p for p in client.get(plan, headers=admin).json()["people"]
+                if p["name"].startswith("Lydia"))["attendance"] == "unknown"
