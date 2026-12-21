@@ -42,14 +42,21 @@ def test_maintenance_starts_with_tasks_and_members_can_move_cards(portal):
     assert [column["name"] for column in board.json()["columns"]] == ["To Do", "In Progress", "Done"]
     assert board.json()["can_manage"] is True
 
-    todo, doing, _done = board.json()["columns"]
+    todo, doing, done = board.json()["columns"]
+    assert [col["marks_completed"] for col in (todo, doing, done)] == [False, False, True]
+    done_url = f"/ministry-tasks/{ministry['id']}/columns/{done['id']}"
+    renamed_done = client.request("PUT", done_url, headers=admin, json={"name": "Resolved"})
+    assert renamed_done.json()["marks_completed"] is True
+    changed = client.request("PUT", done_url, headers=admin, json={"marks_completed": False})
+    assert changed.json()["marks_completed"] is False
     card = client.request("POST", f"/ministry-tasks/{ministry['id']}/cards", headers=admin, json={
         "title": "Fix the hall light", "column_id": todo["id"],
     })
     assert card.status_code == 201, card.text
 
-    extra = client.request("POST", f"/ministry-tasks/{ministry['id']}/columns", headers=admin, json={"name": "Waiting"})
+    extra = client.request("POST", f"/ministry-tasks/{ministry['id']}/columns", headers=admin, json={"name": "Waiting", "marks_completed": True})
     assert extra.status_code == 201, extra.text
+    assert extra.json()["marks_completed"] is True
     renamed = client.request(
         "PUT", f"/ministry-tasks/{ministry['id']}/columns/{extra.json()['id']}",
         headers=admin, json={"name": "On hold"},
@@ -63,6 +70,8 @@ def test_maintenance_starts_with_tasks_and_members_can_move_cards(portal):
     visible = client.get(f"/ministry-tasks/{ministry['id']}", headers=member)
     assert visible.status_code == 200, visible.text
     assert visible.json()["can_manage"] is False
+    assert visible.json()["columns"][-1]["marks_completed"] is True
+    assert client.request("PUT", done_url, headers=member, json={"marks_completed": True}).status_code == 403
     moved = client.request(
         "PUT", f"/ministry-tasks/{ministry['id']}/cards/{card.json()['id']}",
         headers=member,

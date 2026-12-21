@@ -7,7 +7,7 @@ from src.app.departments.organisation import affiliations, appointments
 from src.app.ministry_tasks.models import TaskCard, TaskColumn
 from src.app.people.models.database.models import Person
 
-DEFAULT_COLUMNS = ("To Do", "In Progress", "Done")
+DEFAULT_COLUMNS = (("To Do", False), ("In Progress", False), ("Done", True))
 
 
 def global_access(db, actor, permission):
@@ -60,8 +60,8 @@ def ensure_board(db, ministry_id):
     existing = db.scalar(select(TaskColumn.id).where(TaskColumn.ministry_id == ministry_id).limit(1))
     if existing is not None:
         return
-    for position, name in enumerate(DEFAULT_COLUMNS):
-        db.add(TaskColumn(ministry_id=ministry_id, name=name, position=position))
+    for position, (name, completed) in enumerate(DEFAULT_COLUMNS):
+        db.add(TaskColumn(ministry_id=ministry_id, name=name, position=position, marks_completed=completed))
     db.flush()
 
 

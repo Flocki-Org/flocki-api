@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Date, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, String, Text, false
 
 from src.app.database import Base
 from src.app.notifications.models import now
@@ -9,6 +9,7 @@ class TaskColumn(Base):
     id = Column(Integer, primary_key=True)
     ministry_id = Column(Integer, ForeignKey("ministries.id"), nullable=False)
     name = Column(String(80), nullable=False)
+    marks_completed = Column(Boolean, nullable=False, default=False, server_default=false())
     position = Column(Integer, nullable=False)
     __table_args__ = (Index("ix_ministry_task_columns_ministry", "ministry_id", "position", "id"),)
 
