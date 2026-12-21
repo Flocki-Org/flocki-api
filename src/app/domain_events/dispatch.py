@@ -44,6 +44,14 @@ def inbox_target(db, actor, event, lookup):
     definition = CATALOG.get(event.event_type)
     if not definition or not actor.enabled:
         return None
+    if definition.target_type == "ministry_task":
+        from src.app.ministry_tasks.models import TaskCard
+        from src.app.ministry_tasks.service import can_view
+        card = db.get(TaskCard, event.entity_id)
+        actor_token = type("Actor", (), {"user_id": actor.id, "person_id": actor.person_id})()
+        if not card or not can_view(db, actor_token, card.ministry_id):
+            return None
+        return card.title, f"/ministries/{card.ministry_id}/tasks"
     if definition.target_type:
         return lookup(definition.target_type, event.entity_id, definition.legacy_kind or event.event_type)
     if "global" not in grant_scopes(db, actor, definition.permission):
@@ -168,12 +176,17 @@ def slack_dm_destination(db, user_id, event):
 
 def matching_rules(event, *, after=0):
     # An explicit subscription starts when configured. It never replays historic events.
+    from .column_rules import ENTER as COLUMN_ENTER, LEFT as COLUMN_LEFT
     from .flow_rules import ENTER, COMPLETE
-    triggers = [(Rule.event_type == event.event_type) & Rule.step_id.is_(None)]
+    triggers = [(Rule.event_type == event.event_type) & Rule.step_id.is_(None) & Rule.column_id.is_(None)]
     if event.entered_step_id:
         triggers.append((Rule.event_type == ENTER) & (Rule.step_id == event.entered_step_id))
     if event.completed_step_id:
         triggers.append((Rule.event_type == COMPLETE) & (Rule.step_id == event.completed_step_id))
+    if getattr(event, "entered_column_id", None):
+        triggers.append((Rule.event_type == COLUMN_ENTER) & (Rule.column_id == event.entered_column_id))
+    if getattr(event, "left_column_id", None):
+        triggers.append((Rule.event_type == COLUMN_LEFT) & (Rule.column_id == event.left_column_id))
     return select(Rule).where(
         Rule.id > after, or_(*triggers), Rule.enabled.is_(True),
         Rule.target_kind.in_((*AUDIENCES, "person", "email", "slack_dm", "channel")),
@@ -253,7 +266,7 @@ def authorized_rule(db, job, event):
             (Rule.scope_id.is_(None) & Rule.scope_role_id.is_(None)), Rule.id)
     return next((rule for rule in db.scalars(rules.execution_options(yield_per=RULE_BATCH))
                  if not (rule.target_kind == "email_group" and "mute:group:" + rule.target_id in muted)
-                 and not (rule.step_id and not rule.notify_actor and job.target_kind != "channel"
+                 and not ((rule.step_id or rule.column_id) and not rule.notify_actor and job.target_kind != "channel"
                           and str(event.actor_id) == job.target_id)
                  and may_dispatch_rule(db, rule)
                  and (rule.target_kind not in AUDIENCES or rule_contains_user(db, rule, int(job.target_id)))), None)

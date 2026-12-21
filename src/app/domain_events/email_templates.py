@@ -15,6 +15,7 @@ FIELDS = {
     "series": ("calendar.summary",),
     "occurrence": ("service.summary",),
     None: ("flow.name",),
+    "ministry_task": ("task.title", "ministry.name", "column.name"),
 }
 
 
@@ -81,6 +82,18 @@ def context(db, user, event, detail, recipient):
     elif kind is None:
         run = db.get(Run, event.entity_id)
         values["flow.name"] = db.get(Flow, run.flow).name
+    elif kind == "ministry_task":
+        from src.app.departments.models.database.models import Department
+        from src.app.ministry_tasks.models import TaskCard, TaskColumn
+        card = db.get(TaskCard, event.entity_id)
+        column_id = event.entered_column_id or event.left_column_id or (card.column_id if card else None)
+        column = db.get(TaskColumn, column_id) if column_id else None
+        ministry = db.get(Department, card.ministry_id) if card else None
+        values.update({
+            "task.title": card.title if card else values["event.label"],
+            "ministry.name": ministry.name if ministry else "Ministry",
+            "column.name": column.name if column else "Column",
+        })
     else:
         values[FIELDS[kind][0]] = detail[0] or values["event.label"]
     return values
@@ -144,6 +157,6 @@ def prepare(db, rule, event, job, link):
                                 body="Sign in to Flocki to view this activity or request access.")
         return render(generic, {}, recipient, link)
     values = context(db, user, event, detail, recipient)
-    if getattr(rule, "step_id", None):
+    if getattr(rule, "step_id", None) or getattr(rule, "column_id", None):
         values["event.label"] = CATALOG[rule.event_type].label
     return render(template, values, recipient, link)

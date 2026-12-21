@@ -70,15 +70,17 @@ def pinned_ministries(db: Session = Depends(get_db), actor=Depends(get_current_u
         events = bool(ministry.events_enabled is not False and (
             overview or ministry.id in coordinated
             or global_access(db, actor, "events.view") or global_access(db, actor, "services.view")))
+        from src.app.ministry_tasks.service import can_view
+        tasks = bool(ministry.tasks_enabled is True and can_view(db, actor, ministry.id))
         ministry_map = bool(ministry.address_map_enabled and (all_maps or overview or ministry.id in coordinated))
         study_maps = bool(ministry.address_map_enabled and ministry.id in led_ministries)
         worship = ministry.ministry_key == WORSHIP
         worship_pages = worship and any(
             scopes_for(db, actor.person_id, permission, user_id=actor.user_id) for permission in _WORSHIP_PAGE_PERMISSIONS
         )
-        if overview or groups or ministry_map or study_maps or roster or events or worship_pages:
+        if overview or groups or ministry_map or study_maps or roster or events or tasks or worship_pages:
             rows.append(dict(id=ministry.id, name=ministry.name, icon=ministry.icon, overview=overview, groups=groups,
-                worship=worship, roster=roster, events=events,
+                worship=worship, roster=roster, events=events, tasks=tasks,
                 has_study_maps=study_maps, ministry_map=ministry_map))
     return rows
 

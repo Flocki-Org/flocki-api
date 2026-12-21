@@ -107,6 +107,7 @@ def test_ministry_table_rename_retains_associations_and_foreign_keys():
             connection.execute(text(f"ALTER TABLE {new} RENAME TO {old}"))
         connection.execute(text("INSERT INTO departments (id, name, active, ministry_key, address_map_enabled, roster_enabled, created_at, updated_at) "
                                 "VALUES (21, 'Bible Study', TRUE, 'bible-study', TRUE, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"))
+        assert connection.scalar(text("SELECT tasks_enabled FROM departments WHERE id = 21")) == 0
         connection.execute(text("INSERT INTO department_groups (department_id, group_id, created_at) VALUES (21, 17, CURRENT_TIMESTAMP)"))
         connection.execute(text("INSERT INTO department_people (department_id, person_id, created_at) VALUES (21, 43, CURRENT_TIMESTAMP)"))
         connection.execute(text("UPDATE departments SET icon = 'book-open' WHERE id = 21"))
@@ -118,6 +119,7 @@ def test_ministry_table_rename_retains_associations_and_foreign_keys():
         assert connection.execute(text("SELECT name, ministry_key, icon FROM ministries WHERE id = 21")).one() == (
             "Bible Study", "bible-study", "book-open",
         )
+        assert connection.scalar(text("SELECT tasks_enabled FROM ministries WHERE id = 21")) == 0
         assert connection.scalar(text("SELECT group_id FROM ministry_groups WHERE department_id = 21")) == 17
         assert connection.scalar(text("SELECT person_id FROM ministry_people WHERE department_id = 21")) == 43
         for table in ("ministry_groups", "ministry_people", "app_roles", "groups", "ministry_duty_assignments"):

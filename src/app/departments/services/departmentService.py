@@ -57,6 +57,7 @@ class DepartmentInput(MinistryTypeInput):
     address_map_enabled: bool = False
     roster_enabled: bool = False
     events_enabled: bool = True
+    tasks_enabled: Optional[bool] = None
     name: str
     description: Optional[str] = None
     parent_id: Optional[int] = None
@@ -74,6 +75,7 @@ class DepartmentUpdate(MinistryTypeInput):
     address_map_enabled: bool = False
     roster_enabled: bool = False
     events_enabled: Optional[bool] = None
+    tasks_enabled: Optional[bool] = None
     show_in_main_menu: Optional[bool] = None
     name: Optional[str] = None
     description: Optional[str] = None
@@ -129,6 +131,7 @@ class DepartmentView(BaseModel):
     address_map_enabled: bool = False
     roster_enabled: bool = False
     events_enabled: bool = True
+    tasks_enabled: bool = False
     show_in_main_menu: bool = False
     id: int
     name: str
@@ -230,6 +233,7 @@ class DepartmentService:
             address_map_enabled=payload.address_map_enabled,
             roster_enabled=payload.roster_enabled if "roster_enabled" in payload.model_fields_set else key == SERVICE_LEADING,
             events_enabled=payload.events_enabled,
+            tasks_enabled=payload.tasks_enabled if payload.tasks_enabled is not None else key == "maintenance",
             description=payload.description,
             parent_id=payload.parent_id,
             active=payload.active,
@@ -237,6 +241,9 @@ class DepartmentService:
         created = self._save_typed(self.department_dao.add, department)
         from src.app.events.ministry_links import link_defaults_for_ministry
         link_defaults_for_ministry(self.department_dao.db, created.id, created.ministry_key)
+        if created.tasks_enabled:
+            from src.app.ministry_tasks.service import ensure_board
+            ensure_board(self.department_dao.db, created.id)
         self.department_dao.db.commit()
         if payload.leader_person_id:
             self._grant_leader(created, payload.leader_person_id)
@@ -286,7 +293,12 @@ class DepartmentService:
                 raise DepartmentInUseException("Cancel upcoming leader duties before disabling this roster")
         for key, value in data.items():
             setattr(department, key, value)
-        return self._view(self._save_typed(self.department_dao.save, department), self.department_dao.list_departments(True))
+        saved = self._save_typed(self.department_dao.save, department)
+        if saved.tasks_enabled:
+            from src.app.ministry_tasks.service import ensure_board
+            ensure_board(self.department_dao.db, saved.id)
+            self.department_dao.db.commit()
+        return self._view(saved, self.department_dao.list_departments(True))
 
     def delete(self, department_id):
         department = self._require(department_id)
@@ -500,6 +512,7 @@ class DepartmentService:
             address_map_enabled=department.address_map_enabled is True,
             roster_enabled=department.roster_enabled is True,
             events_enabled=department.events_enabled is not False,
+            tasks_enabled=department.tasks_enabled is True,
             child_ids=[row.id for row in rows if row.parent_id == department.id],
             leaders=leaders,
             groups=[

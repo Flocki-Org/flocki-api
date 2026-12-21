@@ -22,6 +22,7 @@ from src.app.domain_events.models import EmailVersion, EmailSuppression, EmailTe
 from src.app.domain_events.registry import CATALOG
 
 from src.app.domain_events.rule_input import RuleInput
+from src.app.domain_events.column_rules import COLUMN_EVENTS, board_options, can_manage_column, column_ministry, managed_columns
 from src.app.domain_events.flow_rules import STEP_EVENTS
 from src.app.people_flows.models import Step, Flow
 from src.app.groups.models.database.models import Group, GroupMembership, GroupRole
@@ -256,6 +257,12 @@ def may_dispatch_rule(db, rule):
     if not rule.enabled or rule.created_by is None or rule.event_type not in CATALOG:
         return False
     creator = db.get(User, rule.created_by)
+    if rule.column_id:
+        column, ministry = column_ministry(db, rule.column_id)
+        if not column or not ministry or not creator:
+            return False
+        if not access_for(db, creator).admin and not can_manage_column(db, creator, rule.column_id):
+            return False
     if rule.step_id:
         from src.app.people_flows.service import has
         step = db.get(Step, rule.step_id)
@@ -263,7 +270,10 @@ def may_dispatch_rule(db, rule):
                 or db.get(Flow, step.flow).state != "published"):
             return False
     access = access_for(db, creator)
-    if not access.covers(rule.scope_id) or (rule.scope_role_id is not None and not access.admin):
+    if rule.column_id:
+        if rule.scope_id is not None or rule.scope_role_id is not None:
+            return False
+    elif not access.covers(rule.scope_id) or (rule.scope_role_id is not None and not access.admin):
         return False
     if rule.scope_id is not None and not group_active(db, rule.scope_id):
         return False
@@ -277,6 +287,16 @@ def may_dispatch_rule(db, rule):
 def validate_rule(db, access, data, actor=None):
     if (data.event_type in STEP_EVENTS) != (data.step_id is not None):
         raise HTTPException(422, "Select a step for step activity only")
+    if (data.event_type in COLUMN_EVENTS) != (data.column_id is not None):
+        raise HTTPException(422, "Select a column for ministry task activity only")
+    if data.step_id and data.column_id:
+        raise HTTPException(422, "Choose either a flow step or a ministry task column")
+    if data.column_id:
+        if not actor or not (access.admin or can_manage_column(db, actor, data.column_id)):
+            raise HTTPException(403, "Managing column rules requires ministry task and notification access")
+        column, ministry = column_ministry(db, data.column_id)
+        if not column or not ministry:
+            raise HTTPException(422, "Choose a current ministry task column")
     if data.step_id:
         from src.app.people_flows.service import has
         if not access.admin or not actor or not has(db, actor, "people_flows.manage"):
@@ -284,7 +304,10 @@ def validate_rule(db, access, data, actor=None):
         step = db.get(Step, data.step_id, with_for_update=True)
         if not step or db.get(Flow, step.flow).state == "archived":
             raise HTTPException(422, "Choose a current flow step")
-    if not access.covers(data.scope_id) or (data.scope_role_id is not None and not access.admin):
+    if data.column_id:
+        if data.scope_id is not None or data.scope_role_id is not None:
+            raise HTTPException(422, "Ministry task column rules apply to that column only")
+    elif not access.covers(data.scope_id) or (data.scope_role_id is not None and not access.admin):
         raise HTTPException(403, "Choose a group you manage")
     if data.scope_id is not None and not group_active(db, data.scope_id):
         raise HTTPException(422, "Choose an active group")
@@ -314,6 +337,8 @@ def describe(rule):
     definition = CATALOG.get(rule.event_type)
     needs_review = bool(definition and not definition.accepts_filter(rule.scope_id, rule.scope_role_id))
     binding = {"step_id": rule.step_id, "notify_actor": rule.notify_actor} if rule.step_id else {}
+    if rule.column_id:
+        binding = {"column_id": rule.column_id, "notify_actor": rule.notify_actor}
     return {"id": rule.id, **binding, **({"template_id": rule.template_id} if rule.template_id else {}), "event_type": rule.event_type, "scope_id": rule.scope_id,
             "scope_role_id": rule.scope_role_id, "target_kind": rule.target_kind, "target_id": rule.target_id,
             "enabled": rule.enabled and not needs_review, "needs_review": needs_review}
@@ -322,7 +347,12 @@ def describe(rule):
 def existing_rule(db, access, rule_id, actor):
     row = db.get(Rule, rule_id, with_for_update=True)
     from src.app.people_flows.service import has
-    if row is None or not access.covers(row.scope_id) or (row.step_id and not has(db, actor, "people_flows.manage")):
+    if row is None or (row.step_id and not has(db, actor, "people_flows.manage")):
+        raise HTTPException(404, "Rule unavailable")
+    if row.column_id:
+        if not (access.admin or can_manage_column(db, actor, row.column_id)):
+            raise HTTPException(404, "Rule unavailable")
+    elif not access.covers(row.scope_id):
         raise HTTPException(404, "Rule unavailable")
     return row
 
@@ -330,11 +360,15 @@ def existing_rule(db, access, rule_id, actor):
 @router.get("")
 def list_rules(capability_only: bool = False, db=DB, actor=Actor):
     access = access_for(db, actor)
+    columns = managed_columns(db, actor, admin=access.admin)
     if capability_only:
-        return dict(can_manage=access.can_manage, admin=access.admin)
-    if not access.can_manage:
+        return dict(can_manage=access.can_manage or bool(columns), admin=access.admin)
+    if not access.can_manage and not columns:
         return dict(types=[], groups=[], roles=[], people=[], channels=[], direct_messages=[], rules=[], can_manage=False, admin=False)
     groups = active_groups(db, access)
+    if columns and not access.admin:
+        board_groups, board_people = board_options(db, columns)
+        groups = {**groups, **board_groups}
     event_types = select(EventType).where(EventType.key.in_(CATALOG)).order_by(EventType.label, EventType.key)
     rules = select(Rule).order_by(Rule.id)
     from src.app.people_flows.service import has
@@ -347,16 +381,32 @@ def list_rules(capability_only: bool = False, db=DB, actor=Actor):
     else:
         rules = rules.where(Rule.step_id.is_(None))
         event_types = event_types.where(EventType.key.not_in(STEP_EVENTS))
+    if not columns:
+        rules = rules.where(Rule.column_id.is_(None))
+        event_types = event_types.where(EventType.key.not_in(COLUMN_EVENTS))
+    elif not access.admin:
+        managed_ids = [column["id"] for column in columns]
+        rules = rules.where(or_(Rule.column_id.is_(None), Rule.column_id.in_(managed_ids)))
     if not access.admin:
-        event_types = event_types.where(EventType.key.in_(
-            key for key, definition in CATALOG.items() if "group" in definition.filter_kinds))
-        rules = rules.where(Rule.scope_id.in_(access.group_ids))
+        allowed = [key for key, definition in CATALOG.items() if "group" in definition.filter_kinds]
+        if columns:
+            allowed.extend(COLUMN_EVENTS)
+        event_types = event_types.where(EventType.key.in_(allowed or [""]))
+        if access.can_manage:
+            rules = rules.where(or_(Rule.column_id.is_not(None), Rule.scope_id.in_(access.group_ids or [-1])))
+        else:
+            rules = rules.where(Rule.column_id.in_([column["id"] for column in columns]))
     from src.app.domain_events.dispatch import email_origin
 
     people = person_targets(db, access)
+    if columns and not access.admin:
+        known = {person["id"] for person in people}
+        people = sorted([*people, *[person for person in board_people if person["id"] not in known]],
+                        key=lambda item: (item["label"].casefold(), item["id"]))
     templates = db.scalars(select(EmailTemplate).order_by(EmailTemplate.name))
     return dict(
         flow_steps=bindings,
+        task_columns=columns,
         email_configured=bool(email_transport.provider() and email_origin()),
         email_templates=[describe_template(t) for t in templates],
         can_manage=True, admin=access.admin,

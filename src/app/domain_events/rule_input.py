@@ -13,4 +13,5 @@ class RuleInput(BaseModel):
     target_id: Annotated[str, Field(min_length=1, max_length=32)]
     enabled: bool = True
     step_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
+    column_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
     notify_actor: bool = True

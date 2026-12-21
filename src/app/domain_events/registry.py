@@ -39,6 +39,8 @@ class Definition:
 CATALOG = {
     "people_flow.step_entered": Definition("People Flow step entered", "global", "people_flows.view", "people_flows"),
     "people_flow.step_completed": Definition("People Flow step completed", "global", "people_flows.view", "people_flows"),
+    "ministry_task.column_entered": Definition("Ministry task entered a column", "global", "departments.view", "ministry_tasks", "ministry_task"),
+    "ministry_task.column_left": Definition("Ministry task left a column", "global", "departments.view", "ministry_tasks", "ministry_task"),
     "sermon.created": Definition("Sermon created", "global", "sermons.view", "sermons", "sermon", "sermon_created"),
     "sermon.share_ready": Definition("Sermon ready to share", "global", "sermons.view", "sermons", "sermon"),
     "person.created": Definition("Person added", "global", "people.view", "people", "person", "person_created"),

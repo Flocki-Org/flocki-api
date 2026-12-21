@@ -21,6 +21,7 @@ Admins can set church-wide rules. Delegated editors manage only qualifying group
 | `calendar.event_created` | Owning group, if assigned |
 | `people_flow.enrolled`, `people_flow.task_assigned`, `people_flow.task_advanced`, `people_flow.task_completed` | Assigned group, when present |
 | `service_plan.finalized` | None. Finalisation is a church-wide change; choose Worship Team, Service Leaders or another audience as the recipient. |
+| `ministry_task.column_entered`, `ministry_task.column_left` | None. Each rule is bound to one ministry task column. |
 
 ## Developer rule
 
@@ -57,4 +58,8 @@ The central rules list and a saved step edit the same rule IDs. For new steps th
 
 Step entry matches enrolment and advancement. Step completion matches the step left during advancement or final completion. These are filters on one event, so overlapping destinations share a delivery key. Reopening a step sends no entry notification. A restricted entry inbox receipt is recorded immediately. Other deliveries use the normal queue. Interactive task messages still use the task integration.
 
-Deploy the API first, then refresh web clients. The migration consumes old step actions without publishing events, preserves paused rules and the operator preference, and creates a separate Slack DM rule for previously named accounts. Delivery checks the original flow creator's current permissions. Review migrated rules if the creator has lost access or the destination is unavailable. Saving a rule as an authorised manager transfers responsibility to that account.
+## Ministry task column rules (revision 045)
+
+The central rules list and the ministry tasks board edit the same rule IDs. Creating a task publishes column entry for the starting column. Moving a task publishes one event that records the column left and the column entered. A save that leaves the column unchanged publishes nothing. Managing a column rule requires ministry task management for that board. Church-wide notification managers can also edit those rules. Recipients are people or groups. A recipient who can open the board sees the task title and a link to the board.
+
+Deploy the API first, then refresh web clients. Startup applies revision 045 and seeds the two column events. A column with notification rules cannot be deleted until those rules are removed.
