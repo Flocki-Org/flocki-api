@@ -6,6 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.app.database import get_db
+from src.app.domain_events.column_rules import ENTER, column_rules
+from src.app.domain_events.registry import publish
 from src.app.ministry_tasks.models import TaskCard, TaskColumn, TaskComment
 from src.app.ministry_tasks.service import (
     board_people,
@@ -135,6 +137,9 @@ def create_card(ministry_id: int, payload: CardInput, db: Session = DB, actor=Ac
         created_by=actor.user_id,
     )
     db.add(card)
+    db.flush()
+    envelope = publish(db, ENTER, entity_id=card.id, actor_id=actor.user_id)
+    envelope.entered_column_id = column.id
     db.commit()
     db.refresh(card)
     return card_view(db, card)
@@ -151,6 +156,7 @@ def update_card(ministry_id: int, card_id: int, payload: CardUpdate, db: Session
     detail_fields = {"title", "description", "assignee_person_id", "due_on"}
     if fields & detail_fields and not managing:
         raise HTTPException(403, "Only an admin or the ministry coordinator can edit this task")
+    previous_column = card.column_id
     if payload.column_id is not None:
         column_or_404(db, ministry_id, payload.column_id)
         card.column_id = payload.column_id
@@ -169,6 +175,10 @@ def update_card(ministry_id: int, card_id: int, payload: CardUpdate, db: Session
         if "due_on" in fields:
             card.due_on = payload.due_on
     card.version += 1
+    if card.column_id != previous_column:
+        envelope = publish(db, ENTER, entity_id=card.id, actor_id=actor.user_id)
+        envelope.left_column_id = previous_column
+        envelope.entered_column_id = card.column_id
     db.commit()
     db.refresh(card)
     return card_view(db, card)
@@ -216,6 +226,8 @@ def delete_column(ministry_id: int, column_id: int, db: Session = DB, actor=Acto
         raise HTTPException(409, "Keep at least one column")
     if db.scalar(select(TaskCard.id).where(TaskCard.column_id == column.id).limit(1)):
         raise HTTPException(409, "Move the cards out of this column before deleting it")
+    if column_rules(db, column.id):
+        raise HTTPException(409, "Remove the notification rules for this column before deleting it")
     db.delete(column)
     db.commit()
     return {"ok": True}

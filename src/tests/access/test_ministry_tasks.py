@@ -4,18 +4,24 @@ from sqlalchemy.orm import Session
 from src.app.access.policy import enforce_access
 from src.app.departments.models.database.models import Department, DepartmentPerson
 from src.app.departments.routers import department
+from src.app.domain_events.models import DomainEvent, Rule
+from src.app.domain_events.registry import seed_catalogue
+from src.app.domain_events.router import router as notification_rules
 from src.app.ministry_tasks import router as ministry_tasks
 from src.tests.users.test_account_lifecycle import portal, sign_in
 
 
-def mount(client):
-    for router in (department.router, ministry_tasks.router):
+def mount(client, engine):
+    with Session(engine) as db:
+        seed_catalogue(db)
+        db.commit()
+    for router in (department.router, ministry_tasks.router, notification_rules):
         client.app.include_router(router, dependencies=[Depends(enforce_access)])
 
 
 def test_maintenance_starts_with_tasks_and_members_can_move_cards(portal):
     client, engine, (admin_id, lydia, maya, _), _ = portal
-    mount(client)
+    mount(client, engine)
     admin, _ = sign_in(client, "admin@example.com")
 
     hospitality = client.request("POST", "/departments", headers=admin, json={
@@ -89,3 +95,73 @@ def test_maintenance_starts_with_tasks_and_members_can_move_cards(portal):
         "DELETE", f"/ministry-tasks/{ministry['id']}/columns/{doing['id']}", headers=admin,
     )
     assert blocked.status_code == 409
+
+
+def test_column_moves_publish_events_and_column_rules_can_be_edited(portal):
+    client, engine, (_admin_person, _lydia, maya, _), admin_id = portal
+    mount(client, engine)
+    admin, _ = sign_in(client, "admin@example.com")
+    created = client.request("POST", "/departments", headers=admin, json={
+        "name": "Buildings", "ministry_type": "maintenance",
+    })
+    ministry = created.json()
+    board = client.get(f"/ministry-tasks/{ministry['id']}", headers=admin).json()
+    todo, doing, _done = board["columns"]
+    card = client.request("POST", f"/ministry-tasks/{ministry['id']}/cards", headers=admin, json={
+        "title": "Fix the hall light", "column_id": todo["id"],
+    }).json()
+
+    with Session(engine) as db:
+        events = db.query(DomainEvent).filter(DomainEvent.entity_id == card["id"]).all()
+        assert len(events) == 1
+        assert events[0].event_type == "ministry_task.column_entered"
+        assert events[0].entered_column_id == todo["id"]
+        db.add(DepartmentPerson(department_id=ministry["id"], person_id=maya))
+        db.commit()
+
+    unchanged = client.request(
+        "PUT", f"/ministry-tasks/{ministry['id']}/cards/{card['id']}",
+        headers=admin, json={"title": "Fix the hall light", "version": card["version"]},
+    )
+    assert unchanged.status_code == 200, unchanged.text
+    moved = client.request(
+        "PUT", f"/ministry-tasks/{ministry['id']}/cards/{card['id']}",
+        headers=admin, json={"column_id": doing["id"], "version": unchanged.json()["version"]},
+    )
+    assert moved.status_code == 200, moved.text
+
+    with Session(engine) as db:
+        events = db.query(DomainEvent).filter(DomainEvent.entity_id == card["id"]).order_by(DomainEvent.id).all()
+        assert len(events) == 2
+        assert events[1].left_column_id == todo["id"]
+        assert events[1].entered_column_id == doing["id"]
+
+    rule = client.request("POST", "/notification-rules", headers=admin, json={
+        "event_type": "ministry_task.column_entered",
+        "column_id": doing["id"],
+        "target_kind": "person",
+        "target_id": str(admin_id),
+        "notify_actor": False,
+    })
+    assert rule.status_code == 201, rule.text
+    assert rule.json()["column_id"] == doing["id"]
+    listed = client.get("/notification-rules", headers=admin)
+    assert listed.status_code == 200, listed.text
+    assert any(row["id"] == doing["id"] for row in listed.json()["task_columns"])
+    assert any(row["id"] == rule.json()["id"] for row in listed.json()["rules"])
+
+    member, _ = sign_in(client, "maya@example.com")
+    denied = client.request("POST", "/notification-rules", headers=member, json={
+        "event_type": "ministry_task.column_left",
+        "column_id": todo["id"],
+        "target_kind": "person",
+        "target_id": str(admin_id),
+    })
+    assert denied.status_code == 403
+
+    blocked = client.request(
+        "DELETE", f"/ministry-tasks/{ministry['id']}/columns/{doing['id']}", headers=admin,
+    )
+    assert blocked.status_code == 409
+    with Session(engine) as db:
+        assert db.query(Rule).filter(Rule.column_id == doing["id"]).count() == 1
