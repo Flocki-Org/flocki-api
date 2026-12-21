@@ -203,10 +203,11 @@ def test_global_tasks_respects_assignment_access_and_completion(portal):
         "title": "Fix gate", "assignee_person_id": maya, "due_on": "2026-12-23",
     }).json()
     assert client.get("/my-tasks", headers=admin).json()["ministry_tasks"] == []
+    assert client.get("/my-tasks", params={"count_only": True}, headers=admin).json() == {"count": 0}
     result = client.get("/my-tasks", headers=member).json()
     assert result["ministry_tasks"] == [dict(id=card["id"], ministry_id=mid, ministry="Buildings",
                                              column=todo["name"], title="Fix gate", due="2026-12-23")]
-    assert client.get("/my-tasks?count_only=true", headers=member).json()["count"] == 1
+    assert client.get("/my-tasks", params={"count_only": True}, headers=member).json()["count"] == 1
     client.request("PUT", f"{path}/columns/{done['id']}", headers=admin, json={"name": "Resolved"})
     for column, count in [(done, 0), (todo, 1)]:
         card = client.request("PUT", f"{path}/cards/{card['id']}", headers=member,

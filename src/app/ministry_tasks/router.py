@@ -109,9 +109,9 @@ def author_name(db, actor):
     return person_name(person) or "Someone"
 
 
-def assigned_ministry_tasks(db, actor):
+def assigned_ministry_tasks(db, actor, count_only):
     if not actor.person_id:
-        return []
+        return 0 if count_only else []
     query = select(TaskCard, Department.name, TaskColumn.name).join_from(
         TaskCard, Department, TaskCard.ministry_id == Department.id
     ).join_from(TaskCard, TaskColumn, TaskCard.column_id == TaskColumn.id).where(
@@ -120,6 +120,11 @@ def assigned_ministry_tasks(db, actor):
         Department.active.is_(True), Department.tasks_enabled.is_(True),
         TaskColumn.marks_completed.is_(False),
     ).order_by(TaskCard.due_on, TaskCard.id)
+    if count_only:
+        counts = query.order_by(None).with_only_columns(
+            TaskCard.ministry_id, func.count(TaskCard.id)
+        ).group_by(TaskCard.ministry_id)
+        return sum(total for mid, total in db.execute(counts) if can_view(db, actor, mid))
     allowed = {}
     tasks = []
     for card, ministry, column in db.execute(query):
@@ -138,13 +143,13 @@ def task_summary(response: Response, count_only: bool = False, db: Session = DB,
     from src.app.people_flows import router as flows
 
     response.headers["Cache-Control"] = "private, no-store"
-    ministry_tasks = assigned_ministry_tasks(db, actor)
+    ministry_tasks = assigned_ministry_tasks(db, actor, count_only)
     can_read = flows.visible(db, user)
     if count_only:
         count = db.scalar(select(func.count()).select_from(
             flows.assigned_runs(db, user).subquery()
         )) if can_read else 0
-        return {"count": len(ministry_tasks) + count}
+        return {"count": ministry_tasks + count}
     flow_tasks = flows.my_tasks(db, user) if can_read else []
     ids = {item["flow"] for item in flow_tasks}
     definitions = [flows.describe(db, flow, user) for flow in db.scalars(
