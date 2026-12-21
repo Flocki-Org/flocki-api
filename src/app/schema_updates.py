@@ -66,6 +66,7 @@ REVISIONS = (
     "041_group_responsibilities",
     "042_event_type_ministries",
     "043_ministry_events",
+    "044_ministry_tasks",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -113,6 +114,9 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
         if "043_ministry_events" in pending:
             connection.execute(text("UPDATE ministries SET events_enabled = :shown WHERE events_enabled IS NULL"),
                                {"shown": True})
+        if "044_ministry_tasks" in pending:
+            connection.execute(text("UPDATE ministries SET tasks_enabled = :shown WHERE tasks_enabled IS NULL"),
+                               {"shown": False})
         if renamed and connection.dialect.name == "postgresql":
             _legacy_ministry_views(connection, renamed)
         for revision in pending:

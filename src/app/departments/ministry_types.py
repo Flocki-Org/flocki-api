@@ -30,6 +30,7 @@ BUILTIN_TYPES = {
     "youth": "Youth",
     "prayer": "Prayer",
     "outreach": "Outreach",
+    "maintenance": "Maintenance",
 }
 
 

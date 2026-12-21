@@ -25,6 +25,7 @@ class Department(Base):
     roster_enabled = Column(Boolean, nullable=False, default=False)
     # Existing ministries keep Events visible. Staff can hide it the same way as the roster and address map.
     events_enabled = Column(Boolean, nullable=False, default=True, server_default=true())
+    tasks_enabled = Column(Boolean, nullable=False, default=False)
     parent_id = Column(Integer, ForeignKey("ministries.id"))
     active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)

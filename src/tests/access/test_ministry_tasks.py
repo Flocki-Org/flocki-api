@@ -1,0 +1,91 @@
+from fastapi import Depends
+from sqlalchemy.orm import Session
+
+from src.app.access.policy import enforce_access
+from src.app.departments.models.database.models import Department, DepartmentPerson
+from src.app.departments.routers import department
+from src.app.ministry_tasks import router as ministry_tasks
+from src.tests.users.test_account_lifecycle import portal, sign_in
+
+
+def mount(client):
+    for router in (department.router, ministry_tasks.router):
+        client.app.include_router(router, dependencies=[Depends(enforce_access)])
+
+
+def test_maintenance_starts_with_tasks_and_members_can_move_cards(portal):
+    client, engine, (admin_id, lydia, maya, _), _ = portal
+    mount(client)
+    admin, _ = sign_in(client, "admin@example.com")
+
+    hospitality = client.request("POST", "/departments", headers=admin, json={
+        "name": "Welcome", "ministry_type": "hospitality",
+    })
+    assert hospitality.status_code == 201, hospitality.text
+    assert hospitality.json()["tasks_enabled"] is False
+    assert client.get(f"/ministry-tasks/{hospitality.json()['id']}", headers=admin).status_code == 404
+
+    created = client.request("POST", "/departments", headers=admin, json={
+        "name": "Buildings", "ministry_type": "maintenance",
+    })
+    assert created.status_code == 201, created.text
+    ministry = created.json()
+    assert ministry["tasks_enabled"] is True
+    board = client.get(f"/ministry-tasks/{ministry['id']}", headers=admin)
+    assert board.status_code == 200, board.text
+    assert [column["name"] for column in board.json()["columns"]] == ["To Do", "In Progress", "Done"]
+    assert board.json()["can_manage"] is True
+
+    todo, doing, _done = board.json()["columns"]
+    card = client.request("POST", f"/ministry-tasks/{ministry['id']}/cards", headers=admin, json={
+        "title": "Fix the hall light", "column_id": todo["id"],
+    })
+    assert card.status_code == 201, card.text
+
+    extra = client.request("POST", f"/ministry-tasks/{ministry['id']}/columns", headers=admin, json={"name": "Waiting"})
+    assert extra.status_code == 201, extra.text
+    renamed = client.request(
+        "PUT", f"/ministry-tasks/{ministry['id']}/columns/{extra.json()['id']}",
+        headers=admin, json={"name": "On hold"},
+    )
+    assert renamed.status_code == 200 and renamed.json()["name"] == "On hold"
+
+    with Session(engine) as db:
+        db.add(DepartmentPerson(department_id=ministry["id"], person_id=maya))
+        db.commit()
+    member, _ = sign_in(client, "maya@example.com")
+    visible = client.get(f"/ministry-tasks/{ministry['id']}", headers=member)
+    assert visible.status_code == 200, visible.text
+    assert visible.json()["can_manage"] is False
+    moved = client.request(
+        "PUT", f"/ministry-tasks/{ministry['id']}/cards/{card.json()['id']}",
+        headers=member,
+        json={"column_id": doing["id"], "version": card.json()["version"]},
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["column_id"] == doing["id"]
+    denied = client.request(
+        "PUT", f"/ministry-tasks/{ministry['id']}/cards/{card.json()['id']}",
+        headers=member,
+        json={"title": "Changed", "version": moved.json()["version"]},
+    )
+    assert denied.status_code == 403
+    comment = client.request(
+        "POST", f"/ministry-tasks/{ministry['id']}/cards/{card.json()['id']}/comments",
+        headers=member, json={"body": "Bulb is on order"},
+    )
+    assert comment.status_code == 201, comment.text
+
+    hidden = client.request("PUT", f"/departments/{ministry['id']}", headers=admin, json={"tasks_enabled": False})
+    assert hidden.status_code == 200 and hidden.json()["tasks_enabled"] is False
+    assert client.get(f"/ministry-tasks/{ministry['id']}", headers=admin).status_code == 404
+    restored = client.request("PUT", f"/departments/{ministry['id']}", headers=admin, json={"tasks_enabled": True})
+    assert restored.status_code == 200
+    again = client.get(f"/ministry-tasks/{ministry['id']}", headers=admin)
+    assert again.status_code == 200
+    assert any(row["title"] == "Fix the hall light" for row in again.json()["cards"])
+
+    blocked = client.request(
+        "DELETE", f"/ministry-tasks/{ministry['id']}/columns/{doing['id']}", headers=admin,
+    )
+    assert blocked.status_code == 409
