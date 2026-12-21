@@ -68,6 +68,7 @@ REVISIONS = (
     "043_ministry_events",
     "044_ministry_tasks",
     "045_ministry_task_column_rules",
+    "046_notification_rule_target_kind",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"

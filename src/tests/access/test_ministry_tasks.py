@@ -165,3 +165,13 @@ def test_column_moves_publish_events_and_column_rules_can_be_edited(portal):
     assert blocked.status_code == 409
     with Session(engine) as db:
         assert db.query(Rule).filter(Rule.column_id == doing["id"]).count() == 1
+
+
+def test_notification_rule_column_fits_all_supported_targets():
+    from typing import get_args
+    from src.app.domain_events.rule_input import RuleInput
+
+    # SQLite does not enforce VARCHAR lengths, but PostgreSQL does.
+    targets = get_args(RuleInput.model_fields["target_kind"].annotation)
+    assert "slack_dm_group" in targets
+    assert Rule.__table__.c.target_kind.type.length >= max(map(len, targets))
