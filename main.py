@@ -8,6 +8,7 @@ import uvicorn
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from src.app import geocoding
 from src.app.venues import router as venue_routes
 from src.app.access import directory as access_directory, router as access_router
 from src.app.access.policy import enforce_access
@@ -107,9 +108,11 @@ async def lifespan(app: FastAPI):
     domain_task = asyncio.create_task(domain_dispatch.run(stop_domain, domain_dispatch.make_engine(engine.url)))
     stop_slack = asyncio.Event()
     slack_task = asyncio.create_task(run_outbox(stop_slack)) if os.getenv("FLOCKI_SLACK_KEY") else None
+    geocoding.start_worker(SessionLocal)
     try:
         yield
     finally:
+        geocoding.stop_worker()
         stop_lyrics.set()
         lyric_task.cancel()
         stop_domain.set()

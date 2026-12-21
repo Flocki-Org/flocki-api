@@ -1,5 +1,5 @@
 """Reusable locations. A member's home is a reference, not a copied address."""
-from sqlalchemy import Boolean, CheckConstraint, Column, ForeignKey, Integer, LargeBinary, String, Table, false
+from sqlalchemy import DECIMAL, Boolean, CheckConstraint, Column, DateTime, ForeignKey, Integer, LargeBinary, String, Table, false
 
 from src.app.database import Base
 
@@ -14,6 +14,12 @@ class Venue(Base):
     owner_group_id = Column(Integer, ForeignKey("groups.id", ondelete="SET NULL"), index=True)
     has_image = Column(Boolean, nullable=False, default=False, server_default=false())
     person_id = Column(Integer, ForeignKey("people.id", ondelete="SET NULL"), index=True)
+    # Only a manual venue stores its own point. Church and home venues use their address rows.
+    latitude = Column(DECIMAL(10, 8))
+    longitude = Column(DECIMAL(11, 8))
+    geocode_status = Column(String(12))
+    geocode_attempts = Column(Integer)
+    geocode_retry_at = Column(DateTime)
 
     __table_args__ = (
         CheckConstraint("address_source IN ('church', 'manual', 'person')", name="ck_venue_address_source"),

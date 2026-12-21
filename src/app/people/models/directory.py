@@ -1,3 +1,4 @@
+import datetime
 from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -6,6 +7,7 @@ from sqlalchemy import Column, ForeignKey, Integer, String, UniqueConstraint
 
 from src.app.database import Base
 from src.app.database_types import portable_json
+from src.app.people.models.search import DATE_RANGES
 
 
 DirectoryColumn = Literal[
@@ -21,6 +23,7 @@ ViewName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
 RecordId = Annotated[int, Field(gt=0)]
 Age = Annotated[int, Field(ge=0, le=150)]
 Month = Annotated[int, Field(ge=1, le=12)]
+FieldBound = Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)]
 
 
 class DirectoryFilters(BaseModel):
@@ -34,11 +37,38 @@ class DirectoryFilters(BaseModel):
     age_min: Age | None = None
     age_max: Age | None = None
     birthday_month: Month | None = None
+    household_id: RecordId | None = None
+    gender: SearchText | None = None
+    marital_status: SearchText | None = None
+    baptism_status: SearchText | None = None
+    baptism_date_from: datetime.date | None = None
+    baptism_date_to: datetime.date | None = None
+    member_since_from: datetime.date | None = None
+    member_since_to: datetime.date | None = None
+    date_first_attended_from: datetime.date | None = None
+    date_first_attended_to: datetime.date | None = None
+    registered_date_from: datetime.date | None = None
+    registered_date_to: datetime.date | None = None
+    date_joined_from: datetime.date | None = None
+    date_joined_to: datetime.date | None = None
+    volunteer_status: SearchText | None = None
+    service_type_id: RecordId | None = None
+    school_grade: SearchText | None = None
+    preferred_language: SearchText | None = None
+    nationality: SearchText | None = None
+    custom_field_id: RecordId | None = None
+    custom_field_value: SearchText | None = None
+    custom_field_min: FieldBound | None = None
+    custom_field_max: FieldBound | None = None
 
     @model_validator(mode="after")
     def validate_age_order(self):
         if self.age_min is not None and self.age_max is not None and self.age_min > self.age_max:
             raise ValueError("Minimum age cannot exceed maximum age")
+        for name in DATE_RANGES:
+            start, end = getattr(self, f"{name}_from"), getattr(self, f"{name}_to")
+            if start and end and start > end:
+                raise ValueError(f"The {name.replace('_', ' ')} range ends before it starts")
         return self
 
 

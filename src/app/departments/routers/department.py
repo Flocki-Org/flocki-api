@@ -12,6 +12,8 @@ from src.app.departments.services.departmentService import (
     DepartmentService,
     DepartmentUpdate,
     DepartmentView,
+    MinistryEventTypesInput,
+    MinistryEventTypeView,
     NoDepartmentException,
     PersonMinistryInvolvement,
 )
@@ -92,6 +94,25 @@ def delete_department(department_id: int, service: DepartmentService = Depends(D
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     except DepartmentInUseException as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+@router.get("/departments/{department_id}/event-types", response_model=List[MinistryEventTypeView])
+def ministry_event_types(department_id: int, service: DepartmentService = Depends(DepartmentService),
+                         current_user: User = Depends(get_current_user)):
+    try:
+        return service.event_types(department_id)
+    except NoDepartmentException as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+
+@router.put("/departments/{department_id}/event-types", response_model=List[MinistryEventTypeView])
+def set_ministry_event_types(department_id: int, payload: MinistryEventTypesInput,
+                             service: DepartmentService = Depends(DepartmentService),
+                             current_user: User = Depends(get_current_user)):
+    try:
+        return service.set_event_types(department_id, payload)
+    except NoDepartmentException as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
 
 @router.post("/departments/{department_id}/people", response_model=DepartmentView)

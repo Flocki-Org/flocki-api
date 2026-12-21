@@ -10,6 +10,7 @@ from src.app.departments.ministry_types import SERVICE_LEADING, BIBLE_STUDY, BUI
 from src.app.departments.daos.departmentDAO import DepartmentDAO
 from src.app.departments.daos.roleDAO import RoleDAO
 from src.app.departments.models.database import models
+from src.app.events.ministry_links import ministry_type_ids
 from src.app.groups.daos.groupDAO import GroupDAO
 from src.app.groups.models.database.models import Group
 from src.app.people.daos.peopleDAO import PeopleDAO
@@ -55,6 +56,7 @@ class DepartmentInput(MinistryTypeInput):
     show_in_main_menu: bool | None = None
     address_map_enabled: bool = False
     roster_enabled: bool = False
+    events_enabled: bool = True
     name: str
     description: Optional[str] = None
     parent_id: Optional[int] = None
@@ -71,6 +73,7 @@ class DepartmentUpdate(MinistryTypeInput):
     icon: MinistryIcon | None = None
     address_map_enabled: bool = False
     roster_enabled: bool = False
+    events_enabled: Optional[bool] = None
     show_in_main_menu: Optional[bool] = None
     name: Optional[str] = None
     description: Optional[str] = None
@@ -125,6 +128,7 @@ class DepartmentView(BaseModel):
     ministry_type_label: Optional[str] = None
     address_map_enabled: bool = False
     roster_enabled: bool = False
+    events_enabled: bool = True
     show_in_main_menu: bool = False
     id: int
     name: str
@@ -136,6 +140,19 @@ class DepartmentView(BaseModel):
     groups: list[MinistryGroupView] = Field(default_factory=list)
     members: list[MinistryPersonView] = Field(default_factory=list)
     group_count: int = 0
+    event_type_ids: list[int] = Field(default_factory=list)
+
+
+class MinistryEventTypesInput(BaseModel):
+    event_type_ids: list[int] = Field(max_length=200)
+
+
+class MinistryEventTypeView(BaseModel):
+    id: int
+    name: str
+    colour: Optional[str] = None
+    active: bool = True
+    default_link: bool = False
 
 
 class PersonMinistryLink(BaseModel):
@@ -212,11 +229,15 @@ class DepartmentService:
             show_in_main_menu=payload.show_in_main_menu,
             address_map_enabled=payload.address_map_enabled,
             roster_enabled=payload.roster_enabled if "roster_enabled" in payload.model_fields_set else key == SERVICE_LEADING,
+            events_enabled=payload.events_enabled,
             description=payload.description,
             parent_id=payload.parent_id,
             active=payload.active,
         )
         created = self._save_typed(self.department_dao.add, department)
+        from src.app.events.ministry_links import link_defaults_for_ministry
+        link_defaults_for_ministry(self.department_dao.db, created.id, created.ministry_key)
+        self.department_dao.db.commit()
         if payload.leader_person_id:
             self._grant_leader(created, payload.leader_person_id)
         for raw_name in payload.group_names:
@@ -280,6 +301,8 @@ class DepartmentService:
             raise DepartmentInUseException("Remove ministry leaders first")
         if role:
             self.role_dao.delete_role(role)
+        from src.app.events.ministry_links import replace_for_ministry
+        replace_for_ministry(self.department_dao.db, department_id, ())
         self.department_dao.delete(department)
 
     def add_leader(self, department_id, payload: DepartmentPersonInput):
@@ -476,6 +499,7 @@ class DepartmentService:
             ministry_type_label=BUILTIN_TYPES.get(department.ministry_key, department.custom_type_label),
             address_map_enabled=department.address_map_enabled is True,
             roster_enabled=department.roster_enabled is True,
+            events_enabled=department.events_enabled is not False,
             child_ids=[row.id for row in rows if row.parent_id == department.id],
             leaders=leaders,
             groups=[
@@ -490,4 +514,29 @@ class DepartmentService:
             ],
             members=sorted(active_members.values(), key=lambda p: (p.last_name.lower(), p.first_name.lower(), p.person_id)),
             group_count=len(groups),
+            event_type_ids=sorted(ministry_type_ids(self.department_dao.db, department.id)),
         )
+
+    def event_types(self, department_id):
+        from src.app.events.models.database.models import EventType
+        from src.app.events.ministry_links import DEFAULTS
+        department = self._require(department_id)
+        ids = ministry_type_ids(self.department_dao.db, department_id)
+        rows = self.department_dao.db.scalars(select(EventType).where(EventType.id.in_(ids))
+                                              .order_by(EventType.display_order, EventType.name)) if ids else []
+        return [MinistryEventTypeView(
+            id=row.id, name=row.name, colour=row.colour, active=bool(row.active),
+            default_link=department.ministry_key in DEFAULTS.get(row.seed_key, ()),
+        ) for row in rows]
+
+    def set_event_types(self, department_id, payload: MinistryEventTypesInput):
+        from src.app.events.models.database.models import EventType
+        from src.app.events.ministry_links import replace_for_ministry
+        self._require(department_id)
+        db = self.department_dao.db
+        wanted = set(payload.event_type_ids)
+        if len(set(db.scalars(select(EventType.id).where(EventType.id.in_(wanted))))) != len(wanted):
+            raise NoDepartmentException("Event type does not exist")
+        replace_for_ministry(db, department_id, wanted)
+        db.commit()
+        return self.event_types(department_id)

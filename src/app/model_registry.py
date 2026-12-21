@@ -26,3 +26,4 @@ def import_all_models() -> None:
     from src.app.people_flows import models as flow_models  # noqa: F401
     from src.app.domain_events import models as domain_event_models  # noqa: F401
     from src.app import slack  # noqa: F401
+    from src.app import geocoding  # noqa: F401

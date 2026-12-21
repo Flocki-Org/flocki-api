@@ -5,6 +5,7 @@ from fastapi import Depends
 from src.app.database import SessionLocal, get_db
 from src.app.departments.ministry_types import BIBLE_STUDY
 from src.app.departments.models.database.models import Department
+from src.app.events.ministry_links import link_defaults_for_ministry, link_defaults_for_types, seed_key
 from src.app.events.models.database import models as event_models
 from src.app.groups.models.database import models as group_models
 from src.app.people.models.database import models as people_models
@@ -51,8 +52,11 @@ class ReferenceSeed:
     def seed(self) -> None:
         study = self.db.query(Department).filter_by(ministry_key=BIBLE_STUDY).first()
         if study is None:
-            self.db.add(Department(name="Bible Study", active=True, ministry_key=BIBLE_STUDY,
-                                   show_in_main_menu=True, address_map_enabled=True))
+            study = Department(name="Bible Study", active=True, ministry_key=BIBLE_STUDY,
+                               show_in_main_menu=True, address_map_enabled=True, events_enabled=True)
+            self.db.add(study)
+            self.db.flush()
+            link_defaults_for_ministry(self.db, study.id, study.ministry_key)
         elif study.show_in_main_menu is None:
             study.show_in_main_menu = True
         self._seed_reference_values()
@@ -74,8 +78,11 @@ class ReferenceSeed:
                     default_location=location,
                     display_order=order,
                     active=True,
+                    seed_key=seed_key(name),
                 )
             )
+        self.db.flush()
+        link_defaults_for_types(self.db)
 
     def _seed_reference_values(self) -> None:
         reference = people_models.ReferenceValue

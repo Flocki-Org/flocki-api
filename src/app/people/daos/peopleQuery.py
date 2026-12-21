@@ -1,12 +1,14 @@
 import datetime
 from datetime import timedelta
+from decimal import Decimal
 
 from sqlalchemy import String as SqlString
-from sqlalchemy import and_, extract, func, or_, select, cast
+from sqlalchemy import and_, extract, false, func, or_, select, cast
 
-from src.app.customfields.models.database.models import CustomFieldValue
+from src.app.customfields.models.database.models import CustomFieldDefinition, CustomFieldValue
 from src.app.departments.organisation import group_members, member_ids
 from src.app.people.models.database import models
+from src.app.people.models.search import DATE_RANGES, TEXT_MATCHES
 
 
 def years_ago(years: int, today: datetime.date) -> datetime.date:
@@ -79,19 +81,87 @@ def apply_people_filters(query, filters):
         query = query.filter(person.id.in_(group_members(filters.group_id)))
     if filters.department_id:
         query = query.filter(person.id.in_(member_ids(filters.department_id)))
-    if filters.custom_field_id and filters.custom_field_value is not None:
-        term = f"%{filters.custom_field_value}%"
+    for name in TEXT_MATCHES:
+        value = (getattr(filters, name) or "").strip()
+        if value:
+            query = query.filter(func.lower(getattr(person, name)) == value.casefold())
+    for name in DATE_RANGES:
+        column = getattr(person, name)
+        if getattr(filters, f"{name}_from") is not None:
+            query = query.filter(column >= getattr(filters, f"{name}_from"))
+        if getattr(filters, f"{name}_to") is not None:
+            query = query.filter(column <= getattr(filters, f"{name}_to"))
+    if filters.service_type_id:
+        query = query.filter(person.id.in_(select(models.PersonServiceType.person_id).where(
+            models.PersonServiceType.service_type_id == filters.service_type_id)))
+    if filters.custom_field_id and any(value is not None for value in (
+            filters.custom_field_value, filters.custom_field_min, filters.custom_field_max)):
         query = query.filter(person.id.in_(
-            select(CustomFieldValue.entity_id).where(
+            select(CustomFieldValue.entity_id)
+            .join(CustomFieldDefinition, CustomFieldDefinition.id == CustomFieldValue.field_id)
+            .where(
                 CustomFieldValue.entity_type == "person",
                 CustomFieldValue.field_id == filters.custom_field_id,
-                or_(
-                    CustomFieldValue.value_text.ilike(term),
-                    cast(CustomFieldValue.value_json, SqlString).ilike(term),
-                ),
+                custom_value_match(filters.custom_field_value, filters.custom_field_min, filters.custom_field_max),
             )
         ))
     return apply_sort(query, filters)
+
+
+def _parsed(parse, value):
+    if value is None or not str(value).strip():
+        return None
+    try:
+        return parse(str(value).strip())
+    except (ArithmeticError, ValueError):
+        return _INVALID
+
+
+_INVALID = object()
+_TRUE = {"true", "yes", "1", "y"}
+_FALSE = {"false", "no", "0", "n"}
+
+
+def _boolean(value):
+    lowered = value.casefold()
+    if lowered in _TRUE | _FALSE:
+        return lowered in _TRUE
+    raise ValueError(value)
+
+
+def _between(column, parse, value, low, high):
+    """Exact value, or an inclusive range. A value that does not parse matches nothing."""
+    bounds = [(_parsed(parse, value), column.__eq__), (_parsed(parse, low), column.__ge__), (_parsed(parse, high), column.__le__)]
+    if any(bound is _INVALID for bound, _ in bounds):
+        return false()
+    clauses = [compare(bound) for bound, compare in bounds if bound is not None]
+    return and_(*clauses) if clauses else false()
+
+
+def custom_value_match(value, low, high):
+    """Match by the field's own type: text contains, option equals, yes or no, and number or date ranges."""
+    field_type = CustomFieldDefinition.field_type
+    branches = [
+        and_(field_type == "number", _between(CustomFieldValue.value_number, int, value, low, high)),
+        and_(field_type == "decimal", _between(CustomFieldValue.value_decimal, Decimal, value, low, high)),
+        and_(field_type == "date", _between(CustomFieldValue.value_date, datetime.date.fromisoformat, value, low, high)),
+    ]
+    if value is not None and str(value).strip():
+        text = str(value).strip()
+        flag = _parsed(_boolean, text)
+        branches += [
+            and_(field_type.in_(("text", "long_text", "url", "email", "phone")),
+                 CustomFieldValue.value_text.ilike(f"%{text}%")),
+            and_(field_type == "single_select", CustomFieldValue.value_text == text),
+            and_(field_type == "multi_select", cast(CustomFieldValue.value_json, SqlString).contains(f'"{text}"')),
+            and_(field_type == "boolean", CustomFieldValue.value_bool.is_(flag) if flag is not _INVALID else false()),
+            # Fields of an unknown type keep the earlier loose text match.
+            and_(field_type.not_in(("text", "long_text", "url", "email", "phone", "single_select", "multi_select",
+                                    "boolean", "number", "decimal", "date")),
+                 or_(CustomFieldValue.value_text.ilike(f"%{text}%"),
+                     cast(CustomFieldValue.value_json, SqlString).ilike(f"%{text}%"))),
+        ]
+    return or_(*branches)
 
 
 def apply_sort(query, filters):
