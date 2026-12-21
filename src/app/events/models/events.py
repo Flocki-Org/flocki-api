@@ -23,6 +23,7 @@ class EventTypeInput(BaseModel):
     default_location: Literal["church", "address"] = "address"
     display_order: int = 0
     active: bool = True
+    ministry_ids: Optional[List[int]] = Field(None, max_length=200)
 
     model_config = ConfigDict(json_schema_extra={"example": {
         "name": "Youth service", "colour": "#7C3AED", "has_order_of_service": True,
@@ -39,6 +40,7 @@ class EventTypeUpdate(BaseModel):
     default_location: Optional[Literal["church", "address"]] = None
     display_order: Optional[int] = None
     active: Optional[bool] = None
+    ministry_ids: Optional[List[int]] = Field(None, max_length=200)
 
 
 class EventTypeView(BaseModel):
@@ -51,6 +53,18 @@ class EventTypeView(BaseModel):
     default_location: str = "address"
     display_order: int = 0
     active: bool = True
+
+
+class LinkedMinistry(BaseModel):
+    id: int
+    name: str
+
+
+class EventTypeDetail(EventTypeView):
+    ministry_ids: List[int] = Field(default_factory=list)
+    ministries: List[LinkedMinistry] = Field(default_factory=list)
+    default_ministry_keys: List[str] = Field(default_factory=list,
+        description="Ministry types this preloaded event type links to by default")
 
 
 class RecurrenceInput(BaseModel):

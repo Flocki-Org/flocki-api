@@ -1,10 +1,9 @@
-"""Navigation and approximate addresses for signed-in Flocki members."""
-import math
+"""Navigation and address maps for signed-in Flocki members."""
 from functools import lru_cache
 from typing import Literal
 
 import requests
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, load_only, selectinload
@@ -17,8 +16,13 @@ from src.app.config import settings
 from src.app.database import get_db
 from src.app.departments.ministry_types import WORSHIP
 from src.app.departments.models.database.models import Department, DepartmentGroup
+from src.app.groups.map_places import (
+    VenueLayer, area_cell, empty_venues, first_home, people_pins, person_name, placed as is_placed,
+)
 from src.app.groups.models.database.models import Group
-from src.app.people.models.database.models import Address, Household, PeopleAddress, Person
+from src.app.people.daos.peopleQuery import apply_people_filters
+from src.app.people.models.database.models import Household, PeopleAddress, Person
+from src.app.people.routers.catalogue import build_people_filters
 from src.app.users.routers.login import get_current_user
 
 
@@ -50,6 +54,7 @@ def pinned_ministries(db: Session = Depends(get_db), actor=Depends(get_current_u
             and_(Department.ministry_key.in_((WORSHIP, "service-leading")), Department.show_in_main_menu.is_(None))),
     ).order_by(Department.name, Department.id)).all()
     led_rosters = roster_ids(db, actor.person_id)
+    coordinated = coordinated_ministries(db, actor.person_id)
     global_rosters = overview or global_access(db, actor, "departments.edit")
     rows = []
     for ministry in ministries:
@@ -62,15 +67,18 @@ def pinned_ministries(db: Session = Depends(get_db), actor=Depends(get_current_u
                 query = query.where(Group.id.in_(scoped))
             groups = [dict(row._mapping) for row in db.execute(query.order_by(Group.name, Group.id))]
         roster = bool(ministry.roster_enabled and (global_rosters or ministry.id in led_rosters))
-        ministry_map = bool(ministry.address_map_enabled and all_maps)
+        events = bool(ministry.events_enabled is not False and (
+            overview or ministry.id in coordinated
+            or global_access(db, actor, "events.view") or global_access(db, actor, "services.view")))
+        ministry_map = bool(ministry.address_map_enabled and (all_maps or overview or ministry.id in coordinated))
         study_maps = bool(ministry.address_map_enabled and ministry.id in led_ministries)
         worship = ministry.ministry_key == WORSHIP
         worship_pages = worship and any(
             scopes_for(db, actor.person_id, permission, user_id=actor.user_id) for permission in _WORSHIP_PAGE_PERMISSIONS
         )
-        if overview or groups or ministry_map or study_maps or roster or worship_pages:
+        if overview or groups or ministry_map or study_maps or roster or events or worship_pages:
             rows.append(dict(id=ministry.id, name=ministry.name, icon=ministry.icon, overview=overview, groups=groups,
-                worship=worship, roster=roster,
+                worship=worship, roster=roster, events=events,
                 has_study_maps=study_maps, ministry_map=ministry_map))
     return rows
 
@@ -101,38 +109,68 @@ def set_preference(person_id: int, preference: MapPreference, db: Session = Depe
     return preference
 
 
+def coordinated_ministries(db, person_id):
+    from src.app.departments.organisation import appointments
+    return set(db.scalars(appointments(person_id))) if person_id else set()
+
+
+def mappable(ministry):
+    return bool(ministry and ministry.active and ministry.address_map_enabled)
+
+
+def ministry_precision(db, actor, ministry):
+    """Exact pins need address permission. Anyone else who can open the ministry gets areas."""
+    if global_access(db, actor, "addresses.view"):
+        return "exact"
+    if global_access(db, actor, "departments.view") or ministry.id in coordinated_ministries(db, actor.person_id):
+        return "area"
+    return None
+
+
+def group_precision(db, actor, group):
+    if global_access(db, actor, "addresses.view"):
+        return "exact"
+    if group.id in study_groups(db, actor.person_id):
+        return "area"
+    from src.app.departments.organisation import owners
+    if any(mappable(ministry) and ministry_precision(db, actor, ministry) for ministry in owners(db, group.id)):
+        return "area"
+    return None
+
+
+def ministry_groups(department_id):
+    return select(Group.id, Group.name).where(Group.status == "active", Group.archived_at.is_(None), or_(
+        Group.department_id == department_id,
+        Group.id.in_(select(DepartmentGroup.group_id).where(DepartmentGroup.department_id == department_id))))
+
+
 @router.get("/member-maps")
 def map_choices(department_id: int | None = None, db: Session = Depends(get_db), actor=Depends(get_current_user)):
     all_maps = global_access(db, actor, "addresses.view")
-    ministries = []
-    groups = select(Group.id, Group.name).where(Group.status == "active")
+    enabled = select(Department).where(Department.active.is_(True), Department.address_map_enabled.is_(True))
     if department_id is not None:
         department = db.get(Department, department_id)
-        if not department or not department.active or not department.address_map_enabled:
+        if not mappable(department):
             raise HTTPException(404, "Address map is unavailable for this ministry")
-        groups = groups.where(or_(Group.department_id == department_id, Group.id.in_(
-            select(DepartmentGroup.group_id).where(DepartmentGroup.department_id == department_id))))
-    if all_maps:
-        query = select(Department.id, Department.name).where(Department.active.is_(True), Department.address_map_enabled.is_(True))
-        if department_id is not None:
-            query = query.where(Department.id == department_id)
-        ministries = [dict(row._mapping) for row in db.execute(query.order_by(Department.name, Department.id))]
+        enabled = enabled.where(Department.id == department_id)
+    if all_maps or global_access(db, actor, "departments.view"):
+        openable = list(db.scalars(enabled.order_by(Department.name, Department.id)))
     else:
-        allowed = study_groups(db, actor.person_id)
-        if not allowed:
+        coordinated = coordinated_ministries(db, actor.person_id)
+        openable = [row for row in db.scalars(enabled.order_by(Department.name, Department.id)) if row.id in coordinated]
+    led = study_groups(db, actor.person_id)
+    groups = select(Group.id, Group.name).where(Group.status == "active")
+    if department_id is not None:
+        groups = ministry_groups(department_id)
+    if not all_maps:
+        if not openable and not led:
             raise HTTPException(403, "Address permission required")
+        allowed = set(led)
+        for ministry in openable:
+            allowed |= set(db.scalars(ministry_groups(ministry.id).with_only_columns(Group.id)))
         groups = groups.where(Group.id.in_(allowed))
-    return {"ministries": ministries, "groups": [dict(row._mapping) for row in db.execute(groups.order_by(Group.name, Group.id))]}
-
-
-def area_cell(latitude, longitude):
-    if latitude is None or longitude is None:
-        return None
-    lat, lng = float(latitude), float(longitude)
-    if not (-85 <= lat <= 85 and -180 <= lng < 180):
-        return None
-    # Fixed cells, shared across groups. Report only the cell, never a home's point.
-    return math.floor(lat * 100), math.floor(lng * 100)
+    return {"ministries": [{"id": row.id, "name": row.name} for row in openable],
+            "groups": [dict(row._mapping) for row in db.execute(groups.order_by(Group.name, Group.id))]}
 
 
 def valid_place(value):
@@ -151,48 +189,90 @@ def city_cell(city, country):
     return None
 
 
-def first_home(person):
-    for link in sorted(person.addresses, key=lambda row: (not row.is_primary, row.id)):
-        if link.address and link.address.type == "home":
-            return link.address
-    for household in sorted(person.households, key=lambda row: row.id):
-        if household.address:
-            return household.address
-    return None
-
-
 @router.get("/member-maps/people")
-def people_map(db: Session = Depends(get_db), actor=Depends(get_current_user)):
+def people_map(filters=Depends(build_people_filters), placed: bool | None = Query(None, description="true: only people on the map; false: only people missing a location"),
+               show_venues: bool = Query(False, description="Add the church and the venue catalogue as a separate layer"),
+               db: Session = Depends(get_db), actor=Depends(get_current_user)):
     if not global_access(db, actor, "addresses.view"):
         raise HTTPException(403, "Directory address permission required")
-    return render_map(db, "People", select(Person))
+    query = apply_people_filters(select(Person), filters)
+    layer = None
+    if show_venues:
+        layer = VenueLayer(db, exact=True)
+        layer.add_catalogue()
+    return render_map(db, "People", query, "exact", venues=layer, placed_only=placed)
 
 
 @router.get("/member-maps/{kind}/{item_id}")
-def member_map(kind: Literal["groups", "ministries"], item_id: int, db: Session = Depends(get_db), actor=Depends(get_current_user)):
-    if not global_access(db, actor, "addresses.view"):
-        if kind != "groups" or item_id not in study_groups(db, actor.person_id):
-            raise HTTPException(403, "Address permission required for this map")
-    item = db.get(Group if kind == "groups" else Department, item_id)
-    if not item or (item.status != "active" if kind == "groups" else not item.active or not item.address_map_enabled):
-        raise HTTPException(404, "Map not found")
+def member_map(kind: Literal["groups", "ministries"], item_id: int,
+               group_id: int | None = Query(None, gt=0, description="Ministry maps only: show one group in the ministry"),
+               show_venues: bool = Query(True, description="Add venues of linked event series"),
+               days: int = Query(90, ge=1, le=400, description="Use the next date of each series within this many days"),
+               db: Session = Depends(get_db), actor=Depends(get_current_user)):
     from src.app.departments.organisation import group_members, member_ids
-    ids = group_members(item_id) if kind == "groups" else member_ids(item_id)
-    query = select(Person).where(Person.id.in_(ids))
-    return render_map(db, item.name, query)
+    from src.app.events.ministry_links import series_ids_for
+
+    item = db.get(Group if kind == "groups" else Department, item_id)
+    if kind == "groups":
+        if group_id is not None:
+            raise HTTPException(422, "Filter a ministry map by group")
+        precision = group_precision(db, actor, item) if item else None
+    else:
+        precision = ministry_precision(db, actor, item) if item else None
+    if item is None and global_access(db, actor, "addresses.view"):
+        precision = "exact"
+    if precision is None:
+        raise HTTPException(403, "Address permission required for this map")
+    if item is None:
+        raise HTTPException(404, "Map not found")
+    if kind == "groups" and item.status != "active" or kind == "ministries" and not mappable(item):
+        raise HTTPException(404, "Map not found")
+    name, group = item.name, None
+    if kind == "groups":
+        ids, series = group_members(item_id), dict(group_id=item_id)
+    elif group_id is not None:
+        group = db.execute(ministry_groups(item_id).where(Group.id == group_id)).first()
+        if group is None:
+            raise HTTPException(404, "That group is not in this ministry")
+        group = dict(group._mapping)
+        ids, series = group_members(group_id), dict(group_id=group_id)
+    else:
+        ids, series = member_ids(item_id), dict(department_id=item_id)
+    layer = None
+    if show_venues:
+        layer = VenueLayer(db, exact=precision == "exact")
+        layer.add_series(series_ids_for(db, **series), days=days)
+    result = render_map(db, name, select(Person).where(Person.id.in_(ids)), precision, venues=layer)
+    if kind == "ministries":
+        result["group"] = group
+    return result
 
 
-def render_map(db, name, query):
-    people = db.scalars(query.where(Person.archived_at.is_(None),
-        Person.exclude_from_member_maps.is_not(True)).options(
+def render_map(db, name, query, precision, *, venues=None, placed_only=None):
+    """`areas` keeps the approximate shape older clients use. Exact viewers also get `people` pins."""
+    options = (
         load_only(Person.id, Person.first_name, Person.last_name),
-        selectinload(Person.addresses).joinedload(PeopleAddress.address).load_only(
-            Address.type, Address.latitude, Address.longitude, Address.city, Address.country),
-        selectinload(Person.households).load_only(Household.id).joinedload(Household.address).load_only(
-            Address.latitude, Address.longitude, Address.city, Address.country)
-    ).order_by(Person.last_name, Person.first_name, Person.id)).all()
+        selectinload(Person.addresses).joinedload(PeopleAddress.address),
+        selectinload(Person.households).load_only(Household.id).joinedload(Household.address),
+    )
+    people = db.scalars(query.where(Person.archived_at.is_(None), Person.exclude_from_member_maps.is_not(True))
+                        .options(*options).order_by(Person.last_name, Person.first_name, Person.id)).all()
+    if placed_only is not None:
+        people = [person for person in people if is_placed(person) is placed_only]
+    areas, missing = areas_for(people)
+    result = {"name": name, "precision": precision, **areas}
+    if precision == "exact":
+        result["people"], result["unplaced_people"] = people_pins(people)
+    else:
+        result["people"] = []
+        result["unplaced_people"] = [{"id": person.id, "name": person_name(person), "reason": None} for person in missing]
+    result.update(venues.result() if venues is not None else empty_venues())
+    return result
+
+
+def areas_for(people):
     areas = {}
-    unplaced = 0
+    missing = []
     lookup_available = bool(settings.flocki_geoapify_api_key)
     for person in people:
         home = first_home(person)
@@ -207,9 +287,9 @@ def render_map(db, name, query):
                 lookup_available = False
             precision = "city"
         if cell is None:
-            unplaced += 1
+            missing.append(person)
             continue
-        areas.setdefault((*cell, precision), []).append(" ".join(filter(None, (person.first_name, person.last_name))))
-    return {"name": name, "unplaced": unplaced, "areas": [
+        areas.setdefault((*cell, precision), []).append(person_name(person))
+    return {"unplaced": len(missing), "areas": [
         {"south": lat / 100, "west": lng / 100, "precision": precision, "members": names}
-        for (lat, lng, precision), names in sorted(areas.items())]}
+        for (lat, lng, precision), names in sorted(areas.items())]}, missing

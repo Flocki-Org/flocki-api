@@ -384,7 +384,8 @@ def test_elvanto_household_address_imports_and_updates(services):
     db.refresh(address)
     assert db.query(Address).count() == 1
     assert address.street_number == "14"
-    assert float(address.latitude) == pytest.approx(-33.92)
+    # The old point belongs to number 12, so the new address waits for its own lookup.
+    assert address.latitude is None and address.geocode_status == "pending"
 
 
 def test_ministry_members_are_unique_across_active_groups(services):

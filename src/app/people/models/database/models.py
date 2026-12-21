@@ -304,6 +304,10 @@ class Address(Base):
     postal_code = Column(String)
     latitude = Column(DECIMAL(10, 8))
     longitude = Column(DECIMAL(11, 8))
+    # See src.app.geocoding for the lifecycle. Coordinates are only ever street or building level.
+    geocode_status = Column(String(12))
+    geocode_attempts = Column(Integer)
+    geocode_retry_at = Column(DateTime)
     # Historical typo kept. The original constraint referenced columns this table does not have.
     _table_args__ = (("type",),)
     __table_args__ = (

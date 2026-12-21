@@ -28,9 +28,23 @@ class EventType(Base):
     default_location = Column(String, nullable=False, default="address")
     display_order = Column(Integer, nullable=False, default=0)
     active = Column(Boolean, nullable=False, default=True)
+    # Set only for types Flocki preloaded, so default ministry links survive a rename.
+    seed_key = Column(String(40))
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)
     updated_at = Column(DateTime, default=_naive_utcnow, onupdate=_naive_utcnow, nullable=False)
-    __table_args__ = (Index("ux_event_types_name", "name", unique=True),)
+    __table_args__ = (
+        Index("ux_event_types_name", "name", unique=True),
+        Index("ux_event_types_seed_key", "seed_key", unique=True),
+    )
+
+
+class EventTypeMinistry(Base):
+    """An event series belongs to every ministry its event type is linked to."""
+
+    __tablename__ = "event_type_ministries"
+    event_type_id = Column(Integer, ForeignKey("event_types.id", ondelete="CASCADE"), primary_key=True)
+    department_id = Column(Integer, ForeignKey("ministries.id", ondelete="CASCADE"), primary_key=True)
+    __table_args__ = (Index("ix_event_type_ministries_ministry", "department_id"),)
 
 
 class AttendanceChange(Base):

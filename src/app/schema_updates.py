@@ -64,6 +64,8 @@ REVISIONS = (
     "039_notification_recipients",    
     "040_flow_rules",
     "041_group_responsibilities",
+    "042_event_type_ministries",
+    "043_ministry_events",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -104,6 +106,13 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
             backfill_ministry_types(connection)
         if "041_group_responsibilities" in pending:
             _group_responsibilities(connection)
+        if "042_event_type_ministries" in pending:
+            from src.app.events.ministry_links import identify_preloaded_types, link_defaults_for_types
+            identify_preloaded_types(connection)
+            link_defaults_for_types(connection)
+        if "043_ministry_events" in pending:
+            connection.execute(text("UPDATE ministries SET events_enabled = :shown WHERE events_enabled IS NULL"),
+                               {"shown": True})
         if renamed and connection.dialect.name == "postgresql":
             _legacy_ministry_views(connection, renamed)
         for revision in pending:

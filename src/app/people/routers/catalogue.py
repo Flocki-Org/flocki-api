@@ -25,7 +25,7 @@ from src.app.people.models.contacts import (
     StatusHistoryView,
 )
 from src.app.people.models.people import BasicViewPerson, FullViewPerson
-from src.app.people.models.search import PeopleSearchFilters
+from src.app.people.models.search import DATE_RANGES, TEXT_MATCHES, PeopleSearchFilters
 from src.app.people.services.categoryService import (
     CategoryInUseException,
     CategoryService,
@@ -186,12 +186,35 @@ def build_people_filters(
         lifecycle_status: Optional[str] = None,
         archived: Optional[bool] = None,
         custom_field_id: Optional[int] = None,
-        custom_field_value: Optional[str] = None,
+        custom_field_value: Optional[str] = Query(None, max_length=200),
+        custom_field_min: Optional[str] = Query(None, max_length=40, description="Number, decimal or date fields: lowest value"),
+        custom_field_max: Optional[str] = Query(None, max_length=40, description="Number, decimal or date fields: highest value"),
+        baptism_status: Optional[str] = Query(None, max_length=100),
+        baptism_date_from: Optional[datetime.date] = None,
+        baptism_date_to: Optional[datetime.date] = None,
+        member_since_from: Optional[datetime.date] = None,
+        member_since_to: Optional[datetime.date] = None,
+        date_first_attended_from: Optional[datetime.date] = None,
+        date_first_attended_to: Optional[datetime.date] = None,
+        registered_date_from: Optional[datetime.date] = None,
+        registered_date_to: Optional[datetime.date] = None,
+        date_joined_from: Optional[datetime.date] = None,
+        date_joined_to: Optional[datetime.date] = None,
+        volunteer_status: Optional[str] = Query(None, max_length=100),
+        service_type_id: Optional[int] = Query(None, gt=0),
+        school_grade: Optional[str] = Query(None, max_length=100),
+        preferred_language: Optional[str] = Query(None, max_length=100),
+        nationality: Optional[str] = Query(None, max_length=100),
         sort: Optional[str] = None,
         direction: str = Query("asc", pattern="^(asc|desc)$"),
 ) -> PeopleSearchFilters:
     if age_min is not None and age_max is not None and age_min > age_max:
         raise HTTPException(422, "Minimum age cannot exceed maximum age")
+    dates = locals()
+    for name in DATE_RANGES:
+        start, end = dates[f"{name}_from"], dates[f"{name}_to"]
+        if start and end and start > end:
+            raise HTTPException(422, f"The {name.replace('_', ' ')} range ends before it starts")
     return PeopleSearchFilters(
         first_name=first_name,
         preferred_name=preferred_name,
@@ -214,6 +237,11 @@ def build_people_filters(
         archived=archived,
         custom_field_id=custom_field_id,
         custom_field_value=custom_field_value,
+        custom_field_min=custom_field_min,
+        custom_field_max=custom_field_max,
+        service_type_id=service_type_id,
+        **{name: dates[name] for name in TEXT_MATCHES},
+        **{f"{name}_{end}": dates[f"{name}_{end}"] for name in DATE_RANGES for end in ("from", "to")},
         sort=sort,
         direction=direction,
     )

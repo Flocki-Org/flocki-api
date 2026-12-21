@@ -54,8 +54,14 @@ class AddressService:
         address.id = address_entity.id
 
         update_values = address.model_dump()
+        # A bulk update skips the ORM flush hook that marks moved addresses for a coordinate lookup.
+        located = update_values.get("latitude") is not None and update_values.get("longitude") is not None
+        update_values.update(geocode_status="supplied" if located else "pending", geocode_attempts=0, geocode_retry_at=None)
 
         self.addressDAO.update_address(address.id, update_values)
+        if not located:
+            from src.app import geocoding
+            geocoding.wake()
         return self.addressFactory.create_address_from_address_entity(self.addressDAO.get_address_by_id(id))
 
     def suggest(self, text: str):

@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     flocki_geoapify_api_key: str = ""
     # ISO country code used to bias address suggestions, such as za.
     flocki_address_country_code: str = "za"
+    # Background coordinate lookups for saved addresses. Keep well inside the Geoapify plan limits.
+    flocki_geocode_requests_per_second: float = 2.0
+    flocki_geocode_daily_limit: int = 2000
+    flocki_geocode_worker: bool = True
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

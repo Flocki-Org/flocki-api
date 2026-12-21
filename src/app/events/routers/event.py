@@ -17,9 +17,9 @@ from src.app.events.models.events import (
     CreateEvent,
     CreatedSeriesView,
     DuplicateEvent,
+    EventTypeDetail,
     EventTypeInput,
     EventTypeUpdate,
-    EventTypeView,
     OccurrenceView,
     PlanInput,
     PlanItemView,
@@ -49,6 +49,7 @@ from src.app.events.permissions import (
 from src.app.media.services.mediaService import MediaService
 from src.app.utils.fileUtils import FileUtils
 from src.app.access.group_scope import study_people
+from src.app.events.ministry_links import ministry_series_filter
 from src.app.events.models.database.models import EventSeries
 from src.app.venues.models import Venue
 from src.app.venues.service import venue_view
@@ -107,7 +108,7 @@ def _store_image(file: UploadFile, media_service: MediaService, description: str
 # Event types
 
 
-@router.get("/events/types", response_model=List[EventTypeView])
+@router.get("/events/types", response_model=List[EventTypeDetail])
 def list_event_types(include_inactive: bool = False, service: EventService = Depends(EventService),
                      current_user=Depends(get_sermon_actor)):
     db = service.dao.db
@@ -117,14 +118,14 @@ def list_event_types(include_inactive: bool = False, service: EventService = Dep
     return service.list_types(include_inactive)
 
 
-@router.post("/events/types", status_code=status.HTTP_201_CREATED, response_model=EventTypeView)
+@router.post("/events/types", status_code=status.HTTP_201_CREATED, response_model=EventTypeDetail)
 def create_event_type(payload: EventTypeInput, service: EventService = Depends(EventService),
                       current_user=Depends(get_sermon_actor)):
     require_permission(service.dao.db, current_user, "events.create")
     return _handle(service.create_type, payload)
 
 
-@router.put("/events/types/{type_id}", response_model=EventTypeView)
+@router.put("/events/types/{type_id}", response_model=EventTypeDetail)
 def update_event_type(type_id: int, payload: EventTypeUpdate, service: EventService = Depends(EventService),
                       current_user=Depends(get_sermon_actor)):
     require_permission(service.dao.db, current_user, "events.edit")
@@ -149,16 +150,21 @@ def list_events(
     end: datetime.date,
     type_id: Optional[List[int]] = Query(None),
     group_id: Optional[int] = None,
+    department_id: Optional[int] = None,
     include_cancelled: bool = True,
     services_only: bool = False,
     service: EventService = Depends(EventService),
     current_user=Depends(get_sermon_actor),
 ):
-    """Every occurrence from start to end inclusive (at most 400 days)."""
+    """Every occurrence from start to end inclusive (at most 400 days).
+    `department_id` keeps series linked to that ministry by event type or group."""
     db = service.dao.db
     if not has_global(db, current_user, "events.view") and not grant_scopes(db, current_user, "services.view"):
         forbid()
     rows = _handle(service.list_occurrences, start, end, type_id, group_id, include_cancelled, services_only)
+    if department_id is not None:
+        belongs = ministry_series_filter(db, department_id)
+        rows = [row for row in rows if belongs(row.event_type.id, row.group_id)]
     return with_roster_counts(db, visible_occurrences(db, current_user, rows))
 
 
@@ -189,9 +195,14 @@ def upcoming_services(days: int = Query(28, ge=1, le=180), service: EventService
 
 @router.get("/events/series", response_model=List[SeriesView])
 def list_series(type_id: Optional[int] = None, group_id: Optional[int] = None, include_archived: bool = False,
+                department_id: Optional[int] = None,
                 service: EventService = Depends(EventService), current_user=Depends(get_sermon_actor)):
+    """`department_id` keeps series linked to that ministry by event type or group."""
     rows = service.list_series(type_id, group_id, include_archived)
     db = service.dao.db
+    if department_id is not None:
+        belongs = ministry_series_filter(db, department_id)
+        rows = [row for row in rows if belongs(row.event_type.id, row.group_id)]
     if has_global(db, current_user, "events.view"):
         return rows
     scopes = grant_scopes(db, current_user, "services.view")

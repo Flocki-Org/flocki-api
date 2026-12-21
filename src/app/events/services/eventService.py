@@ -1,14 +1,14 @@
 import datetime
 
 from fastapi import Depends
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from src.app.domain_events import registry as domain_events
 from src.app.venues.models import Venue
 from src.app.venues.service import (
     BUILTINS, CHURCH_VENUE_ID, ONLINE_VENUE_ID, allowed_for_group, church_venue, online_venue, venue_view,
 )
-from src.app.events import recurrence
+from src.app.events import ministry_links, recurrence
 from src.app.events.plan_layout import scheduled_minutes
 from src.app.events.daos.eventDAO import EventDAO
 from src.app.events.models.database import models
@@ -19,6 +19,7 @@ from src.app.events.models.events import (
     CreateEvent,
     CreatedSeriesView,
     DuplicateEvent,
+    EventTypeDetail,
     EventTypeInput,
     EventTypeUpdate,
     EventTypeView,
@@ -137,31 +138,56 @@ class EventService:
 
     # Event types
 
+    def type_details(self, rows):
+        linked = ministry_links.ministries_for_types(self.dao.db, [row.id for row in rows])
+        return [EventTypeDetail(
+            **type_view(row).model_dump(),
+            ministries=linked[row.id],
+            ministry_ids=[ministry["id"] for ministry in linked[row.id]],
+            default_ministry_keys=ministry_links.default_ministry_types(row.seed_key),
+        ) for row in rows]
+
     def list_types(self, include_inactive=False):
-        return [type_view(row) for row in self.dao.list_types(include_inactive)]
+        return self.type_details(self.dao.list_types(include_inactive))
+
+    def _link_ministries(self, type_id, ministry_ids):
+        if ministry_ids is None:
+            return
+        found = set(self.dao.db.scalars(select(Department.id).where(Department.id.in_(ministry_ids))))
+        if found != set(ministry_ids):
+            raise InvalidEventException("Choose existing ministries")
+        ministry_links.replace_for_type(self.dao.db, type_id, found)
 
     def create_type(self, payload: EventTypeInput):
         if self.dao.get_type_by_name(payload.name):
             raise EventTypeInUseException("An event type with that name already exists")
-        return type_view(self.dao.add_type(models.EventType(**payload.model_dump())))
+        event_type = models.EventType(**payload.model_dump(exclude={"ministry_ids"}))
+        self.dao.db.add(event_type)
+        self.dao.db.flush()
+        self._link_ministries(event_type.id, payload.ministry_ids)
+        self.dao.db.commit()
+        return self.type_details([event_type])[0]
 
     def update_type(self, type_id, payload: EventTypeUpdate):
         event_type = self._require_type(type_id, allow_inactive=True)
         data = payload.model_dump(exclude_unset=True)
+        ministry_ids = data.pop("ministry_ids", None)
         if "name" in data:
             existing = self.dao.get_type_by_name(data["name"])
             if existing and existing.id != event_type.id:
                 raise EventTypeInUseException("An event type with that name already exists")
         for key, value in data.items():
             setattr(event_type, key, value)
-        return type_view(self.dao.save_type(event_type))
+        self._link_ministries(event_type.id, ministry_ids)
+        return self.type_details([self.dao.save_type(event_type)])[0]
 
     def delete_type(self, type_id):
         """Deactivate a type that events still use; delete it otherwise."""
         event_type = self._require_type(type_id, allow_inactive=True)
         if self.dao.type_in_use(type_id):
             event_type.active = False
-            return type_view(self.dao.save_type(event_type))
+            return self.type_details([self.dao.save_type(event_type)])[0]
+        ministry_links.replace_for_type(self.dao.db, type_id, ())
         self.dao.delete_type(event_type)
         return None
 

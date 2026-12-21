@@ -65,7 +65,10 @@ def test_maps_and_navigation_respect_scope_opt_out_and_unpin(portal):
     assert people_map.headers["cache-control"] == "private, no-store"
     assert people_map.json()["areas"] == [{"south": -25.97, "west": 28.1, "precision": "area",
                                           "members": ["Noah Example", "Ungrouped Example"]}]
-    assert client.get(group_path, headers=scoped).json() == {"name":"Tuesday","unplaced":1,"areas":[]}
+    hidden = client.get(group_path, headers=scoped).json()
+    assert {key: hidden[key] for key in ("name", "precision", "unplaced", "areas", "people")} == {
+        "name": "Tuesday", "precision": "area", "unplaced": 1, "areas": [], "people": []}
+    assert [row["name"] for row in hidden["unplaced_people"]] == ["Maya Example"]
     assert client.get(whole, headers=admin).json()["areas"][0]["members"] == ["Noah Example"]
     assert client.request("PUT", f"/departments/{mid}", headers=admin, json={"show_in_main_menu":False}).status_code == 200
     with Session(engine) as db:
@@ -165,7 +168,7 @@ def test_ministry_identity_and_settings_are_independent_of_name(portal):
     assert new.status_code == 201, new.text
     first = new.json()
     mid = first["id"]
-    assert first["roster_enabled"] and not first["address_map_enabled"] and not first["show_in_main_menu"]
+    assert first["roster_enabled"] and first["events_enabled"] and not first["address_map_enabled"] and not first["show_in_main_menu"]
     assert client.request("POST", "/departments", headers=admin,
                           json={**payload, "name": "Second reading team"}).status_code == 409
     choices = client.get("/departments/types", headers=admin).json()
@@ -177,7 +180,7 @@ def test_ministry_identity_and_settings_are_independent_of_name(portal):
     assert changed.status_code == 200, changed.text
     assert changed.json()["ministry_type"] == payload["ministry_type"]
     pins = client.get("/navigation/pinned-ministries", headers=admin).json()
-    assert any(row["id"] == mid and row["roster"] and row["ministry_map"] for row in pins)
+    assert any(row["id"] == mid and row["roster"] and row["events"] and row["ministry_map"] for row in pins)
     assert client.get(f"/member-maps/ministries/{mid}", headers=admin).status_code == 200
     assert client.get(f"/member-maps/ministries/{mid}", headers=scoped).status_code == 403
     assert client.get("/ministry-rosters", headers=admin).json() == [
@@ -188,13 +191,13 @@ def test_ministry_identity_and_settings_are_independent_of_name(portal):
     assert created.status_code == 201, created.text
     assert client.request("POST", "/departments", headers=admin,
                           json={**custom, "name": "Another welcome ministry", "custom_type_label": " welcome team "}).status_code == 409
-    saved = client.request("PUT", f"/departments/{mid}", headers=admin, json={"roster_enabled": False, "address_map_enabled": False})
-    assert saved.status_code == 200
+    saved = client.request("PUT", f"/departments/{mid}", headers=admin, json={"roster_enabled": False, "address_map_enabled": False, "events_enabled": False})
+    assert saved.status_code == 200 and saved.json()["events_enabled"] is False
     assert client.get(f"/member-maps/ministries/{mid}", headers=admin).status_code == 404
     assert client.get(f"/ministry-rosters/{mid}", headers=admin,
                       params={"start": "2026-12-13", "end": "2026-12-20"}).status_code == 404
     pins = client.get("/navigation/pinned-ministries", headers=admin).json()
-    assert any(row["id"] == mid and not row["roster"] and not row["ministry_map"] for row in pins)
+    assert any(row["id"] == mid and not row["roster"] and not row["events"] and not row["ministry_map"] for row in pins)
 
 
 def test_ministry_icon_is_an_optional_validated_setting_used_by_pins(portal):
