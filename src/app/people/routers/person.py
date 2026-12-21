@@ -108,18 +108,29 @@ def update_person_by_path(person_id: int, person: UpdatePerson, people_service: 
 
 
 class PersonMergeSelection(BaseModel):
-    primary_id: int = Field(gt=0)
-    duplicate_id: int = Field(gt=0)
+    survivor_id: int = Field(gt=0)
+    archived_id: int = Field(gt=0)
+
+
+class PersonMergeChoices(BaseModel):
+    fields: dict[str, str] = Field(default_factory=dict)
+    custom_fields: dict[str, str] = Field(default_factory=dict)
+    social_links: dict[str, int] = Field(default_factory=dict)
+    primary_email_id: int | None = Field(default=None, gt=0)
+    primary_phone_id: int | None = Field(default=None, gt=0)
+    primary_address_id: int | None = Field(default=None, gt=0)
+    photo_ids: list[int] | None = None
 
 
 class PersonMergeConfirmation(PersonMergeSelection):
     token: str = Field(pattern=r"^[0-9a-f]{64}$")
+    choices: PersonMergeChoices = Field(default_factory=PersonMergeChoices)
 
 
 @router.post("/people/merge/preview")
 def preview_person_merge(selection: PersonMergeSelection, db=Depends(get_db),
                          current_user: User = Depends(get_current_user)):
-    return PersonMerge(db).preview(selection.primary_id, selection.duplicate_id)
+    return PersonMerge(db).preview(selection.survivor_id, selection.archived_id)
 
 
 @router.post("/people/merge")
@@ -129,7 +140,7 @@ def apply_person_merge(selection: PersonMergeConfirmation, db=Depends(get_db),
     if not is_superadmin(db, current_user.person_id):
         raise HTTPException(403, "Superadmin access required")
     return PersonMerge(db).apply(
-        selection.primary_id, selection.duplicate_id, selection.token, current_user.user_id,
+        selection.survivor_id, selection.archived_id, selection.token, selection.choices, current_user.user_id,
     )
 
 
