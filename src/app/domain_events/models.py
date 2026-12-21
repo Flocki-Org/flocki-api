@@ -34,7 +34,7 @@ class Rule(Base):
     event_type = Column(String(64), ForeignKey("domain_event_types.key"), nullable=False)
     scope_id = Column(Integer, nullable=True)
     scope_role_id = Column(Integer)
-    target_kind = Column(String(12), nullable=False)
+    target_kind = Column(String(32), nullable=False)
     target_id = Column(String(64), nullable=False)
     enabled = Column(Boolean, default=True, nullable=False)
     created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
