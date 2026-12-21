@@ -1,8 +1,8 @@
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.app.database import get_db
@@ -12,6 +12,7 @@ from src.app.ministry_tasks.models import TaskCard, TaskColumn, TaskComment
 from src.app.ministry_tasks.service import (
     board_people,
     can_manage,
+    can_view,
     card_view,
     ensure_board,
     next_position,
@@ -20,6 +21,8 @@ from src.app.ministry_tasks.service import (
     require_view,
 )
 from src.app.notifications.models import now
+from src.app.departments.models.database.models import Department
+from src.app.sermons.access import get_sermon_actor
 from src.app.people.models.database.models import Person
 from src.app.users.routers.login import get_current_user
 
@@ -104,6 +107,50 @@ def check_assignee(db, ministry_id, person_id):
 def author_name(db, actor):
     person = db.get(Person, actor.person_id) if actor.person_id else None
     return person_name(person) or "Someone"
+
+
+def assigned_ministry_tasks(db, actor):
+    if not actor.person_id:
+        return []
+    query = select(TaskCard, Department.name, TaskColumn.name).join_from(
+        TaskCard, Department, TaskCard.ministry_id == Department.id
+    ).join_from(TaskCard, TaskColumn, TaskCard.column_id == TaskColumn.id).where(
+        TaskCard.assignee_person_id == actor.person_id,
+        TaskColumn.ministry_id == TaskCard.ministry_id,
+        Department.active.is_(True), Department.tasks_enabled.is_(True),
+        TaskColumn.marks_completed.is_(False),
+    ).order_by(TaskCard.due_on, TaskCard.id)
+    allowed = {}
+    tasks = []
+    for card, ministry, column in db.execute(query):
+        mid = card.ministry_id
+        if mid not in allowed:
+            allowed[mid] = can_view(db, actor, mid)
+        if allowed[mid]:
+            tasks.append(dict(id=card.id, ministry_id=mid, ministry=ministry, column=column,
+                              title=card.title, due=card.due_on))
+    return tasks
+
+
+@router.get("/my-tasks")
+def task_summary(response: Response, count_only: bool = False, db: Session = DB, actor=Actor,
+                 user=Depends(get_sermon_actor)):
+    from src.app.people_flows import router as flows
+
+    response.headers["Cache-Control"] = "private, no-store"
+    ministry_tasks = assigned_ministry_tasks(db, actor)
+    can_read = flows.visible(db, user)
+    if count_only:
+        count = db.scalar(select(func.count()).select_from(
+            flows.assigned_runs(db, user).subquery()
+        )) if can_read else 0
+        return {"count": len(ministry_tasks) + count}
+    flow_tasks = flows.my_tasks(db, user) if can_read else []
+    ids = {item["flow"] for item in flow_tasks}
+    definitions = [flows.describe(db, flow, user) for flow in db.scalars(
+        select(flows.Flow).where(flows.Flow.id.in_(ids))
+    )] if ids else []
+    return {"ministry_tasks": ministry_tasks, "flow_tasks": flow_tasks, "flows": definitions}
 
 
 @router.get("/ministry-tasks/{ministry_id}")

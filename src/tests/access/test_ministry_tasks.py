@@ -184,3 +184,33 @@ def test_notification_rule_column_fits_all_supported_targets():
     targets = get_args(RuleInput.model_fields["target_kind"].annotation)
     assert "slack_dm_group" in targets
     assert Rule.__table__.c.target_kind.type.length >= max(map(len, targets))
+
+
+def test_global_tasks_respects_assignment_access_and_completion(portal):
+    client, engine, (_, _, maya, _), _ = portal
+    mount(client, engine)
+    admin, _ = sign_in(client, "admin@example.com")
+    member, _ = sign_in(client, "maya@example.com")
+    mid = client.request("POST", "/departments", headers=admin, json={
+        "name": "Buildings", "ministry_type": "maintenance",
+    }).json()["id"]
+    with Session(engine) as db:
+        db.add(DepartmentPerson(department_id=mid, person_id=maya))
+        db.commit()
+    path = f"/ministry-tasks/{mid}"
+    todo, _, done = client.get(path, headers=admin).json()["columns"]
+    card = client.request("POST", path + "/cards", headers=admin, json={
+        "title": "Fix gate", "assignee_person_id": maya, "due_on": "2026-12-23",
+    }).json()
+    assert client.get("/my-tasks", headers=admin).json()["ministry_tasks"] == []
+    result = client.get("/my-tasks", headers=member).json()
+    assert result["ministry_tasks"] == [dict(id=card["id"], ministry_id=mid, ministry="Buildings",
+                                             column=todo["name"], title="Fix gate", due="2026-12-23")]
+    assert client.get("/my-tasks?count_only=true", headers=member).json()["count"] == 1
+    client.request("PUT", f"{path}/columns/{done['id']}", headers=admin, json={"name": "Resolved"})
+    for column, count in [(done, 0), (todo, 1)]:
+        card = client.request("PUT", f"{path}/cards/{card['id']}", headers=member,
+                              json={"version": card["version"], "column_id": column["id"]}).json()
+        assert len(client.get("/my-tasks", headers=member).json()["ministry_tasks"]) == count
+    client.request("PUT", f"/departments/{mid}", headers=admin, json={"tasks_enabled": False})
+    assert client.get("/my-tasks", headers=member).json()["ministry_tasks"] == []

@@ -119,13 +119,19 @@ def assignment_keys(db, actor):
     return keys
 
 
-@router.get("/people-flows/my-tasks")
-def my_tasks(db=DB, actor=Actor):
+def assigned_runs(db, actor):
     guard(db, actor)
     keys = assignment_keys(db, actor)
-    query = runs().join(Step, Run.step == Step.id).add_columns(Person, Step).where(
-        Run.status == "active", func.coalesce(Run.assignee, Step.owner).in_(keys)
-    ).options(selectinload(Person.profile_images)).order_by(Run.entered, Run.id)
+    return runs().join(Step, Run.step == Step.id).join(Flow, Run.flow == Flow.id).where(
+        Run.status == "active", Flow.state != "draft", func.coalesce(Run.assignee, Step.owner).in_(keys)
+    )
+
+
+@router.get("/people-flows/my-tasks")
+def my_tasks(db=DB, actor=Actor):
+    query = assigned_runs(db, actor).add_columns(Person, Step).options(
+        selectinload(Person.profile_images)
+    ).order_by(Run.entered, Run.id)
     names = {}
     cards = [card(db, r, p, names=names) for r, p, step in db.execute(query).all()]
     return sorted(cards, key=lambda c: c["due"] or "9999-12-31")
