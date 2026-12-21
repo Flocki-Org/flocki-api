@@ -47,16 +47,23 @@ class CardUpdate(BaseModel):
 
 
 class ColumnInput(BaseModel):
+    marks_completed: bool = False
     name: str = Field(min_length=1, max_length=80)
 
 
 class ColumnUpdate(BaseModel):
+    marks_completed: bool | None = None
     name: str | None = Field(default=None, min_length=1, max_length=80)
     position: int | None = None
 
 
 class CommentInput(BaseModel):
     body: str = Field(min_length=1, max_length=4000)
+
+
+def column_view(column):
+    return {"id": column.id, "name": column.name, "position": column.position,
+            "marks_completed": column.marks_completed}
 
 
 def columns_of(db, ministry_id):
@@ -113,7 +120,7 @@ def read_board(ministry_id: int, db: Session = DB, actor=Actor):
         "name": ministry.name,
         "can_manage": can_manage(db, actor, ministry.id),
         "can_move": True,
-        "columns": [{"id": column.id, "name": column.name, "position": column.position} for column in columns],
+        "columns": [column_view(column) for column in columns],
         "cards": [card_view(db, card) for card in cards],
         "people": board_people(db, ministry.id),
     }
@@ -192,11 +199,12 @@ def create_column(ministry_id: int, payload: ColumnInput, db: Session = DB, acto
     if not name:
         raise HTTPException(422, "A column needs a name")
     position = len(columns_of(db, ministry_id))
-    column = TaskColumn(ministry_id=ministry_id, name=name, position=position)
+    column = TaskColumn(ministry_id=ministry_id, name=name, position=position,
+                        marks_completed=payload.marks_completed)
     db.add(column)
     db.commit()
     db.refresh(column)
-    return {"id": column.id, "name": column.name, "position": column.position}
+    return column_view(column)
 
 
 @router.put("/ministry-tasks/{ministry_id}/columns/{column_id}")
@@ -208,6 +216,8 @@ def update_column(ministry_id: int, column_id: int, payload: ColumnUpdate, db: S
         if not name:
             raise HTTPException(422, "A column needs a name")
         column.name = name
+    if payload.marks_completed is not None:
+        column.marks_completed = payload.marks_completed
     if payload.position is not None:
         ordered = [row for row in columns_of(db, ministry_id) if row.id != column.id]
         index = max(0, min(payload.position, len(ordered)))
@@ -215,7 +225,7 @@ def update_column(ministry_id: int, column_id: int, payload: ColumnUpdate, db: S
         for position, row in enumerate(ordered):
             row.position = position
     db.commit()
-    return {"id": column.id, "name": column.name, "position": column.position}
+    return column_view(column)
 
 
 @router.delete("/ministry-tasks/{ministry_id}/columns/{column_id}")

@@ -136,3 +136,26 @@ def test_group_responsibility_upgrade_runs_after_shared_flow_rules():
     apply_schema_updates(engine)
     with engine.connect() as connection:
         assert connection.scalar(text("SELECT enabled FROM domain_notification_rules WHERE event_type='test.task'")) == 0
+
+
+def test_task_completion_backfill_only_runs_once():
+    engine = _engine()
+    apply_schema_updates(engine)
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM schema_migrations WHERE version = '047_ministry_task_completion'"))
+        connection.execute(text("ALTER TABLE ministry_task_columns DROP COLUMN marks_completed"))
+        connection.execute(text(
+            "INSERT INTO ministry_task_columns (ministry_id, name, position) VALUES (1, 'Done', 0), (1, 'Review', 1)"
+        ))
+    apply_schema_updates(engine)
+    with engine.begin() as connection:
+        assert connection.execute(text(
+            "SELECT marks_completed FROM ministry_task_columns ORDER BY position"
+        )).scalars().all() == [1, 0]
+        connection.execute(text("UPDATE ministry_task_columns SET name = 'Resolved' WHERE position = 0"))
+        connection.execute(text("UPDATE ministry_task_columns SET name = 'Done' WHERE position = 1"))
+    apply_schema_updates(engine)
+    with engine.connect() as connection:
+        assert connection.execute(text(
+            "SELECT marks_completed FROM ministry_task_columns ORDER BY position"
+        )).scalars().all() == [1, 0]

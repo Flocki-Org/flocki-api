@@ -69,6 +69,7 @@ REVISIONS = (
     "044_ministry_tasks",
     "045_ministry_task_column_rules",
     "046_notification_rule_target_kind",
+    "047_ministry_task_completion",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -89,6 +90,15 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
         if connection.dialect.name == "postgresql":
             for revision in pending:
                 _apply_sql_file(connection, SQL_DIR / f"{revision}.sql")
+        if "047_ministry_task_completion" in pending:
+            # Upgrade old boards once. Never infer completion from a later rename.
+            if not any(c["name"] == "marks_completed" for c in inspect(connection).get_columns("ministry_task_columns")):
+                connection.execute(text(
+                    "ALTER TABLE ministry_task_columns ADD COLUMN marks_completed BOOLEAN NOT NULL DEFAULT FALSE"
+                ))
+                connection.execute(text(
+                    "UPDATE ministry_task_columns SET marks_completed = TRUE WHERE lower(trim(name)) = 'done'"
+                ))
         _sync_missing_columns(connection)
         _sync_missing_indexes(connection)
         if "039_notification_recipients" in pending:
