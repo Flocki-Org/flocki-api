@@ -21,7 +21,7 @@ from src.app.events.ministry_links import ministry_series_filter, ministry_type_
 from src.app.events.models.database.models import EventType
 from src.app.departments.organisation import group_members
 from src.app.departments.ministry_types import SERVICE_LEADING
-from src.app.rosters.service import ministry_groups, personal_response
+from src.app.rosters.service import ministry_groups, rosterable_groups, personal_response
 from src.app.sermons.service import lock_occurrence
 from src.app.users.routers.login import get_current_user
 
@@ -124,8 +124,8 @@ def valid_choice(service, department, payload):
             DutyAssignment.state != "cancelled", DutyAssignment.service_series_id == payload.service_series_id,
             DutyAssignment.service_original_date == payload.service_original_date)):
         raise HTTPException(409, "Edit the existing team line-up for this event")
-    if payload.group_id and not db.scalar(ministry_groups(department.id).where(Group.id == payload.group_id)):
-        raise HTTPException(422, "Choose an active team in this ministry")
+    if payload.group_id and not db.scalar(rosterable_groups(department.id).where(Group.id == payload.group_id)):
+        raise HTTPException(422, "Choose an active team enabled for rostering in this ministry")
     if payload.service_series_id:
         service_view = _handle(service.get_occurrence, payload.service_series_id, payload.service_original_date)
         if service_view.status == "cancelled" or not relevant(service, department, service_view):
@@ -225,7 +225,7 @@ def roster(department_id: int, start: date, end: date, actor=Depends(get_current
                      for row in services],
         "people": [{"id": member.id, "name": display(member)} for member in db.scalars(
             ministry_people(department_id))] if editor else [],
-        "teams": [] if department.ministry_key == SERVICE_LEADING else [{"id": team.id, "name": team.name, "members": list(db.scalars(group_members(team.id)))} for team in db.scalars(
+        "teams": [] if department.ministry_key == SERVICE_LEADING else [{"id": team.id, "name": team.name, "rosterable": team.rosterable, "members": list(db.scalars(group_members(team.id)))} for team in db.scalars(
             select(Group).where(Group.id.in_(ministry_groups(department_id))).order_by(Group.name))] if editor else [],
         "slots": [view(db, row, editor=editor, hide_reply=not editor and row.person_id != actor.person_id) for row in slots if editor or row.state == "published"],
     }
@@ -503,7 +503,7 @@ def save_quick_assignments(service, department, assignments):
         raise HTTPException(409, "One of these dates already has an assignment. Nothing was saved. Reload the roster to see the latest assignments.")
 
     member_ids = {person.id for person in db.scalars(ministry_people(department.id))}
-    group_ids = set(db.scalars(ministry_groups(department.id)))
+    group_ids = set(db.scalars(rosterable_groups(department.id)))
     rows = []
     for assignment in assignments:
         data = assignment.model_dump()
@@ -515,7 +515,7 @@ def save_quick_assignments(service, department, assignments):
         if assignment.person_id and assignment.person_id not in member_ids:
             raise HTTPException(422, "Choose active members of this ministry. Nothing was saved.")
         if assignment.group_id and assignment.group_id not in group_ids:
-            raise HTTPException(422, "Choose active teams in this ministry. Nothing was saved.")
+            raise HTTPException(422, "Choose active teams enabled for rostering in this ministry. Nothing was saved.")
         if assignment.service_series_id:
             if reading:
                 if not assignment.person_id:
