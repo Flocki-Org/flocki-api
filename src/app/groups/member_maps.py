@@ -62,7 +62,7 @@ def pinned_ministries(db: Session = Depends(get_db), actor=Depends(get_current_u
         if not overview:
             linked = select(DepartmentGroup.group_id).where(DepartmentGroup.department_id == ministry.id)
             query = select(Group.id, Group.name).where(or_(Group.department_id == ministry.id, Group.id.in_(linked)),
-                                                        Group.status == "active", Group.archived_at.is_(None))
+                                                        Group.automatic.is_(False), Group.status == "active", Group.archived_at.is_(None))
             if not global_groups:
                 query = query.where(Group.id.in_(scoped))
             groups = [dict(row._mapping) for row in db.execute(query.order_by(Group.name, Group.id))]
@@ -141,7 +141,7 @@ def group_precision(db, actor, group):
 
 
 def ministry_groups(department_id):
-    return select(Group.id, Group.name).where(Group.status == "active", Group.archived_at.is_(None), or_(
+    return select(Group.id, Group.name).where(Group.automatic.is_(False), Group.status == "active", Group.archived_at.is_(None), or_(
         Group.department_id == department_id,
         Group.id.in_(select(DepartmentGroup.group_id).where(DepartmentGroup.department_id == department_id))))
 

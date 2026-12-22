@@ -513,12 +513,16 @@ def protect_access_membership(db, context, instances):
 def protect_ministry_roles(db, context, instances):
     from src.app.access.ministry import guard_changes
     guard_changes(db)
+    from src.app.groups.automatic import before_flush
+    before_flush(db)
 
 
 @event.listens_for(Session, "after_flush_postexec")
 def check_ministry_roles(db, context):
     from src.app.access.ministry import verify_changes
     verify_changes(db)
+    from src.app.groups.automatic import after_flush
+    after_flush(db)
     db.info.pop("approved_leadership", None)
     if db.info.pop("check_leader_duties", False):
         from src.app.rosters.leading import withdraw_ineligible
@@ -529,6 +533,7 @@ def check_ministry_roles(db, context):
 
 @event.listens_for(Session, "after_rollback")
 def clear_ministry_check(db):
+    db.info.pop("sync_combined_groups", None)
     db.info.pop("approved_leadership", None)
     db.info.pop("ministry_before", None)
     db.info.pop("check_leader_duties", None)

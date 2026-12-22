@@ -13,7 +13,7 @@ def ministry_groups(department_id):
     from src.app.departments.organisation import links
     link = links()
     return select(Group.id).join(link, link.c.group_id == Group.id).where(
-        Group.status == "active", Group.archived_at.is_(None), link.c.department_id == department_id)
+        Group.automatic.is_(False), Group.status == "active", Group.archived_at.is_(None), link.c.department_id == department_id)
 
 
 def rosterable_groups(department_id):
@@ -52,6 +52,15 @@ def published_for_service(db, series_id, original_date):
         DutyAssignment.service_original_date == original_date,
         DutyAssignment.state == "published",
     ).order_by(DutyAssignment.id)))
+
+
+def linked_people(db, person_ids):
+    """Evaluate reply expectations at read time, including accounts linked after publication."""
+    from src.app.users.models.database.models import User
+    ids = set(person_ids) - {None}
+    if not ids:
+        return set()
+    return set(db.scalars(select(User.person_id).where(User.enabled.is_(True), User.person_id.in_(ids))))
 
 
 def personal_response(slot, person_id=None):

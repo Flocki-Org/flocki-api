@@ -168,7 +168,7 @@ def get_group(group_id: int, include_members: bool = False, service: GroupServic
                     link = links()
                     view.destinations = [dict(id=g.id, name=g.name) for g in db.scalars(
                         select(Group).join(link, link.c.group_id==Group.id).where(
-                            link.c.department_id == ministry.id, Group.status == "active", Group.id != group_id))]
+                            link.c.department_id == ministry.id, Group.status == "active", Group.automatic.is_(False), Group.id != group_id))]
         if not include_members:
             view.leaders = service.leaders(group_id)
         return view

@@ -48,6 +48,31 @@ def memberships():
     )
 
 
+def automatic_sources():
+    """Map each combined group to its active source groups, including legacy links."""
+    link = links()
+    combined = Group.__table__.alias("combined")
+    return (select(combined.c.id.label("group_id"), Group.id.label("source_id"))
+            .select_from(combined)
+            .join(link, link.c.department_id == combined.c.department_id)
+            .join(Group, Group.id == link.c.group_id)
+            .where(combined.c.automatic.is_(True), combined.c.status == "active",
+                   Group.automatic.is_(False), Group.status == "active", Group.archived_at.is_(None)))
+
+
+def audience_memberships():
+    # Communication audiences never participate in inherited access or ministry identity.
+    sources = automatic_sources().subquery()
+    return memberships().union(
+        memberships().with_only_columns(GroupMembership.person_id, sources.c.group_id)
+        .join(sources, sources.c.source_id == GroupMembership.group_id))
+
+
+def audience_ids(person_id):
+    audience = audience_memberships().subquery()
+    return select(audience.c.group_id).where(audience.c.person_id == person_id)
+
+
 def group_ids(person_id):
     return (
         memberships()
@@ -57,11 +82,11 @@ def group_ids(person_id):
 
 
 def group_members(group_id):
-    return (
-        memberships()
-        .with_only_columns(GroupMembership.person_id)
-        .where(GroupMembership.group_id == group_id)
-    )
+    sources = automatic_sources().subquery()
+    return (memberships().with_only_columns(GroupMembership.person_id)
+            .where((GroupMembership.group_id == group_id) | GroupMembership.group_id.in_(
+                select(sources.c.source_id).where(sources.c.group_id == group_id)))
+            .distinct())
 
 
 def main_leaders():

@@ -80,18 +80,25 @@ def started(view):
 def roster(db, gid, day):
     if not gid:
         return []
-    result = []
+    from src.app.departments.organisation import automatic_sources
+    from src.app.groups.models.database.models import Group
+    sources = automatic_sources().subquery()
+    combined = db.get(Group, gid)
+    automatic = combined and combined.automatic
+    ids = select(sources.c.source_id).where(sources.c.group_id == gid) if automatic else [gid]
+    result = {}
     for p, membership in db.execute(select(Person, GroupMembership)
             .join(GroupMembership, Person.id == GroupMembership.person_id)
-            .where(GroupMembership.group_id == gid)
+            .where(GroupMembership.group_id.in_(ids))
             .order_by(Person.first_name, Person.last_name, Person.id)):
         joined = membership.current_period_start or membership.date_joined
         active = (not joined or joined <= day) and (
             membership.date_left > day if membership.date_left else membership.status == "active")
         if active or any((not h["start"] or h["start"] <= day.isoformat()) and
                          day.isoformat() < h["end"] for h in membership.previous_periods or []):
-            result.append({"id": p.id, "name": display(p)})
-    return result
+            if not automatic or not p.archived_at:
+                result[p.id] = {"id": p.id, "name": display(p)}
+    return list(result.values())
 
 
 def can_record(db, actor):

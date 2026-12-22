@@ -14,7 +14,7 @@ from src.app.notifications.models import Notice, now
 from src.app.people.models.database.models import Person
 from src.app.people_flows.service import live, label
 from src.app.rosters.models import DutyAssignment, DutyReply
-from src.app.rosters.service import enabled_duties, ministry_groups, personal_response
+from src.app.rosters.service import enabled_duties, ministry_groups, personal_response, linked_people
 from src.app.users.models.database.models import User
 
 Choice = Literal["accepted", "tentative", "declined"]
@@ -56,9 +56,6 @@ def publish_duty(db, slot, *, rescheduled=False):
     """Queue in the roster transaction. No Slack or email I/O here."""
     from .records import log
     people = list(db.scalars(assignees(slot)))
-    if not rescheduled:
-        from .lineups import check_absence
-        check_absence(db, slot, [p.id for p in people])
     for old in slot.replies:
         if old.response:
             log(db, slot, 'Previous reply · ' + old.response, old.person_id)
@@ -84,9 +81,13 @@ def delivery_status(slot, pid):
     return next((r.delivery for r in slot.replies if r.person_id == pid), "unsent")
 
 
-def team_replies(db, slot, away=()):
-    answers = {r.person_id: r.response for r in slot.replies}
-    return [dict(name=label(p), person_id=p.id, delivery=delivery_status(slot, p.id), unavailable=p.id in away, response=answers.get(p.id)) for p in db.scalars(assignees(slot))]
+def team_replies(db, slot, away=(), linked=None):
+    people = list(db.scalars(assignees(slot)))
+    if linked is None:
+        linked = linked_people(db, (p.id for p in people))
+    return [dict(name=label(p), person_id=p.id, delivery=delivery_status(slot, p.id),
+                 unavailable=p.id in away, response=personal_response(slot, p.id),
+                 response_expected=p.id in linked) for p in people]
 
 
 def summary(db, slot, day, start, title=None):

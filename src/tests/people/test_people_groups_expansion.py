@@ -293,7 +293,7 @@ def test_ministry_leader_role_is_separate_from_group_membership(services):
     loose = groups.create(CreateGroup(name="Unassigned team"))
     assert loose.ministry is None
     assigned = departments.add_group(ministry.id, DepartmentGroupInput(group_id=loose.id))
-    assert {group.name for group in assigned.groups} == {"Band", "Unassigned team"}
+    assert {group.name for group in assigned.groups} == {"Band", "Unassigned team", "All Worship Members"}
     assert groups.members(loose.id) == []
 
     groups.add_administrator(loose.id, jane.id)
@@ -392,7 +392,8 @@ def test_ministry_members_are_unique_across_active_groups(services):
     person = services["people"].create_person(CreatePerson(first_name="Alex", last_name="Member"))
     groups, departments = services["groups"], services["departments"]
     ministry = departments.create(DepartmentInput(name="Studies", group_names=["Tuesday", "Thursday"]))
-    first, second = ministry.groups
+    combined, first, second = ministry.groups
+    assert combined.automatic and not combined.rosterable
     for study in (first, second):
         groups.add_member(study.id, AddGroupMember(person_id=person.id, role_name="Member"))
     assert [member.person_id for member in departments.get(ministry.id).members] == [person.id]
@@ -415,3 +416,87 @@ def test_gender_choices(gender):
         else:
             with pytest.raises(ValidationError, match="gender"):
                 model(gender=gender, **fields)
+
+
+def test_combined_group_is_a_live_audience_without_granting_access(services):
+    from types import SimpleNamespace
+    from sqlalchemy import select
+    from src.app.departments.organisation import audience_ids, group_ids, group_members
+    from src.app.domain_events.router import recipient_user_ids, person_targets, Access
+    from src.app.groups.models.database.models import GroupMembership
+    from src.app.people_flows.service import eligible
+    from src.app.rosters.service import ministry_groups
+    from src.app.users.models.database.models import User
+
+    db, groups, departments = services["db"], services["groups"], services["departments"]
+    ministry = departments.create(DepartmentInput(name="Worship Ministry", group_names=["A"]))
+    a, = ministry.groups
+    ministry = departments.add_group(ministry.id, DepartmentGroupInput(name="B", rosterable=False))
+    combined, _, b = ministry.groups
+    assert combined.name == "All Worship Members" and combined.automatic and not combined.rosterable
+    assert set(db.scalars(ministry_groups(ministry.id))) == {a.id, b.id}
+    for name in ("Sam", "Jess"):
+        person = services["people"].create_person(CreatePerson(first_name=name))
+        db.add(User(person_id=person.id, first_name=name))
+        db.commit()
+        groups.add_member(b.id, AddGroupMember(person_id=person.id))
+    sam, jess = db.scalars(select(User).order_by(User.id)).all()
+    groups.add_member(a.id, AddGroupMember(person_id=sam.person_id))
+    cid = combined.id
+    assert not db.scalar(select(GroupMembership.id).filter_by(group_id=cid))
+    assert set(db.scalars(group_ids(sam.person_id))) == {a.id, b.id}
+    assert set(db.scalars(audience_ids(sam.person_id))) == {a.id, b.id, cid}
+    assert {m.person.id for m in groups.get(cid, include_members=True).members} == {sam.person_id, jess.person_id}
+    assert departments.get(ministry.id).groups[0].member_count == 2
+    assert all(cid in target["scope_ids"] for target in person_targets(db, Access(admin=True)))
+    rule = SimpleNamespace(scope_id=None, target_kind="group", target_id=str(cid))
+    assert list(recipient_user_ids(db, rule)) == [sam.id, jess.id]
+    assert eligible(db, [f"group:{cid}", f"group:{a.id}"]) == {sam.id, jess.id}
+    groups.remove_member(b.id, sam.person_id)
+    assert len(groups.members(cid)) == 2
+    groups.archive(a.id)
+    assert list(db.scalars(group_members(cid))) == [jess.person_id]
+    groups.restore(a.id)
+    assert len(groups.members(cid)) == 2
+    third = departments.add_group(ministry.id, DepartmentGroupInput(name="C"))
+    assert len(third.groups) == 4 and third.groups[0].id == cid
+    groups.add_member(third.groups[-1].id, AddGroupMember(person_id=sam.person_id))
+    assert len(groups.members(cid)) == 2
+    departments.remove_group(ministry.id, third.groups[-1].id)
+    departments.remove_group(ministry.id, b.id)
+    assert list(recipient_user_ids(db, rule)) == [sam.id]
+    departments.update(ministry.id, DepartmentUpdate(name="Music"))
+    assert groups.get(cid).name == "All Music Members"
+    db.get(Person, sam.person_id).archived_at = datetime.datetime.now()
+    db.commit()
+    assert groups.members(cid) == []
+
+
+def test_automatic_group_is_read_only_and_follows_its_parent(services):
+    from fastapi import HTTPException
+    from src.app.departments.services.departmentService import DepartmentInUseException
+    from src.app.groups.services.groupService import UpdateGroup
+    from src.app.groups.models.database.models import Group, GroupMembership
+
+    db, groups, departments = services["db"], services["groups"], services["departments"]
+    ministry = departments.create(DepartmentInput(name="Welcome", group_names=["Hosts", "Greeters"]))
+    combined, first, second = ministry.groups
+    gid = combined.id
+    for change in (lambda: groups.update(gid, UpdateGroup(rosterable=True)),
+                   lambda: groups.delete(gid, force=True), lambda: groups.archive(gid),
+                   lambda: groups.add_member(gid, AddGroupMember(person_id=9)),
+                   lambda: groups.remove_member(gid, 9)):
+        with pytest.raises(HTTPException) as reason:
+            change()
+        assert reason.value.status_code == 409
+    with pytest.raises(DepartmentInUseException):
+        departments.remove_group(ministry.id, gid)
+    db.add(GroupMembership(group_id=gid, person_id=9))
+    with pytest.raises(HTTPException):
+        db.flush()
+    db.rollback()
+    for group in (first, second):
+        departments.remove_group(ministry.id, group.id)
+    assert groups.get(gid).automatic
+    departments.delete(ministry.id)
+    assert db.get(Group, gid) is None

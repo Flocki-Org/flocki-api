@@ -117,15 +117,12 @@ class DefaultSeat(Base):
                       ["roster_positions.ministry_id", "roster_positions.name"], ondelete="CASCADE"),)
 
 
-class Requirement(Base):
-    __tablename__ = "roster_requirements"
-    id = Column(Integer, primary_key=True)
-    ministry_id = Column(Integer, ForeignKey("ministries.id"), nullable=False, index=True)
-    event_type = Column(Integer, ForeignKey("event_types.id", ondelete="CASCADE"), nullable=False)
-    series = Column(Integer, ForeignKey("event_series.id", ondelete="CASCADE"))
-    day = Column(Date)
-    duty = Column(String(120), nullable=False)
-    count = Column(Integer, nullable=False)
+class RosterOmission(Base):
+    """Only an explicit decision for one occurrence, keyed by its stable original date."""
+    __tablename__ = "roster_omissions"
+    ministry_id = Column(Integer, ForeignKey("ministries.id", ondelete="CASCADE"), primary_key=True)
+    series = Column(Integer, ForeignKey("event_series.id", ondelete="CASCADE"), primary_key=True)
+    day = Column(Date, primary_key=True)
 
 
 class LineupSeat(Base):

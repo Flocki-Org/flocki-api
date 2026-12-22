@@ -9,7 +9,7 @@ from src.app.departments.organisation import group_members, member_ids
 from src.app.people.models.database.models import Person
 from src.app.rosters import replies, records, models as m
 from src.app.rosters.models import DutyAssignment, RosterPreferences, TeamLineup
-from src.app.rosters.service import ministry_groups, rosterable_groups, personal_response
+from src.app.rosters.service import ministry_groups, rosterable_groups, personal_response, linked_people
 
 
 class Seat(BaseModel):
@@ -27,14 +27,13 @@ class Capability(BaseModel):
     people: list[int]
 
 
-class Requirement(BaseModel):
-    event_type: int
-    duty: str = Field(min_length=1, max_length=120, pattern=r"\S")
-    count: int = Field(ge=1, le=100)
+class TeamChange(BaseModel):
+    id: int
+    rosterable: bool
 
 
 class Settings(BaseModel):
-    requirements: list[Requirement] = Field(default_factory=list, max_length=100)
+    team_changes: list[TeamChange] = Field(default_factory=list, exclude=True, max_length=200)
     revision: int = 0
     templates: list[Template] = Field(default_factory=list, max_length=100)
     positions: list[Capability] = Field(default_factory=list)
@@ -49,7 +48,6 @@ class Change(Template):
     slot: int = Field(default=1, ge=1, le=20)
     revision: int
     publish: bool = False
-    acknowledged: list[int] = Field(default_factory=list)
     responses: dict[int, str | None] = Field(default_factory=dict)
 
 
@@ -57,8 +55,6 @@ def settings(db, mid):
     row = db.get(RosterPreferences, mid)
     if not row:
         return Settings()
-    from src.app.events.ministry_links import ministry_type_ids
-    linked = ministry_type_ids(db, mid)
     def rows(model, order):
         return db.scalars(select(model).where(model.ministry_id == mid).order_by(*order))
     people = set(db.scalars(member_ids(mid)))
@@ -78,10 +74,7 @@ def settings(db, mid):
                 seat.person_id = None
     return Settings(revision=row.revision, duties=json.loads(row.settings),
                     positions=[Capability(name=k, people=v) for k,v in positions.items()],
-                    templates=[Template(team=t, seats=v) for t,v in defaults.items()],
-                    requirements=[Requirement(event_type=r.event_type, duty=r.duty, count=r.count)
-                                  for r in rows(m.Requirement, [m.Requirement.id])
-                                  if r.series is None and r.event_type in linked])
+                    templates=[Template(team=t, seats=v) for t,v in defaults.items()])
 
 
 def check(db, mid, template, config, usual=False):
@@ -100,19 +93,12 @@ def check(db, mid, template, config, usual=False):
             raise HTTPException(422, f"Choose an eligible member for {seat.position}")
         if (pid, seat.position) in seen:
             raise HTTPException(422, "A member cannot fill the same position twice")
-        if not usual and template.publish and any(member == pid for member, _ in seen) and pid not in template.acknowledged:
-            raise HTTPException(422, "Review people serving in multiple positions")
         seen.add((pid, seat.position))
 
 
 def configure(db, mid, config):
     if settings(db, mid).revision != config.revision:
         raise HTTPException(409, "Settings changed. Reload before saving.")
-    from src.app.events.ministry_links import ministry_type_ids
-    linked = ministry_type_ids(db, mid)
-    keys = {(r.event_type, r.duty.strip().casefold()) for r in config.requirements}
-    if len(keys) != len(config.requirements) or any(k[0] not in linked for k in keys):
-        raise HTTPException(422, "Choose unique duties for linked event types")
     if len(config.capabilities) != len(config.positions):
         raise HTTPException(422, "Use distinct position names")
     members = set(db.scalars(member_ids(mid)))
@@ -122,6 +108,19 @@ def configure(db, mid, config):
         raise HTTPException(422, "Check duty names")
     for template in config.templates:
         check(db, mid, template, config, usual=True)
+    if config.team_changes:
+        from src.app.groups.models.database.models import Group
+        from src.app.departments.organisation import owners
+        ids = {change.id for change in config.team_changes}
+        groups = {g.id: g for g in db.scalars(select(Group).where(
+            Group.id.in_(ids), Group.id.in_(ministry_groups(mid)), Group.automatic.is_(False))
+            .order_by(Group.id).with_for_update().execution_options(populate_existing=True))}
+        if len(ids) != len(config.team_changes) or len(groups) != len(ids) or any(
+            {owner.id for owner in owners(db, gid)} != {mid} for gid in ids
+        ):
+            raise HTTPException(409, "Only active groups belonging solely to this ministry can be changed here.")
+        for change in config.team_changes:
+            groups[change.id].rosterable = change.rosterable
     config.revision += 1
     records.write_settings(db, mid, config)
     db.commit()
@@ -136,17 +135,19 @@ def serving_team(db, duty):
     return db.scalar(select(m.LineupSeat.team).filter_by(assignment=duty.id))
 
 
-def describe(db, parent, eligible=None, away=None):
+def describe(db, parent, eligible=None, away=None, linked=None):
     draft = records.read(db, parent.id, "draft")
     published = records.read(db, parent.id, "published")
     data = draft or published
     if eligible is None:
         eligible = set(db.scalars(member_ids(parent.department_id)))
+    if linked is None:
+        linked = linked_people(db, eligible)
     live = []
     for seat in published['seats'] if published else []:
         if seat['assignment']:
             row = db.get(DutyAssignment, seat['assignment'])
-            live.append(dict(seat, delivery=replies.delivery_status(row, row.person_id),
+            live.append(dict(seat, response_expected=row.person_id in linked, delivery=replies.delivery_status(row, row.person_id),
                              unavailable=row.person_id in (away or ()), response=personal_response(row) if seat['person_id'] in eligible else "withdrawn"))
     for seat in data['seats']:
         if seat['person_id'] not in eligible or (seat.get("assignment") and
@@ -185,9 +186,6 @@ def apply(db, mid, series, day, change, *, commit=True):
         previous = (records.read(db, parent.id, 'published') or {}).get('seats', [])
         own = {s.get('assignment') for s in previous}
         current = {r.id: r for r in rows if r.id in own and r.purpose == "position"}
-        if any(r.purpose == 'position' and r.id not in own and personal_response(r) != 'declined'
-               and r.person_id in {s.person_id for s in change.seats} for r in rows):
-            raise HTTPException(409, "Someone is already serving with another team for this event")
         eligible = set(db.scalars(member_ids(mid)))
         if {key: personal_response(r) if r.person_id in eligible else "withdrawn" for key, r in current.items()} != change.responses:
             raise HTTPException(409, "Replies changed. Review the latest responses.")
@@ -236,7 +234,7 @@ def interval(event):
     return start, finish
 
 
-def conflicts(service, event, mid):
+def conflicts(service, event, mid, *, exclude_id=None):
     """Only return person IDs. Never disclose the other ministry or event."""
     from datetime import datetime, timedelta, time
     from sqlalchemy import and_, or_, tuple_
@@ -263,14 +261,16 @@ def conflicts(service, event, mid):
         tuple_(DutyAssignment.service_series_id, DutyAssignment.service_original_date).in_(list(events))))
     for pid, parent in drafts:
         key = (parent.service_series_id, parent.service_original_date)
-        if key == (event.series_id, event.original_date) and parent.department_id == mid:
+        if exclude_id is None and key == (event.series_id, event.original_date) and parent.department_id == mid:
             continue
         left, right = interval(events[key])
         if left < finish and start < right:
             busy.add(pid)
     for row in rows:
         key = (row.service_series_id, row.service_original_date)
-        if (key == (event.series_id, event.original_date) and row.department_id == mid
+        if row.id == exclude_id:
+            continue
+        if (exclude_id is None and key == (event.series_id, event.original_date) and row.department_id == mid
                 and row.purpose == 'position') or personal_response(row) in ('declined', 'withdrawn'):
             continue
         if row.duty_date:

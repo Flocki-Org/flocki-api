@@ -42,11 +42,11 @@ from src.app.events.models.events import (
 from src.app.groups.models.database.models import Group
 from src.app.people.models.database.models import Address, Person
 from src.app.people.models.people import ViewAddress
-from src.app.rosters.models import DutyAssignment, Requirement
+from src.app.rosters.models import DutyAssignment, RosterOmission
 from src.app.rosters import lineups
 from src.app.rosters.preaching import preacher_values, preaching_slot, reconcile_preaching_slot, single_sermon
 from src.app.rosters.service import (
-    available, personal_response, published_for_service, reading_item_kind, reading_match, rostered_worship_team, worship_plan_groups,
+    available, linked_people, personal_response, published_for_service, reading_item_kind, reading_match, rostered_worship_team, worship_plan_groups,
 )
 from src.app.departments.models.database.models import Department
 from src.app.sermons.service import lock_occurrence, sync_plan_sermons
@@ -963,24 +963,26 @@ class EventService:
         if fill_reader:
             matched = reading_match(item_views, duties)
             if matched:
-                item, slot = matched
-                item.person_id, item.roster_assignment_id = slot.person_id, slot.id
-                item.person_display_name = _person_name(self.dao.db.get(Person, slot.person_id))
+                item, reader = matched
+                item.person_id, item.roster_assignment_id = reader.person_id, reader.id
+                item.person_display_name = _person_name(self.dao.db.get(Person, reader.person_id))
         sermon = single_sermon(item_views)
         several_sermons = sermon is None and any(item.item_type == "sermon" for item in item_views)
         preacher = (preacher_values(self.dao.db, preaching_slot(self.dao.db, series.id, original_date))
                     if not several_sermons and view.status != "cancelled" and duties else None)
+        linked = linked_people(self.dao.db, (d.person_id for d in duties))
         roster_views = [RosterDutyView(
             id=slot.id, label=slot.label, ministry=self.dao.db.get(Department, slot.department_id).name,
             person_id=slot.person_id,
             person_name=(_person_name(self.dao.db.get(Person, slot.person_id)) or "Reader") if slot.person_id
                 else self.dao.db.get(Group, slot.group_id).name,
             plan_item_kind=slot.plan_item_kind,
-            response=personal_response(slot),
+            response=personal_response(slot), response_expected=slot.person_id in linked if slot.person_id else None,
         ) for slot in duties if slot.purpose != leading.PURPOSE]
         return PlanView(occurrence=view, initialised=initialised, service_leader=self._service_leader_person(leader),
                         leading_ministry_id=ministry.id if ministry else None,
                         leading_roster=bool(ministry and ministry.roster_enabled),
+                        leader_response_expected=slot.person_id in linked if slot else None,
                         leader_reply=answer, leader_review=review, final_leader_name=_person_name(previous) if previous else None,
                         leader_slot_id=slot.id if slot else None, leader_revision=slot.revision if slot else None,
                         roster_duties=roster_views, rostered_preacher=preacher,
@@ -1059,8 +1061,8 @@ class EventService:
     # Internals
 
     def _move_rostered_date(self, series_id, source, target):
-        self.dao.db.execute(update(Requirement).where(
-            Requirement.series == series_id, Requirement.day == source
+        self.dao.db.execute(update(RosterOmission).where(
+            RosterOmission.series == series_id, RosterOmission.day == source
         ).values(day=target))
         self.dao.db.execute(update(DutyAssignment).where(
             DutyAssignment.service_series_id == series_id,
@@ -1190,11 +1192,8 @@ class EventService:
         created = copy
         self._copy_template(series.id, created.id)
         db = self.dao.db
-        for rule in db.scalars(select(Requirement).filter_by(series=series.id, day=None)):
-            db.add(Requirement(series=created.id, ministry_id=rule.ministry_id,
-                               event_type=rule.event_type, duty=rule.duty, count=rule.count))
-        db.execute(update(Requirement).where(
-            Requirement.series == series.id, Requirement.day >= original_date
+        db.execute(update(RosterOmission).where(
+            RosterOmission.series == series.id, RosterOmission.day >= original_date
         ).values(series=created.id))
         for occurrence in moving:
             occurrence.series_id = created.id

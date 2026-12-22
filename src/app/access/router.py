@@ -145,7 +145,7 @@ def group_roles(db: Session = Depends(get_db), actor=Depends(get_current_user)):
             "linked": g.id in linked,
             "role_ids": assigned.get(g.id, []),
         }
-        for g in db.scalars(select(Group).order_by(Group.name, Group.id))
+        for g in db.scalars(select(Group).where(Group.automatic.is_(False)).order_by(Group.name, Group.id))
         if g.id not in linked or g.id in assigned
     ]
 
@@ -319,6 +319,9 @@ def request_list(db, group_id, actor):
     group = db.get(Group, group_id)
     if not group or group.status != "active":
         raise HTTPException(404, "Active group not found")
+    if group.automatic:
+        from src.app.groups.automatic import READ_ONLY
+        raise HTTPException(409, READ_ONLY)
     roles = set(
         db.scalars(
             select(Role.name)
@@ -532,6 +535,7 @@ def leadership(
         .where(
             link.c.department_id == dept.id,
             Group.status == "active",
+            Group.automatic.is_(False),
             Group.archived_at.is_(None),
         )
         .order_by(Group.name)
@@ -666,6 +670,7 @@ def move_member(
                 db.scalars(
                     select(Group.id).where(
                         Group.id.in_([group_id, dest]),
+                        Group.automatic.is_(False),
                         Group.status == "active",
                         Group.archived_at.is_(None),
                     )

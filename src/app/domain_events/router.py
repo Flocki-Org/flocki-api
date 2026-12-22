@@ -12,7 +12,7 @@ from fastapi import Header, APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import false, or_, select
 
-from src.app.departments.organisation import group_members, group_ids, main_leaders, memberships
+from src.app.departments.organisation import group_members, group_ids, main_leaders, audience_memberships
 from src.app.access.service import scopes_for
 from src.app.database import get_db
 from sqlalchemy.exc import IntegrityError
@@ -97,7 +97,7 @@ def person_targets(db, access):
     stmt = (select(User.id, User.first_name, User.last_name, Person.first_name, Person.last_name)
             .outerjoin(Person, Person.id == User.person_id)
             .where(User.enabled.is_(True), or_(User.person_id.is_(None), Person.id.is_not(None) & Person.archived_at.is_(None))))
-    active = memberships().subquery()
+    active = audience_memberships().subquery()
     membership = (
         select(User.id, active.c.group_id).join(active, active.c.person_id == User.person_id)
         .where(User.enabled.is_(True))

@@ -12,7 +12,7 @@ from src.app.events.models.database.models import EventOccurrence, EventSeries
 from src.app.notifications.models import Notice
 from src.app.people.models.database.models import Person
 from src.app.rosters.models import DutyAssignment, DutyReply
-from src.app.rosters.service import personal_response
+from src.app.rosters.service import personal_response, linked_people
 
 PURPOSE = "service_leader"
 
@@ -250,6 +250,7 @@ def annotate(db, rows):
         )
     }
     members = set(db.scalars(member_ids(department.id)))
+    linked = linked_people(db, (slot.person_id for _, slot in details.values() if slot))
     for row in rows:
         row.leader_enabled = True
         person, slot = details.get(row.id, (None, None))
@@ -258,6 +259,7 @@ def annotate(db, rows):
         elif person:
             row.leader_name = " ".join(filter(None, (person.first_name, person.last_name)))
         if slot and not row.leader_reply:
+            row.leader_response_expected = slot.person_id in linked
             row.leader_reply = "unavailable" if slot.response == "withdrawn" else personal_response(slot)
 
 

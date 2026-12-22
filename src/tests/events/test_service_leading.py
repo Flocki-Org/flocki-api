@@ -69,6 +69,8 @@ def test_leader_publish_replace_decline_and_scope(db, events, actor_factory):
         return result
 
     current = post(row)
+    assert current["response_expected"] is True
+    assert events.get_plan(series.id, day).leader_response_expected is True
     assert get_plan(series.id, day, events, first).can_finalise
     rejected(get_plan, series.id, date(2026, 11, 8), events, first)
     old = db.get(DutyAssignment, current["id"])

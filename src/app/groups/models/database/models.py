@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, String, Text, Time, true
+from sqlalchemy import JSON, Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, String, Text, Time, false, true
 from sqlalchemy.orm import relationship
 
 from src.app.database import Base
@@ -49,6 +49,7 @@ class Group(Base):
     category_id = Column(Integer, ForeignKey("group_categories.id"))
     department_id = Column(Integer, ForeignKey("ministries.id"))
     status = Column(String, nullable=False, default="active")
+    automatic = Column(Boolean, nullable=False, default=False, server_default=false())
     rosterable = Column(Boolean, nullable=False, default=True, server_default=true())
     meeting_location = Column(String)
     meeting_address_id = Column(Integer, ForeignKey("addresses.id"))
@@ -74,6 +75,8 @@ class Group(Base):
         Index("ix_groups_status", "status"),
         Index("ix_groups_category", "category_id"),
         Index("ix_groups_department", "department_id"),
+        Index("ux_automatic_ministry_group", "department_id", unique=True,
+              postgresql_where=automatic.is_(True), sqlite_where=automatic.is_(True)),
     )
 
 
