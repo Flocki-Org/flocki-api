@@ -526,3 +526,45 @@ def test_declined_position_alerts_coordinator(line_up, db, events):
     row = db.get(DutyAssignment, data["live"][0]["assignment"])
     replies.record(db, row, member.person_id, "declined")
     assert db.query(Notice).filter_by(user_id=user.id, kind="roster_decline", target_id=row.id).count() == 1
+
+
+def test_non_rosterable_group_keeps_membership_and_published_assignment(db, events):
+    from fastapi import HTTPException
+    from src.app.rosters import lineups, router
+    from src.app.rosters.service import ministry_groups, rosterable_groups
+
+    team, container = worship_groups(db, "Team A", "Full Worship")
+    mid = team.department_id
+    ministry = db.get(Department, mid)
+    ministry.roster_enabled = True
+    series = _sunday_service(events, db)
+    member = Person(first_name="Sam")
+    db.add(member)
+    db.flush()
+    db.add_all([GroupMembership(group_id=g.id, person_id=member.id, status="active")
+                for g in (team, container)])
+    db.flush()
+    config = lineups.configure(db, mid, lineups.Settings(
+        positions=[dict(name="Piano", people=[member.id])],
+        templates=[dict(team=container.id, seats=[dict(position="Piano", person_id=member.id)])],
+    ))
+    published = lineups.apply(db, mid, series.id, DAY, lineups.Change(
+        team=container.id, seats=config.templates[0].seats, revision=0, publish=True))
+    container.rosterable = False
+    db.commit()
+
+    assert set(db.scalars(ministry_groups(mid))) == {team.id, container.id}
+    assert list(db.scalars(rosterable_groups(mid))) == [team.id]
+    assert lineups.settings(db, mid).templates[0].team == container.id
+    with pytest.raises(HTTPException, match="enabled for rostering"):
+        lineups.apply(db, mid, series.id, NEXT, lineups.Change(
+            team=container.id, seats=config.templates[0].seats, revision=0))
+    with pytest.raises(HTTPException, match="enabled for rostering"):
+        router.valid_choice(events, ministry, router.DutyInput(
+            label="Worship Team", group_id=container.id,
+            service_series_id=series.id, service_original_date=NEXT))
+    assert db.get(DutyAssignment, published["id"]).state == "published"
+    assert events.get_plan(series.id, DAY).rostered_worship_team.id == container.id
+    container.rosterable = True
+    db.commit()
+    assert container.id in db.scalars(rosterable_groups(mid))
