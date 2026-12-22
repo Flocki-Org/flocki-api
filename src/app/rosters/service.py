@@ -16,6 +16,11 @@ def ministry_groups(department_id):
         Group.status == "active", Group.archived_at.is_(None), link.c.department_id == department_id)
 
 
+def rosterable_groups(department_id):
+    """Only active ministry groups enabled for new roster assignments."""
+    return ministry_groups(department_id).where(Group.rosterable.is_(True))
+
+
 def worship_plan_groups(db):
     """Planner options do not require reading the full group directory."""
     ministry = db.scalar(select(Department).where(Department.ministry_key == WORSHIP, Department.active.is_(True)))
