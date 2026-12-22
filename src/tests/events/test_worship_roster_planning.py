@@ -302,7 +302,7 @@ def test_lineup_drafts_conflicts_and_cancellation(db, events):
     assert position.replies[0].delivery == 'obsolete'
 
 
-def test_two_lineups_keep_independent_invitations_and_require_review_for_dual_positions(db, events):
+def test_two_lineups_allow_dual_positions_with_independent_invitations(db, events):
     from fastapi import HTTPException
     from src.app.rosters import lineups
     a, b = worship_groups(db, "Opening", "Closing")
@@ -319,9 +319,6 @@ def test_two_lineups_keep_independent_invitations_and_require_review_for_dual_po
         dict(name='Piano', people=[one.id, two.id]), dict(name='Vocals', people=[one.id])]))
     change = lineups.Change(team=a.id, revision=0, publish=True,
                             seats=[dict(position=name, person_id=one.id) for name in ('Piano', 'Vocals')])
-    with pytest.raises(HTTPException):
-        lineups.apply(db, mid, series.id, DAY, change)
-    change.acknowledged = [one.id]
     first = lineups.apply(db, mid, series.id, DAY, change)
     second = lineups.apply(db, mid, series.id, DAY, lineups.Change(
         team=b.id, slot=2, revision=0, publish=True, seats=[dict(position='Piano', person_id=two.id)]))
@@ -436,7 +433,7 @@ def test_upgrade_preserves_previous_roster(line_up, db, events):
     assert db.get(models.TeamLineup, data["id"]).published is None
 
 
-def test_staffing_inherits_series_and_date_override(line_up, db, events, monkeypatch):
+def test_published_positions_supply_coverage_without_configuration(line_up, db, events, monkeypatch):
     from types import SimpleNamespace
     from src.app.rosters import lineups, router
     mid, a, _, member, change = line_up
@@ -447,15 +444,7 @@ def test_staffing_inherits_series_and_date_override(line_up, db, events, monkeyp
     monkeypatch.setattr(router, "accessible_rosters", lambda *args: [{"id":mid, "name":"Worship"}])
     actor = SimpleNamespace(user_id=1)
 
-    def adjust(scope, label, count):
-        rule = router.Override(scope=scope, duty=label, count=count)
-        result = router.override_staffing(mid, series.id, DAY, rule, actor, events)
-        return {d["label"]: d for d in result[0]["duties"]}
-
-    assert adjust("series", "Worship Team", 1)["Worship Team"]["confirmed"] == 1
-    assert adjust("series", "Piano", 2)["Piano"]["names"] == ["Pianist"]
-    assert adjust("date", "Piano", 3)["Piano"]["needed"] == 3
-    assert adjust("date", "Piano", None)["Piano"]["needed"] == 2
+    assert router.staffing(series.id, DAY, actor, events)[0]["state"] == "confirmed"
 
     from datetime import datetime, time
     from src.app.rosters.models import RosterAbsence
@@ -466,7 +455,7 @@ def test_staffing_inherits_series_and_date_override(line_up, db, events, monkeyp
     def coverage():
         return {d["label"]: d for d in router.staffing(series.id, DAY, actor, events)[0]["duties"]}
     affected = coverage()
-    for label in ("Piano", "Worship Team"):
+    for label in ("Piano",):
         assert affected[label]["needs_cover"] and affected[label]["confirmed"] == 0
         assert affected[label]["assigned"] == 1
     db.delete(away)
@@ -499,9 +488,13 @@ def test_plain_duty_respects_time_away(line_up, db, events):
     db.add(models.RosterAbsence(person_id=member.person_id, start=datetime.combine(DAY,time.min),
                                 finish=datetime.combine(NEXT,time.min)))
     db.flush()
-    with pytest.raises(HTTPException, match="unavailable"):
-        replies.publish_duty(db, row)
-    assert row.state == "draft"
+    from src.app.rosters import router
+    from unittest.mock import patch
+    batch = router.Batch(slots=[dict(id=row.id, revision=row.revision)])
+    with patch.object(router, "require_roster", return_value=(db.get(Department, mid), True)):
+        assert router.review_assignments(mid, batch, None, events)[0]["absent"] == [member.person_id]
+        router.publish(mid, batch, None, events)
+    assert row.state == "published"
 
 
 def test_position_invitation_honours_serving_team_mute(line_up, db, events, monkeypatch):
@@ -706,7 +699,7 @@ def test_time_away_after_invitation_and_targeted_retry(line_up, db, events, monk
         router.remind(mid, slot.id, member.person_id, actor, events)
 
 
-def test_bulk_review_checks_each_date_before_acknowledgement(line_up, db, events, monkeypatch):
+def test_bulk_review_allows_multiple_duties_without_acknowledgement(line_up, db, events, monkeypatch):
     from src.app.rosters import lineups, router
     from fastapi import HTTPException
     mid, team, _, member, change = line_up
@@ -722,7 +715,67 @@ def test_bulk_review_checks_each_date_before_acknowledgement(line_up, db, events
         dict(id=result["id"], busy=[], absent=[])]
     update = router.DatedChange(series=series.id, day=DAY, **change.model_dump())
     update.publish, update.revision = True, result["revision"]
-    with pytest.raises(HTTPException, match="multiple positions"):
-        router.batch_lineups(mid, [update], None, events)
-    update.acknowledged = [member.person_id]
     assert len(router.batch_lineups(mid, [update], None, events)[0]["live"]) == 2
+
+def test_schedule_switches_save_together_and_protect_other_ministries(line_up, db, events):
+    from src.app.rosters import lineups
+    from fastapi import HTTPException
+    mid, team, other, _, change = line_up
+    series = _sunday_service(events, db)
+    live = lineups.apply(db, mid, series.id, DAY, change)
+    settings = lineups.settings(db, mid)
+    assert "requirements" not in settings.model_dump()
+    settings.team_changes = [lineups.TeamChange(id=team.id, rosterable=False)]
+    lineups.configure(db, mid, settings)
+    assert not team.rosterable and other.rosterable
+    assert db.get(DutyAssignment, live["id"]).state == "published"
+    assert lineups.settings(db, mid).templates[0].team == team.id
+    with pytest.raises(HTTPException, match="enabled"):
+        lineups.apply(db, mid, series.id, NEXT, change)
+    automatic = db.query(Group).filter_by(department_id=mid, automatic=True).one()
+    foreign = Group(name="Elsewhere")
+    db.add(foreign)
+    db.flush()
+    for gid in (automatic.id, foreign.id):
+        settings.team_changes = [lineups.TeamChange(id=gid, rosterable=True)]
+        with pytest.raises(HTTPException, match="solely"):
+            lineups.configure(db, mid, settings)
+    assert not automatic.rosterable
+
+
+def test_linked_ministry_omission_is_per_occurrence_and_keeps_drafts_private(line_up, db, events, monkeypatch):
+    from src.app.rosters import router, lineups
+    from src.app.events.ministry_links import replace_for_ministry
+    from fastapi import HTTPException
+    mid, team, _, member, change = line_up
+    series = _sunday_service(events, db)
+    replace_for_ministry(db, mid, [events.get_occurrence(series.id, DAY).event_type.id])
+    db.commit()
+    monkeypatch.setattr(router, "require_roster", lambda *a, **kw: (db.get(Department, mid), True))
+    monkeypatch.setattr(router, "accessible_rosters", lambda *args: [{"id": mid, "name": "Worship"}])
+
+    def state(day=DAY):
+        return router.staffing(series.id, day, None, events)[0]["state"]
+
+    def require(value):
+        return router.participation(mid, series.id, DAY, router.Participation(required=value), None, events)
+    assert state() == "unassigned"
+    require(False)
+    assert state() == "not_required" and state(NEXT) == "unassigned"
+    assert router.roster(mid, DAY, NEXT, None, events)["services"][0]["not_required"]
+    require(True)
+    assert state() == "unassigned"
+    change.publish = False
+    change.seats[0].person_id = None
+    draft = router.save_lineup(mid, series.id, DAY, change, None, events)
+    assert state() == "draft"
+    with pytest.raises(HTTPException, match="assignments"):
+        require(False)
+    monkeypatch.setattr(router, "require_roster", lambda *a, **kw: (db.get(Department, mid), False))
+    assert state() == "unassigned"
+    monkeypatch.setattr(router, "require_roster", lambda *a, **kw: (db.get(Department, mid), True))
+    change.revision, change.publish = draft["revision"], True
+    router.save_lineup(mid, series.id, DAY, change, None, events)
+    assert state() == "cover"
+    duty = router.staffing(series.id, DAY, None, events)[0]["duties"][0]
+    assert duty["needed"] == 1 and duty["assigned"] == 0

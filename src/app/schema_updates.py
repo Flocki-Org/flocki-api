@@ -74,6 +74,7 @@ REVISIONS = (
     "049_roster_records",
     "050_rosterable_groups",
     "051_automatic_ministry_groups",
+    "052_roster_omissions",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"

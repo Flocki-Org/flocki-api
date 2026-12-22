@@ -12,10 +12,8 @@ def log(db, duty, action, person=None):
 
 
 def write_settings(db, mid, data):
-    for model in (m.DefaultSeat, m.Capability, m.Position, m.Requirement):
+    for model in (m.DefaultSeat, m.Capability, m.Position):
         query = delete(model).where(model.ministry_id == mid)
-        if model is m.Requirement:
-            query = query.where(model.series.is_(None))
         db.execute(query)
     for i, p in enumerate(data.positions):
         db.add(m.Position(ministry_id=mid, name=p.name, ordering=i))
@@ -26,8 +24,6 @@ def write_settings(db, mid, data):
     for t in data.templates:
         for i, s in enumerate(t.seats):
             db.add(m.DefaultSeat(ministry_id=mid, team=t.team, ordinal=i, **s.model_dump()))
-    for r in data.requirements:
-        db.add(m.Requirement(ministry_id=mid, **r.model_dump()))
     db.merge(m.RosterPreferences(ministry_id=mid, revision=data.revision, settings=json.dumps(data.duties)))
     db.flush()
 

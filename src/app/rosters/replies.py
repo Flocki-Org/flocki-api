@@ -56,9 +56,6 @@ def publish_duty(db, slot, *, rescheduled=False):
     """Queue in the roster transaction. No Slack or email I/O here."""
     from .records import log
     people = list(db.scalars(assignees(slot)))
-    if not rescheduled:
-        from .lineups import check_absence
-        check_absence(db, slot, [p.id for p in people])
     for old in slot.replies:
         if old.response:
             log(db, slot, 'Previous reply · ' + old.response, old.person_id)

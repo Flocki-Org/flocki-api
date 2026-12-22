@@ -42,7 +42,7 @@ from src.app.events.models.events import (
 from src.app.groups.models.database.models import Group
 from src.app.people.models.database.models import Address, Person
 from src.app.people.models.people import ViewAddress
-from src.app.rosters.models import DutyAssignment, Requirement
+from src.app.rosters.models import DutyAssignment, RosterOmission
 from src.app.rosters import lineups
 from src.app.rosters.preaching import preacher_values, preaching_slot, reconcile_preaching_slot, single_sermon
 from src.app.rosters.service import (
@@ -1059,8 +1059,8 @@ class EventService:
     # Internals
 
     def _move_rostered_date(self, series_id, source, target):
-        self.dao.db.execute(update(Requirement).where(
-            Requirement.series == series_id, Requirement.day == source
+        self.dao.db.execute(update(RosterOmission).where(
+            RosterOmission.series == series_id, RosterOmission.day == source
         ).values(day=target))
         self.dao.db.execute(update(DutyAssignment).where(
             DutyAssignment.service_series_id == series_id,
@@ -1190,11 +1190,8 @@ class EventService:
         created = copy
         self._copy_template(series.id, created.id)
         db = self.dao.db
-        for rule in db.scalars(select(Requirement).filter_by(series=series.id, day=None)):
-            db.add(Requirement(series=created.id, ministry_id=rule.ministry_id,
-                               event_type=rule.event_type, duty=rule.duty, count=rule.count))
-        db.execute(update(Requirement).where(
-            Requirement.series == series.id, Requirement.day >= original_date
+        db.execute(update(RosterOmission).where(
+            RosterOmission.series == series.id, RosterOmission.day >= original_date
         ).values(series=created.id))
         for occurrence in moving:
             occurrence.series_id = created.id
