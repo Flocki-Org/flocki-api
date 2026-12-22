@@ -779,3 +779,58 @@ def test_linked_ministry_omission_is_per_occurrence_and_keeps_drafts_private(lin
     assert state() == "cover"
     duty = router.staffing(series.id, DAY, None, events)[0]["duties"][0]
     assert duty["needed"] == 1 and duty["assigned"] == 0
+
+
+@pytest.mark.parametrize("whole_team", [False, True])
+def test_optional_replies_keep_coverage_without_claiming_acceptance(line_up, db, events, monkeypatch, whole_team):
+    from src.app.rosters import lineups, replies, router
+    from src.app.users.models.database.models import User
+
+    mid, team, _, member, change = line_up
+    series = _sunday_service(events, db)
+    monkeypatch.setattr(router, "require_roster", lambda *a, **kw: (db.get(Department, mid), True))
+    monkeypatch.setattr(router, "accessible_rosters", lambda *args: [{"id": mid, "name": "Worship"}])
+
+    def staffing():
+        return router.staffing(series.id, DAY, None, events)[0]
+
+    if whole_team:
+        other = Person(first_name="Second singer")
+        db.add(other)
+        db.flush()
+        db.add_all([GroupMembership(group_id=team.id, person_id=other.id),
+                    User(person_id=other.id, email="singer@example.org")])
+        slot = duty(db, series, mid, group=team)
+        replies.publish_duty(db, slot)
+        next(r for r in slot.replies if r.person_id == other.id).response = "accepted"
+    else:
+        seat = lineups.apply(db, mid, series.id, DAY, change)["live"][0]
+        assert seat["response_expected"] is False
+        slot = db.get(DutyAssignment, seat["assignment"])
+    reply = next(r for r in slot.replies if r.person_id == member.person_id)
+    reply.delivery = "blocked"
+    db.commit()
+    result = staffing()
+    assert result["state"] == "rostered"
+    position = result["duties"][0]
+    assert position["confirmed"] == 0 and position["optional"] == 1 and not position["failed"]
+    if not whole_team:
+        assert not next(d for d in events.get_plan(series.id, DAY).roster_duties if d.id == slot.id).response_expected
+    user = User(person_id=member.person_id, email="piano@example.org")
+    db.add(user)
+    db.commit()
+    assert staffing()["state"] == "delivery"
+    reply.delivery = "email"
+    db.commit()
+    assert staffing()["state"] == "pending"
+    plan = events.save_plan(series.id, DAY, PlanInput(status="final", items=[SONG]))
+    assert plan.status == "final" and reply.response is None
+    if not whole_team:
+        assert next(d for d in plan.roster_duties if d.id == slot.id).response_expected
+    user.enabled = False
+    reply.response = "accepted"
+    db.commit()
+    assert staffing()["state"] == "confirmed"
+    reply.response = "declined"
+    db.commit()
+    assert staffing()["state"] == "cover"

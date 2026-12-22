@@ -243,6 +243,7 @@ class OccurrenceView(BaseModel):
     leader_enabled: bool = False
     leader_name: Optional[str] = None
     leader_reply: Optional[str] = None
+    leader_response_expected: Optional[bool] = None
     venue_override: bool = False
     key: str = Field(description="Stable reference: '<series_id>:<original_date>'")
     id: Optional[int] = Field(None, description="Set once the occurrence has been saved")
@@ -443,6 +444,7 @@ class RosterDutyView(BaseModel):
     person_id: Optional[int] = None
     person_name: str
     plan_item_kind: Optional[str] = None
+    response_expected: Optional[bool] = None
     response: Optional[str] = None
 
 
@@ -455,6 +457,7 @@ class PlanView(BaseModel):
     leading_ministry_id: Optional[int] = None
     leading_roster: bool = False
     leader_reply: Optional[str] = None
+    leader_response_expected: Optional[bool] = None
     leader_review: bool = False
     final_leader_name: Optional[str] = None
     leader_slot_id: Optional[int] = None

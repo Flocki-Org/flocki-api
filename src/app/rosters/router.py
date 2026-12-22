@@ -21,7 +21,7 @@ from src.app.events.ministry_links import ministry_series_filter, ministry_type_
 from src.app.events.ministry_links import ministries_for_types
 from src.app.departments.organisation import group_members, links as ministry_links
 from src.app.departments.ministry_types import SERVICE_LEADING
-from src.app.rosters.service import ministry_groups, rosterable_groups, personal_response
+from src.app.rosters.service import ministry_groups, rosterable_groups, personal_response, linked_people
 from src.app.sermons.service import lock_occurrence
 from src.app.users.routers.login import get_current_user
 
@@ -91,17 +91,22 @@ class Batch(BaseModel):
     slots: list[SlotVersion] = Field(min_length=1, max_length=400)
 
 
-def view(db, row, *, editor=False, hide_reply=False, away=()):
+def view(db, row, *, editor=False, hide_reply=False, away=(), linked=None):
     answer = "withdrawn" if row.purpose and row.response == "withdrawn" else personal_response(row)
+    expected = None
     if hide_reply:
         answer = None
+    elif row.person_id and row.state == "published":
+        if linked is None:
+            linked = linked_people(db, [row.person_id])
+        expected = row.person_id in linked
     assignee = db.get(Person if row.person_id else Group, row.person_id or row.group_id)
     return {**{key: getattr(row, key) for key in DutyInput.model_fields}, "id": row.id,
             "department_id": row.department_id, "state": row.state, "revision": row.revision,
-            "reply_hidden": hide_reply, "response": answer, "response_source": "assignee" if answer else None,
+            "response_expected": expected, "reply_hidden": hide_reply, "response": answer, "response_source": "assignee" if answer else None,
             "delivery": replies.delivery_status(row, row.person_id) if editor and row.person_id else None,
             "unavailable": editor and row.person_id in away,
-            "team_replies": replies.team_replies(db, row, away) if editor and row.group_id and row.state == "published" else [],
+            "team_replies": replies.team_replies(db, row, away, linked) if editor and row.group_id and row.state == "published" else [],
             "assignee_name": display(assignee) if row.person_id else assignee.name}
 
 
@@ -238,11 +243,12 @@ def roster(department_id: int, start: date, end: date, actor=Depends(get_current
     link = ministry_links()
     shared = set(db.scalars(select(link.c.group_id).where(
         link.c.department_id != department_id, link.c.group_id.in_(ministry_groups(department_id))))) if editor else set()
+    linked = linked_people(db, set(people) | {r.person_id for r in slots})
     parents = [r for r in slots if r.purpose == "lineup" and r.state != "cancelled"]
     slots = [r for r in slots if r.purpose != "lineup" and (not editor or r.purpose != "position")]
     return {
         "settings": lineups.settings(db, department_id) if editor else None,
-        "lineups": [lineups.describe(db, r, people, away(r)) for r in parents] if editor else [],
+        "lineups": [lineups.describe(db, r, people, away(r), linked) for r in parents] if editor else [],
         "ministry_name": department.name, "ministry_type": department.ministry_key, "can_edit": editor,
         "services": [{"event_type": row.event_type.id, "series_id": row.series_id, "original_date": row.original_date,
                       "date": row.date, "time": row.start_time, "title": row.title, "status": row.status,
@@ -252,7 +258,7 @@ def roster(department_id: int, start: date, end: date, actor=Depends(get_current
             ministry_people(department_id))] if editor else [],
         "teams": [] if department.ministry_key == SERVICE_LEADING else [{"id": team.id, "name": team.name, "rosterable": team.rosterable, "shared": team.id in shared, "members": list(db.scalars(group_members(team.id)))} for team in db.scalars(
             select(Group).where(Group.id.in_(ministry_groups(department_id))).order_by(Group.name))] if editor else [],
-        "slots": [view(db, row, editor=editor, away=away(row), hide_reply=not editor and row.person_id != actor.person_id) for row in slots if editor or row.state == "published"],
+        "slots": [view(db, row, editor=editor, away=away(row), linked=linked, hide_reply=not editor and row.person_id != actor.person_id) for row in slots if editor or row.state == "published"],
     }
 
 
@@ -429,9 +435,10 @@ def publish(department_id: int, payload: Batch, actor=Depends(get_current_user),
     for series_id, original_date in sorted(services):
         service.fill_published_reader(series_id, original_date)
     db.commit()
+    linked = linked_people(db, (r.person_id for row in rows for r in row.replies))
     def published(row):
         people = [r.person_id for r in row.replies]
-        return view(db, row, editor=True, away=lineups.absent_people(db, row, people))
+        return view(db, row, editor=True, linked=linked, away=lineups.absent_people(db, row, people))
     return [published(row) for row in rows]
 
 
@@ -631,21 +638,23 @@ def coverage(db, mid, rows, event, editor):
     away = set(db.scalars(select(m.RosterAbsence.person_id).where(
         m.RosterAbsence.person_id.in_(list(members)), m.RosterAbsence.start < finish,
         m.RosterAbsence.finish > start)))
+    linked = linked_people(db, members)
     counts = {}
 
-    def add(label, name=None, *, confirmed=False, cover=False, failed=False):
+    def add(label, name=None, *, confirmed=False, optional=False, cover=False, failed=False):
         item = counts.setdefault(label.strip().casefold(), dict(
-            label=label, names=[], assigned=0, confirmed=0, needed=0, needs_cover=False, failed=False))
+            label=label, names=[], assigned=0, confirmed=0, optional=0, needed=0, needs_cover=False, failed=False))
         item["needed"] += 1
         if name:
             item["names"].append(name)
             item["assigned"] += 1
         item["confirmed"] += int(confirmed)
+        item["optional"] += int(optional)
         item["needs_cover"] |= cover or not name
         item["failed"] |= editor and failed
 
     def undelivered(row, pid):
-        return not personal_response(row, pid) and replies.delivery_status(row, pid) in (
+        return pid in linked and not personal_response(row, pid) and replies.delivery_status(row, pid) in (
             "failed", "blocked", "obsolete")
 
     for duty in rows:
@@ -661,13 +670,17 @@ def coverage(db, mid, rows, event, editor):
                 add(duty.label)
             else:
                 add(duty.label, members[pid], confirmed=answer == "accepted" and pid not in away,
+                    optional=pid not in linked and answer != "accepted" and pid not in away,
                     cover=pid in away, failed=undelivered(duty, pid))
         elif duty.group_id in teams:
             ids = set(db.scalars(replies.assignees(duty).with_only_columns(Person.id)))
             cover = not ids or bool(ids & away) or any(
                 personal_response(duty, pid) in ("declined", "withdrawn") for pid in ids)
+            # A whole team occupies one position. Only count a confirmation if everyone accepted.
+            outstanding = {pid for pid in ids if personal_response(duty, pid) != "accepted"}
             add(duty.label, db.get(Group, duty.group_id).name, cover=cover,
-                confirmed=not cover and all(personal_response(duty, pid) == "accepted" for pid in ids),
+                confirmed=not cover and not outstanding,
+                optional=not cover and bool(outstanding) and outstanding.isdisjoint(linked),
                 failed=any(undelivered(duty, pid) for pid in ids))
         else:
             add(duty.label)
@@ -705,6 +718,8 @@ def staffing(series_id: int, day: date, actor=Depends(get_current_user),
             state = "delivery"
         elif duties and all(d["confirmed"] == d["needed"] for d in duties):
             state = "confirmed"
+        elif duties and all(d["confirmed"] + d["optional"] == d["needed"] for d in duties):
+            state = "rostered"
         else:
             state = "pending"
         result.append({**ministry, "editable": editor, "state": state, "duties": duties})
