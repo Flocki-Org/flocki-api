@@ -89,6 +89,7 @@ class DepartmentPersonInput(BaseModel):
 
 
 class DepartmentGroupInput(BaseModel):
+    rosterable: bool = True
     group_id: Optional[int] = None
     name: Optional[str] = None
     description: Optional[str] = None
@@ -116,6 +117,7 @@ class MinistryGroupMemberView(BaseModel):
 
 
 class MinistryGroupView(BaseModel):
+    rosterable: bool = True
     id: int
     name: str
     status: str
@@ -366,6 +368,7 @@ class DepartmentService:
                 name=name,
                 description=payload.description,
                 status="active",
+                rosterable=payload.rosterable,
                 department_id=department_id,
             ))
             return self.get(department_id)
@@ -520,6 +523,7 @@ class DepartmentService:
                     id=group.id,
                     name=group.name,
                     status=group.status,
+                    rosterable=group.rosterable,
                     member_count=len(members_by_group.get(group.id, [])),
                     members=members_by_group.get(group.id, []),
                 )
