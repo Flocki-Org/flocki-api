@@ -73,9 +73,8 @@ def team_replies(db, slot):
 def summary(db, slot, day, start, title=None):
     team = slot.group_id
     if slot.purpose == "position":
-        team = db.scalar(select(DutyAssignment.group_id).filter_by(
-            department_id=slot.department_id, purpose="lineup", state="published",
-            service_series_id=slot.service_series_id, service_original_date=slot.service_original_date))
+        from src.app.rosters.lineups import serving_team
+        team = serving_team(db, slot)
     return dict(label=slot.label, ministry=db.get(Department, slot.department_id).name,
                 team=db.get(Group, team).name if team else None,
                 date=day, time=start, service=title)

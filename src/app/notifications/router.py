@@ -176,6 +176,13 @@ def audiences(db, actor, service):
                 return None
             day = occ.moved_to_date or occ.original_date
             return f"Service leader · {day:%d %b}", f"/ministries/{slot.department_id}/roster?start={day}"
+        if kind == "roster_release":
+            from src.app.rosters.models import DutyAssignment as ReleasedDuty
+            released = db.get(ReleasedDuty, id)
+            if (released and released.person_id == actor.person_id and released.state == "cancelled"
+                    and released.service_original_date):
+                return f"{released.label} · {released.service_original_date:%d %b}", "/my-assignments"
+            return None
         if kind == "roster_duty":
             from src.app.rosters.replies import current, local_now
             from src.app.rosters.service import personal_response
@@ -244,6 +251,7 @@ def audiences(db, actor, service):
 TITLES = {
     "membership_request": "Review ministry membership",
     "leader_review": "Review service leader",
+    "roster_released": "You’re no longer scheduled",
     "roster_assigned": "You’re on the roster",
     "domain_activity": "New Flocki notification", "domain_access_requested": "Access requested",
     "flow_entered": "Entered a People Flow step",

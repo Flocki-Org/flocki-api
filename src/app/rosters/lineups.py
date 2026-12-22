@@ -45,6 +45,7 @@ class Settings(BaseModel):
 
 
 class Change(Template):
+    slot: int = Field(default=1, ge=1, le=20)
     revision: int
     publish: bool = False
     acknowledged: list[int] = Field(default_factory=list)
@@ -69,9 +70,11 @@ def check(db, mid, template, config, usual=False):
             continue
         if pid not in members or pid not in config.capabilities[seat.position]:
             raise HTTPException(422, f"Choose an eligible member for {seat.position}")
-        if pid in seen:
-            raise HTTPException(422, "This person is already assigned to another position")
-        seen.add(pid)
+        if (pid, seat.position) in seen:
+            raise HTTPException(422, "A member cannot fill the same position twice")
+        if not usual and template.publish and any(member == pid for member, _ in seen) and pid not in template.acknowledged:
+            raise HTTPException(422, "Review people serving in multiple positions")
+        seen.add((pid, seat.position))
 
 
 def configure(db, mid, config):
@@ -97,6 +100,21 @@ def configure(db, mid, config):
     return config
 
 
+def slot_number(db, parent):
+    record = db.get(TeamLineup, parent.id)
+    return json.loads(record.draft or record.published).get('slot', 1)
+
+
+def serving_team(db, duty):
+    rows = db.execute(select(DutyAssignment.group_id, TeamLineup.published).join(
+        TeamLineup, TeamLineup.assignment_id == DutyAssignment.id).where(
+        DutyAssignment.department_id == duty.department_id, DutyAssignment.purpose == "lineup",
+        DutyAssignment.service_series_id == duty.service_series_id,
+        DutyAssignment.service_original_date == duty.service_original_date, DutyAssignment.state == "published"))
+    return next((gid for gid, data in rows if data and any(
+        s.get('assignment') == duty.id for s in json.loads(data)['seats'])), None)
+
+
 def describe(db, parent):
     record = db.get(TeamLineup, parent.id)
     data = json.loads(record.draft or record.published)
@@ -105,6 +123,7 @@ def describe(db, parent):
     live = json.loads(record.published)['seats'] if record.published else []
     data['live'] = []
     data['live_team'] = parent.group_id
+    data['slot'] = data.get('slot', 1)
     for seat in live:
         if seat.get('assignment'):
             row = db.get(DutyAssignment, seat['assignment'])
@@ -119,13 +138,16 @@ def apply(db, mid, series, day, change):
     base = dict(department_id=mid, service_series_id=series, service_original_date=day)
     rows = list(db.scalars(select(DutyAssignment).filter_by(**base).where(
         DutyAssignment.state != "cancelled").with_for_update()))
-    parent = next((r for r in rows if r.purpose == "lineup"), None)
+    parents = [r for r in rows if r.purpose == "lineup"]
+    parent = next((r for r in parents if slot_number(db, r) == change.slot), None)
+    if any(r != parent and r.group_id == change.team for r in parents):
+        raise HTTPException(409, "This team already has a line-up for this event")
     if (parent.revision if parent else 0) != change.revision:
         raise HTTPException(409, "Someone changed this line-up. Refresh to review it.")
     if change.publish and not any(s.person_id for s in change.seats):
         raise HTTPException(422, "Assign at least one member before publishing")
     if not parent:
-        if any(r.group_id for r in rows):
+        if any(r.group_id and r.purpose != "lineup" for r in rows):
             raise HTTPException(409, "A team assignment already exists for this date")
         parent = DutyAssignment(**base, group_id=change.team, purpose="lineup", label="Team", revision=0)
         db.add(parent)
@@ -135,9 +157,14 @@ def apply(db, mid, series, day, change):
     record = db.get(TeamLineup, parent.id)
     parent.revision += 1
     data = Template(team=change.team, seats=change.seats).model_dump()
+    data['slot'] = change.slot
     if change.publish:
         previous = json.loads(record.published)['seats'] if record.published else []
-        current = {r.id: r for r in rows if r.purpose == "position"}
+        own = {s.get('assignment') for s in previous}
+        current = {r.id: r for r in rows if r.id in own and r.purpose == "position"}
+        if any(r.purpose == 'position' and r.id not in own and personal_response(r) != 'declined'
+               and r.person_id in {s.person_id for s in change.seats} for r in rows):
+            raise HTTPException(409, "Someone is already serving with another team for this event")
         if {key: personal_response(r) for key, r in current.items()} != change.responses:
             raise HTTPException(409, "Replies changed. Review the latest responses.")
         retained = set()
@@ -211,6 +238,12 @@ def conflicts(service, event, mid):
 
 
 def retire(db, row):
+    if row.purpose == 'position' and personal_response(row) != 'declined':
+        from src.app.notifications.models import Notice
+        from src.app.users.models.database.models import User
+        for uid in db.scalars(select(User.id).where(User.person_id == row.person_id, User.enabled.is_(True))):
+            db.add(Notice(user_id=uid, section='ministries', kind='roster_released',
+                          target_type='roster_release', target_id=row.id))
     row.state = 'cancelled'
     row.revision += 1
     for reply in row.replies:

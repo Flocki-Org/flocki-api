@@ -300,3 +300,34 @@ def test_lineup_drafts_conflicts_and_cancellation(db, events):
     events.cancel_occurrence(series.id, DAY)
     assert position.state == 'cancelled'
     assert position.replies[0].delivery == 'obsolete'
+
+
+def test_two_lineups_keep_independent_invitations_and_require_review_for_dual_positions(db, events):
+    from fastapi import HTTPException
+    from src.app.rosters import lineups
+    a, b = worship_groups(db, "Opening", "Closing")
+    mid = a.department_id
+    db.get(Department, mid).roster_enabled = True
+    series = _sunday_service(events, db)
+    one, two = Person(first_name="Eden"), Person(first_name="Joel")
+    db.add_all([one, two])
+    db.flush()
+    for person, team in [(one, a), (two, b)]:
+        db.add(GroupMembership(group_id=team.id, person_id=person.id, status="active"))
+    db.flush()
+    lineups.configure(db, mid, lineups.Settings(positions=[
+        dict(name='Piano', people=[one.id, two.id]), dict(name='Vocals', people=[one.id])]))
+    change = lineups.Change(team=a.id, revision=0, publish=True,
+                            seats=[dict(position=name, person_id=one.id) for name in ('Piano', 'Vocals')])
+    with pytest.raises(HTTPException):
+        lineups.apply(db, mid, series.id, DAY, change)
+    change.acknowledged = [one.id]
+    first = lineups.apply(db, mid, series.id, DAY, change)
+    second = lineups.apply(db, mid, series.id, DAY, lineups.Change(
+        team=b.id, slot=2, revision=0, publish=True, seats=[dict(position='Piano', person_id=two.id)]))
+    assert first["live"][0]["assignment"] != first["live"][1]["assignment"]
+    for data, team in [(first, a), (second, b)]:
+        row = db.get(DutyAssignment, data["live"][0]["assignment"])
+        assert row.state == 'published'
+        assert lineups.serving_team(db, row) == team.id
+    assert events.get_plan(series.id, DAY).rostered_worship_team is None
