@@ -457,6 +457,22 @@ def test_staffing_inherits_series_and_date_override(line_up, db, events, monkeyp
     assert adjust("date", "Piano", 3)["Piano"]["needed"] == 3
     assert adjust("date", "Piano", None)["Piano"]["needed"] == 2
 
+    from datetime import datetime, time
+    from src.app.rosters.models import RosterAbsence
+    away = RosterAbsence(person_id=member.person_id, start=datetime.combine(DAY, time.min),
+                         finish=datetime.combine(DAY, time.max))
+    db.add(away)
+    db.commit()
+    def coverage():
+        return {d["label"]: d for d in router.staffing(series.id, DAY, actor, events)[0]["duties"]}
+    affected = coverage()
+    for label in ("Piano", "Worship Team"):
+        assert affected[label]["needs_cover"] and affected[label]["confirmed"] == 0
+        assert affected[label]["assigned"] == 1
+    db.delete(away)
+    db.commit()
+    assert coverage()["Piano"]["confirmed"] == 1
+
 
 def test_invalid_batch_rolls_back_earlier_dates(line_up, db, events, monkeypatch):
     from src.app.rosters import router
@@ -646,7 +662,8 @@ def test_team_conflicts_and_live_membership_counts(line_up, db, events):
     row = duty(db, series, mid, group=team, state="draft")
     replies.publish_duty(db, row)
     replies.record(db, row, member.person_id, "accepted")
-    assert replies.group_confirmed(db, row)
+    assert replies.group_status(db, row, set()) == (True, False)
+    assert replies.group_status(db, row, {member.person_id}) == (False, True)
     other = _sunday_service(events, db, title="Concurrent event")
     assert member.person_id in lineups.conflicts(events, events.get_occurrence(other.id, DAY), mid)["busy"]
     person = Person(first_name="New")
@@ -654,7 +671,7 @@ def test_team_conflicts_and_live_membership_counts(line_up, db, events):
     db.flush()
     db.add(GroupMembership(group_id=team.id, person_id=person.id, status="active"))
     db.commit()
-    assert not replies.group_confirmed(db, row)
+    assert replies.group_status(db, row, set()) == (False, False)
 
 
 def test_time_away_after_invitation_and_targeted_retry(line_up, db, events, monkeypatch):

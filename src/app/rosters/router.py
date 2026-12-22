@@ -620,6 +620,10 @@ def staffing(series_id: int, day: date, actor=Depends(get_current_user),
             continue
         members = {p.id:display(p) for p in db.scalars(ministry_people(mid))}
         teams = set(db.scalars(ministry_groups(mid)))
+        start, finish = lineups.interval(event)
+        away = set(db.scalars(select(m.RosterAbsence.person_id).where(
+            m.RosterAbsence.person_id.in_(list(members)), m.RosterAbsence.start < finish,
+            m.RosterAbsence.finish > start)))
         def item(label):
             return counts.setdefault(label.strip().casefold(),dict(label=label, needed=0, assigned=0,
                 confirmed=0,names=[],source="roster"))
@@ -640,7 +644,10 @@ def staffing(series_id: int, day: date, actor=Depends(get_current_user),
                         entry = counts[key]
                         entry["assigned"] += 1
                         entry["names"].append(group.name)
-                        entry["confirmed"] += int(all(s['person_id'] in members and s['assignment'] and
+                        needs_cover = any(s['person_id'] in away for s in seats)
+                        if needs_cover:
+                            entry["needs_cover"] = True
+                        entry["confirmed"] += int(not needs_cover and all(s['person_id'] in members and s['assignment'] and
                             personal_response(db.get(DutyAssignment,s['assignment'])) == "accepted" for s in seats))
                 continue
             entry = item(duty.label)
@@ -648,10 +655,16 @@ def staffing(series_id: int, day: date, actor=Depends(get_current_user),
                 if duty.person_id not in members or personal_response(duty) in ("declined","withdrawn"):
                     continue
                 entry["names"].append(members[duty.person_id])
-                entry["confirmed"] += int(personal_response(duty) == "accepted")
+                if duty.person_id in away:
+                    entry["needs_cover"] = True
+                elif personal_response(duty) == "accepted":
+                    entry["confirmed"] += 1
             elif duty.group_id in teams:
                 entry["names"].append(db.get(Group,duty.group_id).name)
-                entry["confirmed"] += int(replies.group_confirmed(db, duty))
+                confirmed, needs_cover = replies.group_status(db, duty, away)
+                entry["confirmed"] += int(confirmed)
+                if needs_cover:
+                    entry["needs_cover"] = True
             else:
                 continue
             entry["assigned"] += 1

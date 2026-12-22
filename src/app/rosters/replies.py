@@ -73,10 +73,11 @@ def publish_duty(db, slot, *, rescheduled=False):
                       target_type="roster_duty", target_id=slot.id))
 
 
-def group_confirmed(db, slot):
+def group_status(db, slot, away):
     current_members = set(db.scalars(assignees(slot).with_only_columns(Person.id)))
     accepted = {r.person_id for r in slot.replies if r.response == "accepted"}
-    return bool(current_members) and current_members <= accepted
+    needs_cover = bool(current_members.intersection(away))
+    return bool(current_members) and current_members <= accepted and not needs_cover, needs_cover
 
 
 def delivery_status(slot, pid):
