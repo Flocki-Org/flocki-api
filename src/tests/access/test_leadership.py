@@ -37,13 +37,16 @@ def create(client, admin, key, leader):
         },
     )
     assert r.status_code == 201, r.text
-    return r.json()["id"], [g["id"] for g in r.json()["groups"]]
+    groups = r.json()["groups"]
+    combined, = [g for g in groups if g["automatic"]]
+    assert not combined["rosterable"]
+    return r.json()["id"], combined["id"], [g["id"] for g in groups if not g["automatic"]]
 
 
 def test_leadership_and_moves_follow_only_the_granting_ministry(portal):
     client, engine, admin, maya, target, viewer, outside = setup(portal)
-    mid, (a, b) = create(client, admin, "hospitality", viewer)
-    forbidden, (c, _) = create(client, admin, "service-leading", outside)
+    mid, combined, (a, b) = create(client, admin, "hospitality", viewer)
+    forbidden, _, (c, _) = create(client, admin, "service-leading", outside)
     path = f"/access/leadership/{mid}"
     assert (
         client.get(f"/access/leadership/{forbidden}", headers=maya).status_code == 403
@@ -72,10 +75,18 @@ def test_leadership_and_moves_follow_only_the_granting_ministry(portal):
         ).status_code
         == 403
     )
+    assert {row["id"] for row in client.get(path, headers=maya).json()["groups"]} == {a, b}
+    assert client.post(
+        f"/access/move-member/{a}/{target}", headers=maya, json={"destination": combined}
+    ).status_code == 409
     move = client.post(
         f"/access/move-member/{a}/{target}", headers=maya, json={"destination": b}
     )
     assert move.status_code == 200, move.text
+    audience = client.get(f"/groups/{combined}", params={"include_members": True}, headers=maya)
+    assert audience.status_code == 200, audience.text
+    assert [m["person"]["id"] for m in audience.json()["members"]] == [target]
+    assert client.get(f"/groups/{combined}", headers=maya).json()["automatic"]
     member = f"/groups/{b}/members/{target}"
     promote = client.request("PUT", member, headers=maya, json={"role_name": "Leader"})
     assert promote.status_code == 200, promote.text
