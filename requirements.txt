@@ -23,7 +23,7 @@ certifi==2026.10.23
     #   httpcore
     #   httpx
     #   requests
-cffi==2.1.1 ; platform_python_implementation != 'PyPy'
+cffi==2.1.1
     # via cryptography
 charset-normalizer==3.5.2
     # via
@@ -31,9 +31,7 @@ charset-normalizer==3.5.2
     #   requests
 click==8.5.0
     # via uvicorn
-colorama==0.4.6 ; sys_platform == 'win32'
-    # via pytest
-coverage==7.17.2
+coverage[toml]==7.17.2
     # via pytest-cov
 cryptography==50.0.2
     # via google-auth
@@ -49,7 +47,7 @@ fastapi==0.162.0
     #   fastapi-pagination
 fastapi-pagination==0.16.2
     # via -r requirements.in
-google-auth==2.62.1
+google-auth[requests]==2.62.1
     # via -r requirements.in
 greenlet==3.5.6
     # via sqlalchemy
@@ -87,9 +85,9 @@ pluggy==1.7.0
     # via
     #   pytest
     #   pytest-cov
-psycopg==3.3.10
+psycopg[binary]==3.3.10
     # via -r requirements.in
-psycopg-binary==3.3.10 ; implementation_name != 'pypy'
+psycopg-binary==3.3.10
     # via psycopg
 psycopg2-binary==2.9.13
     # via -r requirements.in
@@ -97,9 +95,9 @@ pyasn1==0.6.5
     # via pyasn1-modules
 pyasn1-modules==0.4.2
     # via google-auth
-pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
+pycparser==3.12
     # via cffi
-pydantic==2.14.2
+pydantic[email]==2.14.2
     # via
     #   -r requirements.in
     #   fastapi
@@ -113,7 +111,7 @@ pygments==2.21.0
     # via pytest
 pyjwt==2.15.1
     # via -r requirements.in
-pypdf==6.21.4
+pypdf==7.2.0
     # via -r requirements.in
 pytest==9.2.0
     # via
@@ -145,30 +143,25 @@ s3transfer==0.19.3
     # via boto3
 six==1.17.0
     # via python-dateutil
-sqlalchemy==2.1.8
+sqlalchemy[asyncio]==2.1.8
     # via -r requirements.in
 starlette==1.10.0
     # via fastapi
 typing-extensions==4.16.0
     # via
-    #   anyio
     #   fastapi
     #   fastapi-pagination
     #   opentelemetry-api
-    #   psycopg
     #   pydantic
     #   pydantic-core
     #   pydantic-settings
     #   sqlalchemy
-    #   starlette
     #   typing-inspection
 typing-inspection==0.4.5
     # via
     #   fastapi
     #   pydantic
     #   pydantic-settings
-tzdata==2026.6 ; sys_platform == 'win32'
-    # via psycopg
 urllib3==2.8.0
     # via
     #   botocore
