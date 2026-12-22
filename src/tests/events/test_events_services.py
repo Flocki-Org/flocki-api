@@ -788,8 +788,13 @@ def test_roster_published_months_ahead_autolinks_first_draft(events, db):
     auto_accept(slot)
     db.commit()
     assert slot.response == "accepted" and slot.response_source == "automatic"
-    assert not events.get_plan(series.id, day).initialised
-    assert events.get_plan(series.id, day).roster_duties[0].id == slot.id
+    events.replace_template(series.id, TemplateInput(items=[PlanItemInput(item_type="corporate_reading")]))
+    preview = events.get_plan(series.id, day)
+    assert not preview.initialised
+    assert preview.items[0].roster_assignment_id == slot.id
+    assert preview.leader_slot_id is None and preview.leader_response_expected is None
+    assert preview.roster_duties[0].id == slot.id
+    assert preview.roster_duties[0].response is None and preview.roster_duties[0].response_expected is False
     plan = events.save_plan(series.id, day, PlanInput(items=[
         PlanItemInput(item_type="reading", title="Call to worship"),
         PlanItemInput(item_type="corporate_reading"),

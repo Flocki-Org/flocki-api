@@ -54,6 +54,15 @@ def published_for_service(db, series_id, original_date):
     ).order_by(DutyAssignment.id)))
 
 
+def linked_people(db, person_ids):
+    """Evaluate reply expectations at read time, including accounts linked after publication."""
+    from src.app.users.models.database.models import User
+    ids = set(person_ids) - {None}
+    if not ids:
+        return set()
+    return set(db.scalars(select(User.person_id).where(User.enabled.is_(True), User.person_id.in_(ids))))
+
+
 def personal_response(slot, person_id=None):
     """Read legacy assignee answers, but never treat publication as a reply."""
     if slot.response == "withdrawn":

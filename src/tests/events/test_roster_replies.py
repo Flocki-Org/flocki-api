@@ -290,3 +290,35 @@ def test_blocked_slack_falls_back_to_email_and_link_expires_at_start(setup, monk
     assert client.post(PREVIEW, json=dict(token=token)).is_success
     monkeypatch.setattr(replies, "local_now", lambda: datetime.combine(DAY, time(9)))
     assert client.post(CONFIRM, json=dict(ANSWER, token=token)).status_code == 410
+
+
+def test_existing_person_and_team_invitations_follow_account_link_without_republishing(setup):
+    db, client, _ = setup
+    db.add(GroupMembership(group_id=40, person_id=3))
+    direct = duty(db, 3)
+    team = duty(db, None, group_id=40)
+
+    def details(key):
+        return router.view(db, db.get(DutyAssignment, key), editor=True)
+
+    assert details(direct)["response_expected"] is False
+    assert [m["response_expected"] for m in details(team)["team_replies"]] == [True, True, False]
+    assert router.view(db, db.get(DutyAssignment, direct), hide_reply=True)["response_expected"] is None
+    account = User(id=3, person_id=3, enabled=False, email="member3@example.org")
+    db.add(account)
+    db.commit()
+    assert details(direct)["response_expected"] is False
+    account.enabled = True
+    db.commit()
+    assert details(direct)["response_expected"] is True
+    assert all(m["response_expected"] for m in details(team)["team_replies"])
+    headers = {"Authorization": "Bearer 3"}
+    assignments = client.get(MINE, headers=headers).json()["assignments"]
+    assert {a["id"] for a in assignments} == {direct, team}
+    for a in assignments:
+        assert a["response"] is None
+        payload = dict(ANSWER, revision=a["revision"], response="accepted")
+        assert client.post(f"{MINE}/{a['id']}", headers=headers, json=payload).is_success
+    db.expire_all()
+    assert details(direct)["response"] == "accepted"
+    assert details(team)["team_replies"][-1]["response"] == "accepted"

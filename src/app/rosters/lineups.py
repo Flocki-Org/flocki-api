@@ -9,7 +9,7 @@ from src.app.departments.organisation import group_members, member_ids
 from src.app.people.models.database.models import Person
 from src.app.rosters import replies, records, models as m
 from src.app.rosters.models import DutyAssignment, RosterPreferences, TeamLineup
-from src.app.rosters.service import ministry_groups, rosterable_groups, personal_response
+from src.app.rosters.service import ministry_groups, rosterable_groups, personal_response, linked_people
 
 
 class Seat(BaseModel):
@@ -135,17 +135,19 @@ def serving_team(db, duty):
     return db.scalar(select(m.LineupSeat.team).filter_by(assignment=duty.id))
 
 
-def describe(db, parent, eligible=None, away=None):
+def describe(db, parent, eligible=None, away=None, linked=None):
     draft = records.read(db, parent.id, "draft")
     published = records.read(db, parent.id, "published")
     data = draft or published
     if eligible is None:
         eligible = set(db.scalars(member_ids(parent.department_id)))
+    if linked is None:
+        linked = linked_people(db, eligible)
     live = []
     for seat in published['seats'] if published else []:
         if seat['assignment']:
             row = db.get(DutyAssignment, seat['assignment'])
-            live.append(dict(seat, delivery=replies.delivery_status(row, row.person_id),
+            live.append(dict(seat, response_expected=row.person_id in linked, delivery=replies.delivery_status(row, row.person_id),
                              unavailable=row.person_id in (away or ()), response=personal_response(row) if seat['person_id'] in eligible else "withdrawn"))
     for seat in data['seats']:
         if seat['person_id'] not in eligible or (seat.get("assignment") and
