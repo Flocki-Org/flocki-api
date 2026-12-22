@@ -77,7 +77,9 @@ def _save(db: Session, row, payload: NamedTemplateInput):
             if person is None:
                 raise HTTPException(400, "A selected person no longer exists")
             data["person_display_name"] = _person_label(person)
-        if item.assigned_group_id is not None and db.get(Group, item.assigned_group_id) is None:
+        if item.assigned_group_id is not None and not db.scalar(
+            select(Group.id).where(Group.id == item.assigned_group_id, Group.rosterable.is_(True))
+        ):
             raise HTTPException(400, "A selected group no longer exists")
         items.append(data)
     row.name = payload.name

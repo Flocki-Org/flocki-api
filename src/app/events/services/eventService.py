@@ -356,7 +356,7 @@ class EventService:
             return self.series_view(self.dao.get_series(series.id))
         from src.app.notifications.service import schedule_snapshot, schedule_changes
         roster_before = (lineups.snapshot(self, series)
-                         if set(changes) & {"date", "start_date", "start_time", "all_day"} else {})
+                         if set(changes) & {"date", "start_date", "start_time", "all_day", "recurrence"} else {})
         before = schedule_snapshot(self, series) if set(changes) & {"start_date", "start_time", "end_time", "all_day"} else {}
         if not series.frequency and "start_date" in changes:
             saved = self.dao.get_occurrence(series.id, series.start_date)
@@ -600,6 +600,7 @@ class EventService:
     def replace_template(self, series_id, payload: TemplateInput):
         series = self._require_series(series_id)
         self._require_order_of_service(series)
+        self._check_plan_groups(payload.items, self.dao.template_items(series.id))
         self.dao.replace_template(series.id, [self._new_item(item) for item in payload.items])
         self.dao.save()
         return self.get_template(series.id)
@@ -662,7 +663,10 @@ class EventService:
         changed_team = ("worship_team_group_id" in payload.model_fields_set
                         and occurrence.worship_team_group_id != payload.worship_team_group_id)
         if changed_team:
-            if payload.worship_team_group_id and payload.worship_team_group_id not in worship_groups:
+            if payload.worship_team_group_id and (
+                payload.worship_team_group_id not in worship_groups
+                or not worship_groups[payload.worship_team_group_id].rosterable
+            ):
                 raise InvalidEventException("Choose an active group from the Worship ministry")
             occurrence.worship_team_group_id = payload.worship_team_group_id
         duties = published_for_service(self.dao.db, series.id, original_date)
@@ -721,6 +725,7 @@ class EventService:
                     sermon.person_id = slot.person_id
             if payload.status == "final":
                 reconcile_preaching_slot(self.dao.db, occurrence, sermon, payload.preaching_roster_version)
+        self._check_plan_groups(payload.items, previous_rows)
         new_items = [self._new_item(item) for item in payload.items]
         sync_plan_sermons(self.dao.db, occurrence, payload.items, new_items, actor, full_editor=full_editor)
         for incoming, item in zip(payload.items, new_items):
@@ -984,7 +989,7 @@ class EventService:
                         worship_team_group_name=saved_team.name if saved_team else None,
                         effective_worship_team_group_id=team.id if team else None,
                         effective_worship_team_group_name=team.name if team else None,
-                        worship_team_options=[{"id": group.id, "name": group.name} for group in worship_groups.values()],
+                        worship_team_options=[{"id": group.id, "name": group.name} for group in worship_groups.values() if group.rosterable],
                         rostered_worship_team={"id": rostered_team.id, "name": rostered_team.name} if rostered_team else None,
                         status=status, total_minutes=total, items=item_views)
 
@@ -1068,7 +1073,7 @@ class EventService:
         from src.app.notifications.service import schedule_snapshot, schedule_changes
         previous_start = series.start_date
         roster_before = (lineups.snapshot(self, series)
-                         if set(changes) & {"date", "start_date", "start_time", "all_day"} else {})
+                         if set(changes) & {"date", "start_date", "start_time", "all_day", "recurrence"} else {})
         before = schedule_snapshot(self, series) if set(changes) & {"start_date", "start_time", "end_time", "all_day"} else {}
         self._apply_series_changes(series, changes)
         if series.start_date != previous_start and not series.frequency:
@@ -1097,7 +1102,7 @@ class EventService:
         if changes.get("attendance_mode") and not occurrence.attendance_data:
             occurrence.attendance_mode = changes["attendance_mode"]
         roster_before = (lineups.snapshot(self, series, original_date, only=True)
-                         if set(changes) & {"date", "start_date", "start_time", "all_day"} else {})
+                         if set(changes) & {"date", "start_date", "start_time", "all_day", "recurrence"} else {})
         prior = self._single_view(series, original_date, occurrence)
         before = schedule_key(prior)
         if "title" in changes:
@@ -1166,7 +1171,7 @@ class EventService:
     def _update_following(self, series, original_date, changes):
         from src.app.notifications.service import schedule_snapshot, schedule_changes
         roster_before = (lineups.snapshot(self, series, original_date)
-                         if set(changes) & {"date", "start_date", "start_time", "all_day"} else {})
+                         if set(changes) & {"date", "start_date", "start_time", "all_day", "recurrence"} else {})
         before = schedule_snapshot(self, series, original_date) if set(changes) & {"start_time", "end_time", "all_day"} else {}
         copy = self._copy_series(series)
         # A split continues the series. Ordinary duplicates stay private.
@@ -1449,6 +1454,17 @@ class EventService:
             timing_key=item.timing_key,
             during_item_key=item.during_item_key,
         )
+
+    def _check_plan_groups(self, items, previous):
+        # Keep saved assignments editable when a group is later disabled.
+        from collections import Counter
+        def keys(rows):
+            return Counter((i.assigned_group_id, i.item_type, i.song_id, i.title)
+                           for i in rows if i.assigned_group_id)
+        for group_id, *_ in keys(items) - keys(previous):
+            group = self.dao.db.get(Group, group_id)
+            if group and not group.rosterable:
+                raise InvalidEventException("Choose a group enabled for rostering")
 
     def _new_item(self, item: PlanItemInput):
         if item.song_id is not None and not self.dao.song_exists(item.song_id):

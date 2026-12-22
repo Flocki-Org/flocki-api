@@ -162,14 +162,20 @@ def audiences(db, actor, service):
             if request and request.state == "pending" and is_superadmin(db, actor.person_id):
                 return db.get(Group, request.group_id).name, f"/groups/{request.group_id}"
             return None
-        if kind == "roster_decline":
+        if kind in ("roster_decline", "roster_away"):
             from src.app.rosters.models import DutyAssignment
             from src.app.rosters.router import require_roster
             slot = db.get(DutyAssignment, id)
-            if not slot or slot.state != "published" or not any(r.response == "declined" for r in slot.replies):
+            if not slot or slot.state != "published":
+                return None
+            if kind == "roster_decline" and not any(r.response == "declined" for r in slot.replies):
                 return None
             try:
                 require_roster(db, actor, slot.department_id, write=True)
+                if kind == "roster_away":
+                    from src.app.rosters.lineups import absent_people
+                    if not absent_people(db, slot, [r.person_id for r in slot.replies if r.response != "declined"]):
+                        return None
                 day = slot.duty_date or service.get_occurrence(slot.service_series_id, slot.service_original_date).date
             except (HTTPException, NoOccurrenceException, NoSeriesException):
                 return None
@@ -263,6 +269,7 @@ def audiences(db, actor, service):
 TITLES = {
     "membership_request": "Review ministry membership",
     "leader_review": "Review service leader",
+    "roster_away": "A volunteer is unavailable · review roster",
     "roster_decline": "A volunteer declined · review roster",
     "roster_released": "You’re no longer scheduled",
     "roster_assigned": "You’re on the roster",

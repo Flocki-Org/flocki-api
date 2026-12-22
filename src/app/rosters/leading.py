@@ -122,11 +122,12 @@ def notify(db, slot, kind="leader_review"):
     for uid in db.scalars(
         select(User.id).where(User.enabled.is_(True), User.person_id.in_(coordinators))
     ):
-        if not db.scalar(
-            select(Notice.id).where(
-                Notice.target_type == kind, Notice.target_id == slot.id, Notice.user_id == uid
-            )
-        ):
+        existing = db.scalar(select(Notice).filter_by(target_type=kind, target_id=slot.id, user_id=uid))
+        if existing and kind != "leader_review":
+            from src.app.notifications.models import now
+            existing.read_at = None
+            existing.created_at = now()
+        elif not existing:
             db.add(
                 Notice(
                     user_id=uid,

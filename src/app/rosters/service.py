@@ -56,6 +56,8 @@ def published_for_service(db, series_id, original_date):
 
 def personal_response(slot, person_id=None):
     """Read legacy assignee answers, but never treat publication as a reply."""
+    if slot.response == "withdrawn":
+        return "withdrawn"
     pid = person_id or slot.person_id
     for reply in getattr(slot, "replies", ()):
         if reply.person_id == pid:

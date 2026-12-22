@@ -73,9 +73,19 @@ def publish_duty(db, slot, *, rescheduled=False):
                       target_type="roster_duty", target_id=slot.id))
 
 
-def team_replies(db, slot):
+def group_confirmed(db, slot):
+    current_members = set(db.scalars(assignees(slot).with_only_columns(Person.id)))
+    accepted = {r.person_id for r in slot.replies if r.response == "accepted"}
+    return bool(current_members) and current_members <= accepted
+
+
+def delivery_status(slot, pid):
+    return next((r.delivery for r in slot.replies if r.person_id == pid), "unsent")
+
+
+def team_replies(db, slot, away=()):
     answers = {r.person_id: r.response for r in slot.replies}
-    return [dict(name=label(p), response=answers.get(p.id)) for p in db.scalars(assignees(slot))]
+    return [dict(name=label(p), person_id=p.id, delivery=delivery_status(slot, p.id), unavailable=p.id in away, response=answers.get(p.id)) for p in db.scalars(assignees(slot))]
 
 
 def summary(db, slot, day, start, title=None):
@@ -99,8 +109,10 @@ def my_assignments(service, actor, offset):
         return result
     result["linked"] = True
     from src.app.rosters.models import RosterAbsence
-    result["absences"] = [dict(id=r.id, start=r.start, finish=r.finish) for r in db.scalars(
-        select(RosterAbsence).where(RosterAbsence.person_id == pid, RosterAbsence.finish > at).order_by(RosterAbsence.start))]
+    from .lineups import absent_people
+    periods = list(db.scalars(
+        select(RosterAbsence).where(RosterAbsence.person_id == pid, RosterAbsence.finish > at).order_by(RosterAbsence.start)))
+    result["absences"] = [dict(id=r.id, start=r.start, finish=r.finish) for r in periods]
     services = {(s.series_id, s.original_date): s for s in service.list_occurrences(
         start, end, include_cancelled=False, order_of_service_only=False)}
     teams = group_ids(pid)
@@ -118,6 +130,7 @@ def my_assignments(service, actor, offset):
         if upcoming(day, clock, at):
             result["assignments"].append(dict(
                 id=slot.id, revision=slot.revision, response=personal_response(slot, pid),
+                unavailable=bool(absent_people(db, slot, [pid], periods, occurrence)),
                 **summary(db, slot, day, clock, occurrence.title if occurrence else None)))
             if slot.purpose == "service_leader" and occurrence and occurrence.id:
                 result["assignments"][-1]["plan_key"] = occurrence.id
@@ -161,13 +174,17 @@ def current(service, slot_id, pid, *, lock=False):
 
 
 def record(db, slot, pid, choice):
+    if choice != "declined":
+        from .lineups import absent_people
+        if absent_people(db, slot, [pid]):
+            raise HTTPException(409, "You marked this time as unavailable. Update your availability before accepting.")
     reply = next((r for r in slot.replies if r.person_id == pid), None)
     if not reply:  # Legacy publication or a newly joined team member.
         reply = DutyReply(person_id=pid)
         slot.replies.append(reply)
     from .records import log
     log(db, slot, choice.capitalize(), pid)
-    if choice == "declined" and slot.purpose != "service_leader":
+    if choice == "declined" and reply.response != "declined" and slot.purpose != "service_leader":
         from .leading import notify
         notify(db, slot, kind="roster_decline")
     reply.response, reply.responded_at = choice, now()
