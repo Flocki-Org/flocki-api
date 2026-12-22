@@ -8,7 +8,7 @@ from sqlalchemy import select
 from src.app.departments.organisation import group_members, member_ids
 from src.app.rosters import replies, records, models as m
 from src.app.rosters.models import DutyAssignment, RosterPreferences, TeamLineup
-from src.app.rosters.service import ministry_groups, personal_response
+from src.app.rosters.service import ministry_groups, rosterable_groups, personal_response
 
 
 class Seat(BaseModel):
@@ -84,8 +84,9 @@ def settings(db, mid):
 
 
 def check(db, mid, template, config, usual=False):
-    if template.team not in db.scalars(ministry_groups(mid)):
-        raise HTTPException(422, "Choose a team in this ministry")
+    groups = ministry_groups(mid) if usual else rosterable_groups(mid)
+    if template.team not in db.scalars(groups):
+        raise HTTPException(422, "Choose a team enabled for rostering in this ministry")
     members = set(db.scalars(group_members(template.team) if usual else member_ids(mid)))
     seen = set()
     for seat in template.seats:
