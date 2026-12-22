@@ -162,6 +162,18 @@ def audiences(db, actor, service):
             if request and request.state == "pending" and is_superadmin(db, actor.person_id):
                 return db.get(Group, request.group_id).name, f"/groups/{request.group_id}"
             return None
+        if kind == "roster_decline":
+            from src.app.rosters.models import DutyAssignment
+            from src.app.rosters.router import require_roster
+            slot = db.get(DutyAssignment, id)
+            if not slot or slot.state != "published" or not any(r.response == "declined" for r in slot.replies):
+                return None
+            try:
+                require_roster(db, actor, slot.department_id, write=True)
+                day = slot.duty_date or service.get_occurrence(slot.service_series_id, slot.service_original_date).date
+            except (HTTPException, NoOccurrenceException, NoSeriesException):
+                return None
+            return f"{slot.label} · {day:%d %b}", f"/ministries/{slot.department_id}/roster?start={day}"
         if kind == "leader_review":
             from src.app.rosters import leading
             from src.app.rosters.models import DutyAssignment
@@ -176,6 +188,13 @@ def audiences(db, actor, service):
                 return None
             day = occ.moved_to_date or occ.original_date
             return f"Service leader · {day:%d %b}", f"/ministries/{slot.department_id}/roster?start={day}"
+        if kind == "roster_release":
+            from src.app.rosters.models import DutyAssignment as ReleasedDuty
+            released = db.get(ReleasedDuty, id)
+            if (released and released.person_id == actor.person_id and released.state == "cancelled"
+                    and released.service_original_date):
+                return f"{released.label} · {released.service_original_date:%d %b}", "/my-assignments"
+            return None
         if kind == "roster_duty":
             from src.app.rosters.replies import current, local_now
             from src.app.rosters.service import personal_response
@@ -244,6 +263,8 @@ def audiences(db, actor, service):
 TITLES = {
     "membership_request": "Review ministry membership",
     "leader_review": "Review service leader",
+    "roster_decline": "A volunteer declined · review roster",
+    "roster_released": "You’re no longer scheduled",
     "roster_assigned": "You’re on the roster",
     "domain_activity": "New Flocki notification", "domain_access_requested": "Access requested",
     "flow_entered": "Entered a People Flow step",

@@ -1,4 +1,4 @@
-from datetime import date, time
+from datetime import date, time, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -16,7 +16,10 @@ from src.app.events.services.eventService import EventService
 from src.app.groups.models.database.models import Group
 from src.app.people.models.database.models import Person
 from src.app.rosters.models import DutyAssignment
-from src.app.rosters import leading, replies
+from src.app.rosters import leading, replies, lineups, records, models as m
+from src.app.events.ministry_links import ministry_series_filter, ministry_type_ids
+from src.app.events.models.database.models import EventType
+from src.app.departments.organisation import group_members
 from src.app.departments.ministry_types import SERVICE_LEADING
 from src.app.rosters.service import ministry_groups, personal_response
 from src.app.sermons.service import lock_occurrence
@@ -100,6 +103,14 @@ def view(db, row, *, editor=False, hide_reply=False):
             "assignee_name": display(assignee) if row.person_id else assignee.name}
 
 
+def relevant(service, department, event):
+    if department.ministry_key in (SERVICE_LEADING, CORPORATE_READING, "preaching"):
+        return event.event_type.has_order_of_service
+    linked = ministry_series_filter(service.dao.db, department.id)
+    return linked(event.event_type.id, event.group_id) or (
+        event.event_type.has_order_of_service and not ministry_type_ids(service.dao.db, department.id))
+
+
 def valid_choice(service, department, payload):
     db = service.dao.db
     if department.ministry_key == SERVICE_LEADING:
@@ -108,11 +119,16 @@ def valid_choice(service, department, payload):
         raise HTTPException(422, "Only the Corporate Bible Reading ministry can link reader assignments to a plan")
     if payload.person_id and not db.scalar(ministry_people(department.id).where(Person.id == payload.person_id)):
         raise HTTPException(422, "Choose an active member of this ministry")
+    if payload.group_id and payload.service_series_id and db.scalar(select(DutyAssignment.id).where(
+            DutyAssignment.department_id == department.id, DutyAssignment.purpose == "lineup",
+            DutyAssignment.state != "cancelled", DutyAssignment.service_series_id == payload.service_series_id,
+            DutyAssignment.service_original_date == payload.service_original_date)):
+        raise HTTPException(409, "Edit the existing team line-up for this event")
     if payload.group_id and not db.scalar(ministry_groups(department.id).where(Group.id == payload.group_id)):
         raise HTTPException(422, "Choose an active team in this ministry")
     if payload.service_series_id:
         service_view = _handle(service.get_occurrence, payload.service_series_id, payload.service_original_date)
-        if service_view.status == "cancelled" or not service_view.event_type.has_order_of_service:
+        if service_view.status == "cancelled" or not relevant(service, department, service_view):
             raise HTTPException(422, "Choose an active service")
 
 
@@ -122,6 +138,8 @@ def lock_slot(db, department_id, slot_id, revision):
     ).with_for_update())
     if row is None:
         raise HTTPException(404, "Assignment not found")
+    if row.purpose in ("lineup", "position"):
+        raise HTTPException(409, "Use the team line-up to change this assignment")
     if row.revision != revision:
         raise HTTPException(409, "The roster changed. Reload and try again.")
     return row
@@ -176,22 +194,38 @@ def roster(department_id: int, start: date, end: date, actor=Depends(get_current
            service: EventService = Depends(EventService)):
     db = service.dao.db
     department, editor = require_roster(db, actor, department_id)
-    services = _handle(service.list_occurrences, start, end, order_of_service_only=True)
+    events = _handle(service.list_occurrences, start, end)
+    linked = ministry_series_filter(db, department_id)
+    types = ministry_type_ids(db, department_id)
+    existing = set(db.execute(select(DutyAssignment.service_series_id, DutyAssignment.service_original_date).where(
+        DutyAssignment.department_id == department_id, DutyAssignment.state != "cancelled",
+        DutyAssignment.service_series_id.in_({e.series_id for e in events}))).all())
+    planner = department.ministry_key in (SERVICE_LEADING, CORPORATE_READING, "preaching")
+    services = [e for e in events if (e.series_id, e.original_date) in existing or
+                (e.event_type.has_order_of_service and (planner or not types)) or
+                (not planner and linked(e.event_type.id, e.group_id))]
     keys = {(row.series_id, row.original_date) for row in services}
     # Include moved services by their stable original dates; filter by the current calendar window.
     service_filter = tuple_(DutyAssignment.service_series_id, DutyAssignment.service_original_date).in_(sorted(keys))
     slots = db.scalars(select(DutyAssignment).where(
         DutyAssignment.department_id == department_id,
         or_(DutyAssignment.duty_date.between(start, end), service_filter),
-    ).order_by(DutyAssignment.id))
+    ).order_by(DutyAssignment.id)).all()
+    people = {member.id: display(member) for member in db.scalars(ministry_people(department_id))} if editor else {}
+    parents = [r for r in slots if r.purpose == "lineup" and r.state != "cancelled"]
+    slots = [r for r in slots if r.purpose != "lineup" and (not editor or r.purpose != "position")]
     return {
+        "event_types": [dict(id=t.id, name=t.name) for t in db.scalars(
+            select(EventType).where(EventType.id.in_(types)).order_by(EventType.name))] if editor else [],
+        "settings": lineups.settings(db, department_id) if editor else None,
+        "lineups": [lineups.describe(db, r, people) for r in parents] if editor else [],
         "ministry_name": department.name, "ministry_type": department.ministry_key, "can_edit": editor,
-        "services": [{"series_id": row.series_id, "original_date": row.original_date,
+        "services": [{"event_type": row.event_type.id, "series_id": row.series_id, "original_date": row.original_date,
                       "date": row.date, "time": row.start_time, "title": row.title, "status": row.status}
                      for row in services],
         "people": [{"id": member.id, "name": display(member)} for member in db.scalars(
             ministry_people(department_id))] if editor else [],
-        "teams": [] if department.ministry_key == SERVICE_LEADING else [{"id": team.id, "name": team.name} for team in db.scalars(
+        "teams": [] if department.ministry_key == SERVICE_LEADING else [{"id": team.id, "name": team.name, "members": list(db.scalars(group_members(team.id)))} for team in db.scalars(
             select(Group).where(Group.id.in_(ministry_groups(department_id))).order_by(Group.name))] if editor else [],
         "slots": [view(db, row, editor=editor, hide_reply=not editor and row.person_id != actor.person_id) for row in slots if editor or row.state == "published"],
     }
@@ -303,6 +337,8 @@ def create_slot(department_id: int, payload: DutyInput, actor=Depends(get_curren
             raise HTTPException(409, "Edit the existing leader for this service")
         row.purpose = leading.PURPOSE
     db.add(row)
+    db.flush()
+    records.log(db,row,"Created draft")
     db.commit()
     return view(db, row)
 
@@ -334,6 +370,7 @@ def edit_slot(department_id: int, slot_id: int, payload: DutyChange, actor=Depen
     if row.state == "published" and any(getattr(row, key) != value for key, value in changes.items()):
         row.state = "draft"
         replies.clear_invitations(db, row)
+    records.log(db,row,"Edited assignment")
     for key, value in changes.items():
         setattr(row, key, value)
     row.revision += 1
@@ -385,6 +422,7 @@ def cancel_slot(department_id: int, slot_id: int, payload: SlotVersion, actor=De
         leading.retire(db, row)
         leading.reconcile(db, row)
     else:
+        records.log(db,row,"Cancelled")
         replies.clear_invitations(db, row)
         row.state = "cancelled"
         row.revision += 1
@@ -485,7 +523,7 @@ def save_quick_assignments(service, department, assignments):
                 data["plan_item_kind"] = "reading"
                 data["label"] = "Corporate Scripture reading"
             scheduled = _handle(service.get_occurrence, assignment.service_series_id, assignment.service_original_date)
-            if scheduled.status == "cancelled" or not scheduled.event_type.has_order_of_service:
+            if scheduled.status == "cancelled" or not relevant(service, department, scheduled):
                 raise HTTPException(422, "One of these services is no longer available. Nothing was saved.")
         rows.append(DutyAssignment(department_id=department.id, **data))
     db.add_all(rows)
@@ -510,3 +548,242 @@ def create_readings(department_id: int, payload: QuickReadings, actor=Depends(ge
     return save_quick_assignments(service, department, [
         DutyInput(label="Corporate Scripture reading", **reading.model_dump()) for reading in payload.readings
     ])
+
+
+@router.put("/{department_id}/settings")
+def configure_roster(department_id: int, payload: lineups.Settings, actor=Depends(get_current_user),
+                     service: EventService = Depends(EventService)):
+    db = service.dao.db
+    department, _ = require_roster(db, actor, department_id, write=True)
+    db.refresh(department, with_for_update=True)
+    return lineups.configure(db, department_id, payload)
+
+
+@router.put("/{department_id}/lineups/{series_id}/{day}")
+def save_lineup(department_id: int, series_id: int, day: date, payload: lineups.Change,
+                actor=Depends(get_current_user), service: EventService = Depends(EventService)):
+    db = service.dao.db
+    department, _ = require_roster(db, actor, department_id, write=True)
+    db.refresh(department, with_for_update=True)
+    return save_change(service, department, series_id, day, payload)
+
+
+def save_change(service, department, series_id, day, payload, commit=True):
+    db = service.dao.db
+    department_id = department.id
+    event = _handle(service.get_occurrence, series_id, day)
+    if (department.ministry_key in (SERVICE_LEADING, CORPORATE_READING, 'preaching')
+            or event.status == 'cancelled' or not relevant(service, department, event)):
+        raise HTTPException(422, "Choose an active event for this ministry")
+    if payload.publish:
+        risks = lineups.conflicts(service, event, department_id)
+        selected = {s.person_id for s in payload.seats}
+        if selected.intersection(risks["absent"]):
+            raise HTTPException(409, "Someone is unavailable. Check the team before publishing.")
+        if selected.intersection(risks["busy"]) - set(payload.acknowledged):
+            raise HTTPException(409, "Review the scheduling conflicts before publishing.")
+    return lineups.apply(db, department_id, series_id, day, payload, commit=commit)
+
+
+@router.get("/events/{series_id}/{day}/staffing")
+def staffing(series_id: int, day: date, actor=Depends(get_current_user),
+             service: EventService = Depends(EventService)):
+    """Report published staffing within the caller's existing roster visibility."""
+    db = service.dao.db
+    event = _handle(service.get_occurrence, series_id, day)
+    if event.status == "cancelled":
+        return []
+    result = []
+    for ministry in accessible_rosters(actor, service):
+        mid = ministry["id"]
+        rules = list(db.scalars(select(m.Requirement).filter_by(ministry_id=mid,event_type=event.event_type.id)
+            .where(or_(m.Requirement.series.is_(None), m.Requirement.series == series_id),
+                   or_(m.Requirement.day.is_(None), m.Requirement.day == day))))
+        counts = {}
+        for rule in sorted(rules, key=lambda r: (r.series is not None, r.day is not None)):
+            counts[rule.duty.strip().casefold()] = dict(label=rule.duty, needed=rule.count, assigned=0,
+                confirmed=0, names=[], source="date" if rule.day else "series" if rule.series else "default")
+        rows = db.scalars(select(DutyAssignment).filter_by(
+            department_id=mid, service_series_id=series_id, service_original_date=day, state="published")).all()
+        if not rows and not counts:
+            continue
+        members = {p.id:display(p) for p in db.scalars(ministry_people(mid))}
+        teams = set(db.scalars(ministry_groups(mid)))
+        def item(label):
+            return counts.setdefault(label.strip().casefold(),dict(label=label, needed=0, assigned=0,
+                confirmed=0,names=[],source="roster"))
+        totals = {}
+        for duty in rows:
+            if duty.purpose == 'lineup':
+                seats = records.read(db,duty.id,'published')['seats']
+                for seat in seats:
+                    entry = item(seat["position"])
+                    key = entry["label"]
+                    totals[key] = totals.get(key,0)+1
+                    if entry["source"] in ("default","roster"):
+                        entry["needed"] = max(entry["needed"],totals[key])
+                if duty.group_id in teams:
+                    group = db.get(Group,duty.group_id)
+                    key = next((k for k in ("worship team","team",ministry["name"].casefold()+" team") if k in counts),None)
+                    if key:
+                        entry = counts[key]
+                        entry["assigned"] += 1
+                        entry["names"].append(group.name)
+                        entry["confirmed"] += int(all(s['person_id'] in members and s['assignment'] and
+                            personal_response(db.get(DutyAssignment,s['assignment'])) == "accepted" for s in seats))
+                continue
+            entry = item(duty.label)
+            if duty.person_id:
+                if duty.person_id not in members or personal_response(duty) in ("declined","withdrawn"):
+                    continue
+                entry["names"].append(members[duty.person_id])
+                entry["confirmed"] += int(personal_response(duty) == "accepted")
+            elif duty.group_id in teams:
+                entry["names"].append(db.get(Group,duty.group_id).name)
+                entry["confirmed"] += int(bool(duty.replies) and all(r.response=="accepted" for r in duty.replies))
+            else:
+                continue
+            entry["assigned"] += 1
+        if counts:
+            result.append({**ministry, "editable":require_roster(db,actor,mid)[1], "duties":list(counts.values())})
+    return result
+
+
+@router.get("/{department_id}/lineups/{series_id}/{day}/conflicts")
+def lineup_conflicts(department_id: int, series_id: int, day: date, actor=Depends(get_current_user),
+                     service: EventService = Depends(EventService)):
+    department, _ = require_roster(service.dao.db, actor, department_id, write=True)
+    event = _handle(service.get_occurrence, series_id, day)
+    if not relevant(service, department, event):
+        raise HTTPException(404, "Event not available")
+    return lineups.conflicts(service, event, department_id)
+
+
+class AbsenceInput(BaseModel):
+    start: datetime
+    finish: datetime
+
+
+@router.post("/mine/availability/add")
+def add_absence(payload: AbsenceInput, actor=Depends(get_current_user), service: EventService = Depends(EventService)):
+    from src.app.rosters.models import RosterAbsence
+    if not actor.person_id or payload.start.tzinfo or payload.finish.tzinfo or payload.start >= payload.finish:
+        raise HTTPException(422, "Choose a valid local time range")
+    db = service.dao.db
+    row = RosterAbsence(person_id=actor.person_id, **payload.model_dump())
+    db.add(row)
+    db.commit()
+    return dict(id=row.id, start=row.start, finish=row.finish)
+
+
+@router.delete("/mine/availability/{absence_id}")
+def remove_absence(absence_id: int, actor=Depends(get_current_user), service: EventService = Depends(EventService)):
+    from src.app.rosters.models import RosterAbsence
+    db = service.dao.db
+    row = db.get(RosterAbsence, absence_id)
+    if not row or row.person_id != actor.person_id:
+        raise HTTPException(404, "Unavailable period not found")
+    db.delete(row)
+    db.commit()
+    return dict(removed=True)
+
+
+class DatedChange(lineups.Change):
+    series: int
+    day: date
+
+
+@router.post("/{department_id}/lineups/batch")
+def batch_lineups(department_id: int, changes: list[DatedChange], actor=Depends(get_current_user),
+                  service: EventService = Depends(EventService)):
+    db = service.dao.db
+    department, _ = require_roster(db, actor, department_id, write=True)
+    db.refresh(department, with_for_update=True)
+    if not 1 <= len(changes) <= 100 or len({(c.series,c.day,c.slot) for c in changes}) != len(changes):
+        raise HTTPException(422, "Choose up to 100 distinct line-ups")
+    results = []
+    for c in changes:
+        try:
+            results.append(save_change(service, department, c.series, c.day, c, commit=False))
+        except HTTPException as exc:
+            db.rollback()
+            raise HTTPException(exc.status_code, f"{c.day} · {exc.detail} No changes saved.") from exc
+    db.commit()
+    return results
+
+
+class Undo(BaseModel):
+    revision: int
+    action: Literal["discard", "remove"]
+
+
+@router.post("/{department_id}/lineups/{parent_id}/undo")
+def undo_lineup(department_id: int, parent_id: int, change: Undo, actor=Depends(get_current_user),
+                service: EventService = Depends(EventService)):
+    db = service.dao.db
+    department, _ = require_roster(db, actor, department_id, write=True)
+    db.refresh(department, with_for_update=True)
+    parent = db.scalar(select(DutyAssignment).filter_by(id=parent_id, department_id=department_id,
+                                                        purpose="lineup").with_for_update())
+    if not parent or parent.state == "cancelled" or parent.revision != change.revision:
+        raise HTTPException(409, "The line-up changed. Reload this roster.")
+    if change.action == 'discard' and not records.read(db,parent_id,'draft'):
+        raise HTTPException(409, "There is no draft to discard")
+    records.save(db,parent_id,'draft')
+    if change.action == 'discard' and parent.state == "published":
+        parent.revision += 1
+        records.log(db,parent,'Discarded draft')
+        db.commit()
+        return lineups.describe(db,parent)
+    ids = select(m.LineupSeat.assignment).filter_by(parent=parent_id,phase='published')
+    for row in db.scalars(select(DutyAssignment).where(DutyAssignment.id.in_(ids)).with_for_update()):
+        lineups.retire(db,row)
+    lineups.retire(db,parent)
+    db.commit()
+    return None
+
+
+@router.get("/{department_id}/history")
+def roster_history(department_id: int, before: int | None = None, actor=Depends(get_current_user),
+                   service: EventService = Depends(EventService)):
+    db = service.dao.db
+    require_roster(db, actor, department_id, write=True)
+    query = select(m.RosterHistory).filter_by(ministry_id=department_id)
+    if before:
+        query = query.where(m.RosterHistory.id < before)
+    rows = list(db.scalars(query.order_by(m.RosterHistory.id.desc()).limit(50)))
+    from src.app.users.models.database.models import User
+    actors = dict(db.execute(select(User.id, User.person_id).where(User.id.in_({r.actor_id for r in rows}))).all())
+    names = {p.id:display(p) for p in db.scalars(select(Person).where(
+        Person.id.in_({r.person_id for r in rows} | set(actors.values()))))}
+    return [dict(id=r.id, date=r.day, action=r.action, label=r.label, person=names.get(r.person_id),
+                 actor=names.get(actors.get(r.actor_id)), created=r.created) for r in rows]
+
+
+class Override(BaseModel):
+    scope: Literal["date", "series"]
+    duty: str = Field(min_length=1,max_length=120,pattern=r"\S")
+    count: int | None = Field(ge=0,le=100)
+
+
+@router.put("/{department_id}/events/{series_id}/{day}/staffing")
+def override_staffing(department_id: int, series_id: int, day: date, change: Override,
+                      actor=Depends(get_current_user), service: EventService = Depends(EventService)):
+    db = service.dao.db
+    department, _ = require_roster(db, actor, department_id, write=True)
+    db.refresh(department, with_for_update=True)
+    event = _handle(service.get_occurrence,series_id,day)
+    if event.status == "cancelled" or not relevant(service,department,event):
+        raise HTTPException(422,"Choose an active event for this ministry")
+    target = dict(ministry_id=department_id, series=series_id, event_type=event.event_type.id,
+                  day=day if change.scope=="date" else None)
+    for row in db.scalars(select(m.Requirement).filter_by(**target)):
+        if row.duty.strip().casefold() == change.duty.strip().casefold():
+            db.delete(row)
+    if change.count is not None:
+        db.add(m.Requirement(**target,duty=change.duty.strip(),count=change.count))
+    db.add(m.RosterHistory(ministry_id=department_id,series=series_id,day=target['day'],actor_id=actor.user_id,
+                           action=f"Staffing · {change.scope} · {change.count if change.count is not None else 'inherited'}",
+                           label=change.duty))
+    db.commit()
+    return staffing(series_id,day,actor,service)

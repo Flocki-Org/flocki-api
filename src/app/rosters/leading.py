@@ -112,7 +112,7 @@ def retire(db, slot):
     )
 
 
-def notify(db, slot):
+def notify(db, slot, kind="leader_review"):
     from src.app.users.models.database.models import User
 
     positions = affiliations()
@@ -124,15 +124,15 @@ def notify(db, slot):
     ):
         if not db.scalar(
             select(Notice.id).where(
-                Notice.target_type == "leader_review", Notice.target_id == slot.id, Notice.user_id == uid
+                Notice.target_type == kind, Notice.target_id == slot.id, Notice.user_id == uid
             )
         ):
             db.add(
                 Notice(
                     user_id=uid,
                     section="ministries",
-                    kind="leader_review",
-                    target_type="leader_review",
+                    kind=kind,
+                    target_type=kind,
                     target_id=slot.id,
                 )
             )

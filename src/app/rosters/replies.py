@@ -30,9 +30,11 @@ def upcoming(day, start, at):
 
 
 def assignees(slot):
+    if slot.purpose == "lineup":
+        return select(Person).where(False)
     people = select(Person).where(*live)
     if slot.person_id:
-        if slot.purpose == "service_leader":
+        if slot.purpose in ("position", "service_leader"):
             if slot.response == "withdrawn":
                 return people.where(False)
             people = people.where(Person.id.in_(member_ids(slot.department_id)))
@@ -50,11 +52,19 @@ def clear_invitations(db, slot):
     slot.response = slot.response_source = slot.responded_at = None
 
 
-def publish_duty(db, slot):
+def publish_duty(db, slot, *, rescheduled=False):
     """Queue in the roster transaction. No Slack or email I/O here."""
+    from .records import log
+    people = list(db.scalars(assignees(slot)))
+    if not rescheduled:
+        from .lineups import check_absence
+        check_absence(db, slot, [p.id for p in people])
+    for old in slot.replies:
+        if old.response:
+            log(db, slot, 'Previous reply · ' + old.response, old.person_id)
+    log(db, slot, 'Rescheduled' if rescheduled else 'Invited')
     clear_invitations(db, slot)
     slot.state = "published"
-    people = list(db.scalars(assignees(slot)))
     stamp = now()
     slot.replies = [DutyReply(person_id=p.id, next_attempt=stamp) for p in people]
     accounts = db.scalars(select(User.id).where(User.enabled.is_(True), User.person_id.in_([p.id for p in people])))
@@ -69,8 +79,12 @@ def team_replies(db, slot):
 
 
 def summary(db, slot, day, start, title=None):
+    team = slot.group_id
+    if slot.purpose == "position":
+        from src.app.rosters.lineups import serving_team
+        team = serving_team(db, slot)
     return dict(label=slot.label, ministry=db.get(Department, slot.department_id).name,
-                team=db.get(Group, slot.group_id).name if slot.group_id else None,
+                team=db.get(Group, team).name if team else None,
                 date=day, time=start, service=title)
 
 
@@ -84,8 +98,11 @@ def my_assignments(service, actor, offset):
     if not pid or not db.scalar(select(Person.id).where(Person.id == pid, *live)):
         return result
     result["linked"] = True
+    from src.app.rosters.models import RosterAbsence
+    result["absences"] = [dict(id=r.id, start=r.start, finish=r.finish) for r in db.scalars(
+        select(RosterAbsence).where(RosterAbsence.person_id == pid, RosterAbsence.finish > at).order_by(RosterAbsence.start))]
     services = {(s.series_id, s.original_date): s for s in service.list_occurrences(
-        start, end, include_cancelled=False, order_of_service_only=True)}
+        start, end, include_cancelled=False, order_of_service_only=False)}
     teams = group_ids(pid)
     slots = db.scalars(select(DutyAssignment).join(Department).where(
         *enabled_duties(), DutyAssignment.state == "published",
@@ -134,7 +151,7 @@ def current(service, slot_id, pid, *, lock=False):
             occurrence = service.get_occurrence(slot.service_series_id, slot.service_original_date)
         except (NoSeriesException, NoOccurrenceException):
             return None
-        if (occurrence.status == "cancelled" or not occurrence.event_type.has_order_of_service
+        if (occurrence.status == "cancelled"
                 or service.dao.get_series(slot.service_series_id).archived_at):
             return None
         day, clock, title = occurrence.date, occurrence.start_time, occurrence.title
@@ -148,6 +165,11 @@ def record(db, slot, pid, choice):
     if not reply:  # Legacy publication or a newly joined team member.
         reply = DutyReply(person_id=pid)
         slot.replies.append(reply)
+    from .records import log
+    log(db, slot, choice.capitalize(), pid)
+    if choice == "declined" and slot.purpose != "service_leader":
+        from .leading import notify
+        notify(db, slot, kind="roster_decline")
     reply.response, reply.responded_at = choice, now()
     reply.delivery, reply.token_hash, reply.destination_hash = "answered", None, None
     if slot.purpose == "service_leader":

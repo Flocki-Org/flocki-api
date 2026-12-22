@@ -70,6 +70,8 @@ REVISIONS = (
     "045_ministry_task_column_rules",
     "046_notification_rule_target_kind",
     "047_ministry_task_completion",
+    "048_team_lineups",
+    "049_roster_records",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -90,6 +92,9 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
         if connection.dialect.name == "postgresql":
             for revision in pending:
                 _apply_sql_file(connection, SQL_DIR / f"{revision}.sql")
+        if "049_roster_records" in pending:
+            from src.app.rosters.records import upgrade
+            upgrade(connection)
         if "047_ministry_task_completion" in pending:
             # Upgrade old boards once. Never infer completion from a later rename.
             if not any(c["name"] == "marks_completed" for c in inspect(connection).get_columns("ministry_task_columns")):
