@@ -42,7 +42,8 @@ from src.app.events.models.events import (
 from src.app.groups.models.database.models import Group
 from src.app.people.models.database.models import Address, Person
 from src.app.people.models.people import ViewAddress
-from src.app.rosters.models import DutyAssignment
+from src.app.rosters.models import DutyAssignment, Requirement
+from src.app.rosters import lineups
 from src.app.rosters.preaching import preacher_values, preaching_slot, reconcile_preaching_slot, single_sermon
 from src.app.rosters.service import (
     available, personal_response, published_for_service, reading_item_kind, reading_match, rostered_worship_team, worship_plan_groups,
@@ -354,6 +355,8 @@ class EventService:
             self.dao.save()
             return self.series_view(self.dao.get_series(series.id))
         from src.app.notifications.service import schedule_snapshot, schedule_changes
+        roster_before = (lineups.snapshot(self, series)
+                         if set(changes) & {"date", "start_date", "start_time", "all_day"} else {})
         before = schedule_snapshot(self, series) if set(changes) & {"start_date", "start_time", "end_time", "all_day"} else {}
         if not series.frequency and "start_date" in changes:
             saved = self.dao.get_occurrence(series.id, series.start_date)
@@ -367,6 +370,7 @@ class EventService:
         self._initial_rotation(series, changes.get("excluded_venue_ids"))
         self._clear_overrides(self.dao.occurrences_for_series(series.id), changes)
         self._drop_unscheduled(series)
+        lineups.refresh_times(self, roster_before)
         if before:
             schedule_changes(self, series, before)
         self.dao.save()
@@ -1050,6 +1054,9 @@ class EventService:
     # Internals
 
     def _move_rostered_date(self, series_id, source, target):
+        self.dao.db.execute(update(Requirement).where(
+            Requirement.series == series_id, Requirement.day == source
+        ).values(day=target))
         self.dao.db.execute(update(DutyAssignment).where(
             DutyAssignment.service_series_id == series_id,
             DutyAssignment.service_original_date == source,
@@ -1060,6 +1067,8 @@ class EventService:
             changes["start_date"] = changes.pop("date")
         from src.app.notifications.service import schedule_snapshot, schedule_changes
         previous_start = series.start_date
+        roster_before = (lineups.snapshot(self, series)
+                         if set(changes) & {"date", "start_date", "start_time", "all_day"} else {})
         before = schedule_snapshot(self, series) if set(changes) & {"start_date", "start_time", "end_time", "all_day"} else {}
         self._apply_series_changes(series, changes)
         if series.start_date != previous_start and not series.frequency:
@@ -1071,6 +1080,7 @@ class EventService:
         self.dao.flush()
         self._clear_overrides(self.dao.occurrences_for_series(series.id), {"venue_id": changes["venue_id"]} if "venue_id" in changes else {})
         self._drop_unscheduled(series)
+        lineups.refresh_times(self, roster_before)
         if before:
             schedule_changes(self, series, before)
         self.dao.save()
@@ -1086,6 +1096,8 @@ class EventService:
         occurrence = occurrence or self._materialise(series, original_date, commit=False)
         if changes.get("attendance_mode") and not occurrence.attendance_data:
             occurrence.attendance_mode = changes["attendance_mode"]
+        roster_before = (lineups.snapshot(self, series, original_date, only=True)
+                         if set(changes) & {"date", "start_date", "start_time", "all_day"} else {})
         prior = self._single_view(series, original_date, occurrence)
         before = schedule_key(prior)
         if "title" in changes:
@@ -1145,8 +1157,7 @@ class EventService:
         self.dao.flush()
         updated = self._single_view(series, original_date, occurrence)
         if (updated.date, updated.start_time) != (prior.date, prior.start_time):
-            from src.app.rosters.lineups import schedule_changed
-            schedule_changed(self.dao.db, occurrence)
+            lineups.refresh_times(self, roster_before)
         if schedule_key(updated) != before:
             schedule_notice(self.dao.db, occurrence, "rescheduled")
         self.dao.save()
@@ -1154,6 +1165,8 @@ class EventService:
 
     def _update_following(self, series, original_date, changes):
         from src.app.notifications.service import schedule_snapshot, schedule_changes
+        roster_before = (lineups.snapshot(self, series, original_date)
+                         if set(changes) & {"date", "start_date", "start_time", "all_day"} else {})
         before = schedule_snapshot(self, series, original_date) if set(changes) & {"start_time", "end_time", "all_day"} else {}
         copy = self._copy_series(series)
         # A split continues the series. Ordinary duplicates stay private.
@@ -1171,6 +1184,13 @@ class EventService:
         self.dao.flush()
         created = copy
         self._copy_template(series.id, created.id)
+        db = self.dao.db
+        for rule in db.scalars(select(Requirement).filter_by(series=series.id, day=None)):
+            db.add(Requirement(series=created.id, ministry_id=rule.ministry_id,
+                               event_type=rule.event_type, duty=rule.duty, count=rule.count))
+        db.execute(update(Requirement).where(
+            Requirement.series == series.id, Requirement.day >= original_date
+        ).values(series=created.id))
         for occurrence in moving:
             occurrence.series_id = created.id
         self.dao.db.execute(update(DutyAssignment).where(
@@ -1181,6 +1201,7 @@ class EventService:
         self._initial_rotation(created, changes.get("excluded_venue_ids"))
         self._clear_overrides(self.dao.occurrences_for_series(created.id), changes)
         self._drop_unscheduled(created)
+        lineups.refresh_times(self, roster_before)
         if before:
             schedule_changes(self, created, before)
         self.dao.save()

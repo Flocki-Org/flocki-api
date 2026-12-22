@@ -1,5 +1,5 @@
 """Ministry schedules are independent of service plan creation."""
-from sqlalchemy import CheckConstraint, Column, Date, DateTime, ForeignKey, Index, Integer, String, Time, func
+from sqlalchemy import ForeignKeyConstraint, CheckConstraint, Column, Date, DateTime, ForeignKey, Index, Integer, String, Time, func
 
 from sqlalchemy.orm import relationship
 
@@ -88,3 +88,67 @@ class RosterAbsence(Base):
     person_id = Column(Integer, ForeignKey("people.id", ondelete="CASCADE"), nullable=False, index=True)
     start = Column(DateTime, nullable=False)
     finish = Column(DateTime, nullable=False)
+
+
+class Position(Base):
+    __tablename__ = "roster_positions"
+    ministry_id = Column(Integer, ForeignKey("ministries.id"), primary_key=True)
+    name = Column(String(64), primary_key=True)
+    ordering = Column(Integer, nullable=False)
+
+
+class Capability(Base):
+    __tablename__ = "roster_capabilities"
+    ministry_id = Column(Integer, primary_key=True)
+    position = Column(String(64), primary_key=True)
+    person_id = Column(Integer, ForeignKey("people.id", ondelete="CASCADE"), primary_key=True)
+    __table_args__ = (ForeignKeyConstraint(["ministry_id", "position"],
+                      ["roster_positions.ministry_id", "roster_positions.name"], ondelete="CASCADE"),)
+
+
+class DefaultSeat(Base):
+    __tablename__ = "roster_defaults"
+    ministry_id = Column(Integer, primary_key=True)
+    team = Column(Integer, ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True)
+    ordinal = Column(Integer, primary_key=True)
+    position = Column(String(64), nullable=False)
+    person_id = Column(Integer, ForeignKey("people.id", ondelete="SET NULL"))
+    __table_args__ = (ForeignKeyConstraint(["ministry_id", "position"],
+                      ["roster_positions.ministry_id", "roster_positions.name"], ondelete="CASCADE"),)
+
+
+class Requirement(Base):
+    __tablename__ = "roster_requirements"
+    id = Column(Integer, primary_key=True)
+    ministry_id = Column(Integer, ForeignKey("ministries.id"), nullable=False, index=True)
+    event_type = Column(Integer, ForeignKey("event_types.id", ondelete="CASCADE"), nullable=False)
+    series = Column(Integer, ForeignKey("event_series.id", ondelete="CASCADE"))
+    day = Column(Date)
+    duty = Column(String(120), nullable=False)
+    count = Column(Integer, nullable=False)
+
+
+class LineupSeat(Base):
+    __tablename__ = "roster_seats"
+    parent = Column(Integer, ForeignKey("team_lineups.assignment_id", ondelete="CASCADE"), primary_key=True)
+    phase = Column(String(10), primary_key=True)
+    ordinal = Column(Integer, primary_key=True)
+    slot = Column(Integer, nullable=False)
+    team = Column(Integer, ForeignKey("groups.id"), nullable=False)
+    position = Column(String(64), nullable=False)
+    person_id = Column(Integer, ForeignKey("people.id", ondelete="SET NULL"), index=True)
+    assignment = Column(Integer, ForeignKey("ministry_duty_assignments.id", ondelete="SET NULL"), unique=True)
+
+
+class RosterHistory(Base):
+    __tablename__ = "roster_history"
+    id = Column(Integer, primary_key=True)
+    ministry_id = Column(Integer, ForeignKey("ministries.id"), nullable=False, index=True)
+    duty_id = Column(Integer, ForeignKey("ministry_duty_assignments.id", ondelete="SET NULL"))
+    series = Column(Integer)
+    day = Column(Date)
+    actor_id = Column(Integer)
+    person_id = Column(Integer)
+    label = Column(String(120))
+    action = Column(String(80), nullable=False)
+    created = Column(DateTime, nullable=False, server_default=func.now())

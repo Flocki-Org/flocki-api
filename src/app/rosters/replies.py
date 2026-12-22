@@ -52,11 +52,19 @@ def clear_invitations(db, slot):
     slot.response = slot.response_source = slot.responded_at = None
 
 
-def publish_duty(db, slot):
+def publish_duty(db, slot, *, rescheduled=False):
     """Queue in the roster transaction. No Slack or email I/O here."""
+    from .records import log
+    people = list(db.scalars(assignees(slot)))
+    if not rescheduled:
+        from .lineups import check_absence
+        check_absence(db, slot, [p.id for p in people])
+    for old in slot.replies:
+        if old.response:
+            log(db, slot, 'Previous reply · ' + old.response, old.person_id)
+    log(db, slot, 'Rescheduled' if rescheduled else 'Invited')
     clear_invitations(db, slot)
     slot.state = "published"
-    people = list(db.scalars(assignees(slot)))
     stamp = now()
     slot.replies = [DutyReply(person_id=p.id, next_attempt=stamp) for p in people]
     accounts = db.scalars(select(User.id).where(User.enabled.is_(True), User.person_id.in_([p.id for p in people])))
@@ -157,6 +165,11 @@ def record(db, slot, pid, choice):
     if not reply:  # Legacy publication or a newly joined team member.
         reply = DutyReply(person_id=pid)
         slot.replies.append(reply)
+    from .records import log
+    log(db, slot, choice.capitalize(), pid)
+    if choice == "declined" and slot.purpose != "service_leader":
+        from .leading import notify
+        notify(db, slot, kind="roster_decline")
     reply.response, reply.responded_at = choice, now()
     reply.delivery, reply.token_hash, reply.destination_hash = "answered", None, None
     if slot.purpose == "service_leader":

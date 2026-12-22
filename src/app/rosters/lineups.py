@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from src.app.departments.organisation import group_members, member_ids
-from src.app.rosters import replies
+from src.app.rosters import replies, records, models as m
 from src.app.rosters.models import DutyAssignment, RosterPreferences, TeamLineup
 from src.app.rosters.service import ministry_groups, personal_response
 
@@ -54,7 +54,33 @@ class Change(Template):
 
 def settings(db, mid):
     row = db.get(RosterPreferences, mid)
-    return Settings.model_validate_json(row.settings) if row else Settings()
+    if not row:
+        return Settings()
+    from src.app.events.ministry_links import ministry_type_ids
+    linked = ministry_type_ids(db, mid)
+    def rows(model, order):
+        return db.scalars(select(model).where(model.ministry_id == mid).order_by(*order))
+    people = set(db.scalars(member_ids(mid)))
+    positions = {r.name: [] for r in rows(m.Position, [m.Position.ordering])}
+    for c in rows(m.Capability, [m.Capability.person_id]):
+        if c.person_id in people:
+            positions[c.position].append(c.person_id)
+    teams = set(db.scalars(ministry_groups(mid)))
+    defaults = {}
+    for r in rows(m.DefaultSeat, [m.DefaultSeat.team, m.DefaultSeat.ordinal]):
+        if r.team in teams:
+            defaults.setdefault(r.team, []).append(Seat(position=r.position, person_id=r.person_id))
+    for team, seats in defaults.items():
+        eligible = set(db.scalars(group_members(team)))
+        for seat in seats:
+            if seat.person_id not in eligible or seat.person_id not in positions[seat.position]:
+                seat.person_id = None
+    return Settings(revision=row.revision, duties=json.loads(row.settings),
+                    positions=[Capability(name=k, people=v) for k,v in positions.items()],
+                    templates=[Template(team=t, seats=v) for t,v in defaults.items()],
+                    requirements=[Requirement(event_type=r.event_type, duty=r.duty, count=r.count)
+                                  for r in rows(m.Requirement, [m.Requirement.id])
+                                  if r.series is None and r.event_type in linked])
 
 
 def check(db, mid, template, config, usual=False):
@@ -95,57 +121,51 @@ def configure(db, mid, config):
     for template in config.templates:
         check(db, mid, template, config, usual=True)
     config.revision += 1
-    db.merge(RosterPreferences(ministry_id=mid, revision=config.revision, settings=config.model_dump_json()))
+    records.write_settings(db, mid, config)
     db.commit()
     return config
 
 
 def slot_number(db, parent):
-    record = db.get(TeamLineup, parent.id)
-    return json.loads(record.draft or record.published).get('slot', 1)
+    return db.scalar(select(m.LineupSeat.slot).filter_by(parent=parent.id))
 
 
 def serving_team(db, duty):
-    rows = db.execute(select(DutyAssignment.group_id, TeamLineup.published).join(
-        TeamLineup, TeamLineup.assignment_id == DutyAssignment.id).where(
-        DutyAssignment.department_id == duty.department_id, DutyAssignment.purpose == "lineup",
-        DutyAssignment.service_series_id == duty.service_series_id,
-        DutyAssignment.service_original_date == duty.service_original_date, DutyAssignment.state == "published"))
-    return next((gid for gid, data in rows if data and any(
-        s.get('assignment') == duty.id for s in json.loads(data)['seats'])), None)
+    return db.scalar(select(m.LineupSeat.team).filter_by(assignment=duty.id))
 
 
-def describe(db, parent):
-    record = db.get(TeamLineup, parent.id)
-    data = json.loads(record.draft or record.published)
-    data.update(id=parent.id, revision=parent.revision, draft=bool(record.draft),
-                series=parent.service_series_id, day=parent.service_original_date)
-    live = json.loads(record.published)['seats'] if record.published else []
-    data['live'] = []
-    data['live_team'] = parent.group_id
-    data['slot'] = data.get('slot', 1)
-    for seat in live:
-        if seat.get('assignment'):
+def describe(db, parent, eligible=None):
+    draft = records.read(db, parent.id, "draft")
+    published = records.read(db, parent.id, "published")
+    data = draft or published
+    if eligible is None:
+        eligible = set(db.scalars(member_ids(parent.department_id)))
+    live = []
+    for seat in published['seats'] if published else []:
+        if seat['assignment']:
             row = db.get(DutyAssignment, seat['assignment'])
-            seat['response'] = personal_response(row)
-            data['live'].append(seat)
-    return data
+            live.append(dict(seat, response=personal_response(row) if seat['person_id'] in eligible else "withdrawn"))
+    for seat in data['seats']:
+        if seat['person_id'] not in eligible:
+            seat['person_id'] = None
+    return dict(data, id=parent.id, revision=parent.revision, draft=bool(draft), live=live,
+                live_team=parent.group_id, series=parent.service_series_id, day=parent.service_original_date)
 
 
-def apply(db, mid, series, day, change):
+def apply(db, mid, series, day, change, *, commit=True):
     config = settings(db, mid)
     check(db, mid, change, config)
     base = dict(department_id=mid, service_series_id=series, service_original_date=day)
     rows = list(db.scalars(select(DutyAssignment).filter_by(**base).where(
-        DutyAssignment.state != "cancelled").with_for_update()))
+        DutyAssignment.state != "cancelled").order_by(DutyAssignment.id).with_for_update()))
     parents = [r for r in rows if r.purpose == "lineup"]
     parent = next((r for r in parents if slot_number(db, r) == change.slot), None)
-    if any(r != parent and r.group_id == change.team for r in parents):
+    others = [r.id for r in parents if r != parent]
+    if others and db.scalar(select(m.LineupSeat.parent).where(
+            m.LineupSeat.parent.in_(others), m.LineupSeat.team == change.team)):
         raise HTTPException(409, "This team already has a line-up for this event")
     if (parent.revision if parent else 0) != change.revision:
         raise HTTPException(409, "Someone changed this line-up. Refresh to review it.")
-    if change.publish and not any(s.person_id for s in change.seats):
-        raise HTTPException(422, "Assign at least one member before publishing")
     if not parent:
         if any(r.group_id and r.purpose != "lineup" for r in rows):
             raise HTTPException(409, "A team assignment already exists for this date")
@@ -154,18 +174,18 @@ def apply(db, mid, series, day, change):
         db.flush()
         db.add(TeamLineup(assignment_id=parent.id))
         db.flush()
-    record = db.get(TeamLineup, parent.id)
     parent.revision += 1
     data = Template(team=change.team, seats=change.seats).model_dump()
     data['slot'] = change.slot
     if change.publish:
-        previous = json.loads(record.published)['seats'] if record.published else []
+        previous = (records.read(db, parent.id, 'published') or {}).get('seats', [])
         own = {s.get('assignment') for s in previous}
         current = {r.id: r for r in rows if r.id in own and r.purpose == "position"}
         if any(r.purpose == 'position' and r.id not in own and personal_response(r) != 'declined'
                and r.person_id in {s.person_id for s in change.seats} for r in rows):
             raise HTTPException(409, "Someone is already serving with another team for this event")
-        if {key: personal_response(r) for key, r in current.items()} != change.responses:
+        eligible = set(db.scalars(member_ids(mid)))
+        if {key: personal_response(r) if r.person_id in eligible else "withdrawn" for key, r in current.items()} != change.responses:
             raise HTTPException(409, "Replies changed. Review the latest responses.")
         retained = set()
         for seat in data['seats']:
@@ -187,11 +207,18 @@ def apply(db, mid, series, day, change):
                 retire(db, row)
         parent.state = 'published'
         parent.group_id = change.team
-        record.published = json.dumps(data)
-        record.draft = None
+        records.save(db, parent.id, 'published', data)
+        records.save(db, parent.id, 'draft')
+        records.log(db, parent, 'Published line-up')
     else:
-        record.draft = json.dumps(data)
-    db.commit()
+        if parent.state == 'draft':
+            parent.group_id = change.team
+        records.save(db, parent.id, 'draft', data)
+        records.log(db, parent, 'Saved draft')
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return describe(db, parent)
 
 
@@ -222,6 +249,18 @@ def conflicts(service, event, mid):
         or_(DutyAssignment.duty_date.between(first, finish.date()),
             tuple_(DutyAssignment.service_series_id, DutyAssignment.service_original_date).in_(list(events)))))
     busy = set()
+    drafts = db.execute(select(m.LineupSeat.person_id, DutyAssignment).join(
+        DutyAssignment, DutyAssignment.id == m.LineupSeat.parent).where(
+        m.LineupSeat.phase == 'draft', m.LineupSeat.person_id.in_(members),
+        DutyAssignment.state != 'cancelled',
+        tuple_(DutyAssignment.service_series_id, DutyAssignment.service_original_date).in_(list(events))))
+    for pid, parent in drafts:
+        key = (parent.service_series_id, parent.service_original_date)
+        if key == (event.series_id, event.original_date) and parent.department_id == mid:
+            continue
+        left, right = interval(events[key])
+        if left < finish and start < right:
+            busy.add(pid)
     for row in rows:
         key = (row.service_series_id, row.service_original_date)
         if (key == (event.series_id, event.original_date) and row.department_id == mid
@@ -244,6 +283,7 @@ def retire(db, row):
         for uid in db.scalars(select(User.id).where(User.person_id == row.person_id, User.enabled.is_(True))):
             db.add(Notice(user_id=uid, section='ministries', kind='roster_released',
                           target_type='roster_release', target_id=row.id))
+    records.log(db, row, 'Released')
     row.state = 'cancelled'
     row.revision += 1
     for reply in row.replies:
@@ -263,4 +303,75 @@ def schedule_changed(db, occurrence, *, cancelled=False):
             row.revision += 1
         elif personal_response(row) != 'declined':
             row.revision += 1
-            replies.publish_duty(db, row)
+            replies.publish_duty(db, row, rescheduled=True)
+
+
+def check_absence(db, duty, people):
+    from datetime import datetime, time
+    periods = list(db.scalars(select(m.RosterAbsence).where(m.RosterAbsence.person_id.in_(people)))) if people else []
+    if not periods:
+        return
+    if duty.duty_date:
+        start = datetime.combine(duty.duty_date, duty.start_time or time.min)
+        finish = datetime.combine(duty.duty_date, time.max)
+    else:
+        from src.app.events.daos.eventDAO import EventDAO
+        from src.app.events.services.eventService import EventService
+        start, finish = interval(EventService(EventDAO(db)).get_occurrence(
+            duty.service_series_id, duty.service_original_date))
+    if any(r.start < finish and r.finish > start for r in periods):
+        raise HTTPException(409, f"Someone is unavailable for {duty.label} on {start.date()}. Review this assignment.")
+
+
+def snapshot(service, series, since=None, *, only=False):
+    rows = service.dao.db.scalars(select(DutyAssignment).filter_by(
+        service_series_id=series.id, state="published").where(
+        (DutyAssignment.service_original_date == since if only else DutyAssignment.service_original_date >= (since or series.start_date))))
+    cache = {}
+    return {r.id: effective(service, r, cache) for r in rows}
+
+
+def effective(service, row, cache):
+    key = (row.service_series_id, row.service_original_date)
+    if key in cache:
+        return cache[key]
+    from src.app.events.services.eventService import NoOccurrenceException
+    try:
+        e = service.get_occurrence(row.service_series_id, row.service_original_date)
+        cache[key] = (e.date, e.start_time)
+    except NoOccurrenceException:
+        cache[key] = None
+    return cache[key]
+
+
+def refresh_times(service, previous):
+    if not previous:
+        return
+    db = service.dao.db
+    rows = db.scalars(select(DutyAssignment).where(DutyAssignment.id.in_(previous),
+                      DutyAssignment.state == "published").order_by(DutyAssignment.id)
+                      .with_for_update().execution_options(populate_existing=True))
+    cache = {}
+    for r in rows:
+        current = effective(service, r, cache)
+        if previous[r.id] == current:
+            continue
+        if current is None:
+            retire(db, r)
+        else:
+            r.revision += 1
+            if r.purpose == 'lineup':
+                continue
+            # Preserve declines. Pending links already validate the displayed time on confirmation.
+            for reply in r.replies:
+                if reply.response in ('accepted','tentative'):
+                    records.log(db,r,'Rescheduled · previous reply ' + reply.response,reply.person_id)
+                    reply.response = reply.responded_at = reply.token_hash = None
+                    reply.delivery = 'pending'
+                    reply.attempts = 0
+                    reply.next_attempt = replies.now()
+                    from src.app.notifications.models import Notice
+                    from src.app.users.models.database.models import User
+                    for uid in db.scalars(select(User.id).where(User.person_id==reply.person_id,User.enabled.is_(True))):
+                        if not db.scalar(select(Notice.id).filter_by(user_id=uid,target_id=r.id,target_type="roster_duty",read_at=None)):
+                            db.add(Notice(user_id=uid, section="ministries", kind="roster_assigned",target_type="roster_duty",target_id=r.id))

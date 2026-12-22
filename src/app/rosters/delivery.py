@@ -68,12 +68,14 @@ def prepare(db, job):
         return None
     slot, person, info = context
     account = db.scalar(select(User).where(User.person_id == person.id))
+    from src.app.rosters.lineups import serving_team
+    group_id = serving_team(db, slot) if slot.purpose == "position" else slot.group_id
     day, clock = info["date"], info["time"]
     when = day.strftime("%A, %d %B %Y") + (clock.strftime(" at %H:%M") if clock else "")
     description = " · ".join(filter(None, (slot.label, info["ministry"], info["team"], info["service"])))
     return (f"{description}\n{when}", slack_target(db, person, account),
-            email_target(db, person, account, slot.group_id),
-            account.id if account else f"person-{person.id}", slot.group_id)
+            email_target(db, person, account, group_id),
+            account.id if account else f"person-{person.id}", group_id)
 
 
 def message(recipient, description, actions):
