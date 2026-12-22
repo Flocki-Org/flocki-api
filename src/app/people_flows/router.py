@@ -110,12 +110,12 @@ def notice_detail(eid: int, db=DB, actor=Actor):
 
 
 def assignment_keys(db, actor):
-    from src.app.departments.organisation import group_ids
+    from src.app.departments.organisation import audience_ids
 
     keys = [f"user:{actor.id}"]
     if actor.person_id:
         person(db, actor.person_id)
-        keys.extend(f"group:{gid}" for gid in db.scalars(group_ids(actor.person_id)))
+        keys.extend(f"group:{gid}" for gid in db.scalars(audience_ids(actor.person_id)))
     return keys
 
 

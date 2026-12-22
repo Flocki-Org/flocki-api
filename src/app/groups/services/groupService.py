@@ -160,6 +160,7 @@ class GroupAdministratorView(BaseModel):
 
 
 class GroupView(BaseModel):
+    automatic: bool = False
     linked: bool = False
     coordinators: list[str] = Field(default_factory=list)
     destinations: list[dict] = Field(default_factory=list)
@@ -243,7 +244,7 @@ class GroupService:
         return self.to_view(created, include_members=True)
 
     def update(self, group_id, payload: UpdateGroup):
-        group = self._require_group(group_id)
+        group = self._editable(group_id)
         data = payload.model_dump(exclude_unset=True)
         if "rosterable" in data and data["rosterable"] is None:
             raise HTTPException(422, "Choose whether this group can be rostered")
@@ -291,19 +292,19 @@ class GroupService:
         return rows
 
     def archive(self, group_id):
-        group = self._require_group(group_id)
+        group = self._editable(group_id)
         group.status = "archived"
         group.archived_at = datetime.datetime.now()
         return self.to_view(self.group_dao.save(group), include_members=False)
 
     def restore(self, group_id):
-        group = self._require_group(group_id)
+        group = self._editable(group_id)
         group.status = "active"
         group.archived_at = None
         return self.to_view(self.group_dao.save(group), include_members=False)
 
     def delete(self, group_id, force=False):
-        group = self._require_group(group_id)
+        group = self._editable(group_id)
         memberships = self.group_dao.memberships_for_group(group_id, include_inactive=True)
         if memberships and not force:
             raise GroupInUseException("Remove members or archive the group before deleting it")
@@ -311,7 +312,7 @@ class GroupService:
         self.group_dao.delete(group)
 
     def add_member(self, group_id, payload: AddGroupMember):
-        self._require_group(group_id)
+        self._editable(group_id)
         person = self.people_dao.get_person_by_id(payload.person_id)
         if person is None:
             raise NoPersonException(f"No person with the following ID: {payload.person_id}")
@@ -349,6 +350,7 @@ class GroupService:
         member.date_left = None
 
     def update_member(self, group_id, person_id, payload: UpdateGroupMember):
+        self._editable(group_id)
         membership = self.group_dao.get_membership(group_id, person_id)
         if membership is None:
             raise NoPersonException("That person is not a member of this group")
@@ -368,6 +370,7 @@ class GroupService:
         return self._member(self.group_dao.save_membership(membership))
 
     def remove_member(self, group_id, person_id):
+        self._editable(group_id)
         membership = self.group_dao.get_membership(group_id, person_id)
         if membership is None:
             raise NoPersonException("That person is not a member of this group")
@@ -375,8 +378,28 @@ class GroupService:
         membership.date_left = datetime.date.today()
         return self._member(self.group_dao.save_membership(membership))
 
+    def _editable(self, group_id):
+        from src.app.groups.automatic import READ_ONLY
+        group = self._require_group(group_id)
+        if group.automatic:
+            raise HTTPException(409, READ_ONLY)
+        return group
+
+    def _combined_members(self, group_id):
+        from sqlalchemy import select
+        from sqlalchemy.orm import selectinload
+        from src.app.departments.organisation import group_members
+        from src.app.people.models.database.models import Person, PersonImage
+        people = self.group_dao.db.scalars(
+            select(Person).where(Person.id.in_(group_members(group_id)))
+            .options(selectinload(Person.profile_images).joinedload(PersonImage.image))
+            .order_by(Person.last_name, Person.first_name, Person.id))
+        return [GroupMemberView(status="active", person=self.people_factory.create_basic_person_view_from_person_entity(
+            person, include_profile_image=True)) for person in people]
+
     def members(self, group_id, include_inactive=False):
-        self._require_group(group_id)
+        if self._require_group(group_id).automatic:
+            return self._combined_members(group_id)
         return [self._member(row) for row in self.group_dao.memberships_for_group(group_id, include_inactive)]
 
     def leaders(self, group_id):
@@ -388,7 +411,7 @@ class GroupService:
         return [self._administrator(row) for row in self.role_dao.assignments_for_group(group_id)]
 
     def add_administrator(self, group_id, person_id):
-        self._require_group(group_id)
+        self._editable(group_id)
         if self.people_dao.get_person_by_id(person_id) is None:
             raise NoPersonException(f"No person with the following ID: {person_id}")
         role = self._ensure_administrator_role()
@@ -404,7 +427,7 @@ class GroupService:
         return self.administrators(group_id)
 
     def remove_administrator(self, group_id, person_id):
-        self._require_group(group_id)
+        self._editable(group_id)
         role = self.role_dao.get_by_kind("group_administrator")
         link = self.role_dao.assignment(role.id, person_id, f"group:{group_id}") if role else None
         if link is None:
@@ -491,8 +514,10 @@ class GroupService:
     def to_view(self, group, include_members=False):
         members = None
         leaders = []
-        loaded_members = group.memberships if include_members else []
-        if include_members:
+        if include_members and group.automatic:
+            members = self._combined_members(group.id)
+        elif include_members:
+            loaded_members = group.memberships
             members = [self._member(row) for row in loaded_members if row.status == "active" and row.date_left is None and row.person.archived_at is None]
             leaders = [member for member in members if member.role and member.role.main_leader]
         admin_role = self.role_dao.get_by_kind("group_administrator")
@@ -505,6 +530,7 @@ class GroupService:
             ministry=MinistryRef(id=group.department.id, name=group.department.name) if group.department else None,
             status=group.status,
             rosterable=group.rosterable,
+            automatic=group.automatic,
             contact_email=group.contact_email,
             contact_phone=group.contact_phone,
             created_at=group.created_at,

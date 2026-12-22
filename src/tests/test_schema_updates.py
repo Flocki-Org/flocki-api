@@ -159,3 +159,25 @@ def test_task_completion_backfill_only_runs_once():
         assert connection.execute(text(
             "SELECT marks_completed FROM ministry_task_columns ORDER BY position"
         )).scalars().all() == [1, 0]
+
+
+def test_automatic_groups_backfill_mixed_links_once_without_adopting_existing_groups():
+    from sqlalchemy import select
+    from src.app.departments.models.database.models import Department, DepartmentGroup
+    from src.app.groups.models.database.models import Group
+    engine = _engine()
+    apply_schema_updates(engine)
+    with engine.begin() as c:
+        c.execute(Department.__table__.insert().values(id=8, name="Welcome"))
+        c.execute(Group.__table__.insert().values(id=41, department_id=8, name="All Welcome Members"))
+        c.execute(Group.__table__.insert().values(id=42, name="B", rosterable=False))
+        c.execute(DepartmentGroup.__table__.insert(), [dict(department_id=8, group_id=i) for i in (41, 42)])
+        c.execute(text("DELETE FROM schema_migrations WHERE version = '051_automatic_ministry_groups'"))
+        c.execute(text("DROP INDEX ux_automatic_ministry_group"))
+        c.execute(text("ALTER TABLE groups DROP COLUMN automatic"))
+    for _ in range(2):
+        apply_schema_updates(engine)
+        with engine.connect() as c:
+            assert c.scalar(select(Group.name).where(Group.automatic.is_(True))) == "All Welcome Members (Automatic)"
+            assert c.execute(select(Group.id, Group.automatic, Group.rosterable).order_by(Group.id)).all() == [
+                (41, False, True), (42, False, False), (43, True, False)]

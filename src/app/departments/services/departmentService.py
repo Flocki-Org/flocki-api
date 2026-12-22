@@ -117,6 +117,7 @@ class MinistryGroupMemberView(BaseModel):
 
 
 class MinistryGroupView(BaseModel):
+    automatic: bool = False
     rosterable: bool = True
     id: int
     name: str
@@ -308,7 +309,8 @@ class DepartmentService:
             raise DepartmentInUseException("Move or remove child departments first")
         if self.department_dao.people(department_id) or self.department_dao.groups(department_id):
             raise DepartmentInUseException("Remove people and groups from this ministry first")
-        if self.role_dao.groups_for_department(department_id):
+        groups = self.role_dao.groups_for_department(department_id)
+        if any(not g.automatic for g in groups):
             raise DepartmentInUseException("Remove groups from this ministry first")
         role = self.role_dao.get_ministry_leader_role(department_id)
         if role and self.role_dao.assignments_for_role(role.id):
@@ -317,6 +319,8 @@ class DepartmentService:
             self.role_dao.delete_role(role)
         from src.app.events.ministry_links import replace_for_ministry
         replace_for_ministry(self.department_dao.db, department_id, ())
+        for group in groups:
+            self.department_dao.db.delete(group)
         self.department_dao.delete(department)
 
     def add_leader(self, department_id, payload: DepartmentPersonInput):
@@ -377,6 +381,8 @@ class DepartmentService:
         group = self.group_dao.get(payload.group_id)
         if group is None:
             raise NoDepartmentException("Group does not exist")
+        if group.automatic:
+            raise DepartmentInUseException("This group is managed automatically")
         if group.department_id and group.department_id != department_id:
             raise DepartmentInUseException("That group already belongs to another ministry")
         group.department_id = department_id
@@ -386,6 +392,8 @@ class DepartmentService:
     def remove_group(self, department_id, group_id):
         self._require(department_id)
         group = self.group_dao.get(group_id)
+        if group and group.automatic:
+            raise DepartmentInUseException("This group is managed automatically")
         link = self.department_dao.group_link(department_id, group_id)
         if (group is None or group.department_id != department_id) and link is None:
             raise NoDepartmentException("That group is not in this ministry")
@@ -481,6 +489,7 @@ class DepartmentService:
                     **_person_photo(person),
                 ))
         groups = self.role_dao.groups_for_department(department.id)
+        groups.sort(key=lambda group: not group.automatic)
         members_by_group: dict[int, list[MinistryGroupMemberView]] = {}
         for membership in self.role_dao.members_for_groups([group.id for group in groups]):
             person = membership.person
@@ -497,9 +506,13 @@ class DepartmentService:
             people.sort(key=lambda member: (member.last_name.lower(), member.first_name.lower()))
         active_members = {
             member.person_id: MinistryPersonView(**member.model_dump(exclude={"role"}))
-            for group in groups if group.status == "active"
+            for group in groups if not group.automatic and group.status == "active" and not group.archived_at
             for member in members_by_group.get(group.id, [])
         }
+        for group in groups:
+            if group.automatic and group.status == "active":
+                members_by_group[group.id] = [MinistryGroupMemberView(**person.model_dump()) for person in
+                    sorted(active_members.values(), key=lambda p: (p.last_name.lower(), p.first_name.lower(), p.person_id))]
         from src.app.access.models import MinistryPolicy
         return DepartmentView(
             access_configured=bool(department.ministry_key and self.department_dao.db.get(MinistryPolicy, department.ministry_key)),
@@ -523,6 +536,7 @@ class DepartmentService:
                     id=group.id,
                     name=group.name,
                     status=group.status,
+                    automatic=group.automatic,
                     rosterable=group.rosterable,
                     member_count=len(members_by_group.get(group.id, [])),
                     members=members_by_group.get(group.id, []),

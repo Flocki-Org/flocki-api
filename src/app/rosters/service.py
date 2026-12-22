@@ -13,7 +13,7 @@ def ministry_groups(department_id):
     from src.app.departments.organisation import links
     link = links()
     return select(Group.id).join(link, link.c.group_id == Group.id).where(
-        Group.status == "active", Group.archived_at.is_(None), link.c.department_id == department_id)
+        Group.automatic.is_(False), Group.status == "active", Group.archived_at.is_(None), link.c.department_id == department_id)
 
 
 def rosterable_groups(department_id):
