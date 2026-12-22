@@ -66,3 +66,25 @@ class DutyReply(Base):
                         name="ck_duty_reply_choice"),
         Index("ix_duty_reply_due", "delivery", "next_attempt"),
     )
+
+
+class RosterPreferences(Base):
+    __tablename__ = "roster_preferences"
+    ministry_id = Column(Integer, ForeignKey("ministries.id"), primary_key=True)
+    revision = Column(Integer, nullable=False)
+    settings = Column(String, nullable=False)
+
+
+class TeamLineup(Base):
+    __tablename__ = "team_lineups"
+    assignment_id = Column(Integer, ForeignKey("ministry_duty_assignments.id", ondelete="CASCADE"), primary_key=True)
+    draft = Column(String)
+    published = Column(String)
+
+
+class RosterAbsence(Base):
+    __tablename__ = "roster_absences"
+    id = Column(Integer, primary_key=True)
+    person_id = Column(Integer, ForeignKey("people.id", ondelete="CASCADE"), nullable=False, index=True)
+    start = Column(DateTime, nullable=False)
+    finish = Column(DateTime, nullable=False)

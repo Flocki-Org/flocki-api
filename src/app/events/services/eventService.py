@@ -484,6 +484,8 @@ class EventService:
         return self._single_view(series, original_date, occurrence)
 
     def _cancel_leader(self, occurrence):
+        from src.app.rosters.lineups import schedule_changed
+        schedule_changed(self.dao.db, occurrence, cancelled=True)
         from src.app.rosters.leading import lookup, retire, set_leader
         db = self.dao.db
         for state in ("draft", "published"):
@@ -1084,7 +1086,8 @@ class EventService:
         occurrence = occurrence or self._materialise(series, original_date, commit=False)
         if changes.get("attendance_mode") and not occurrence.attendance_data:
             occurrence.attendance_mode = changes["attendance_mode"]
-        before = schedule_key(self._single_view(series, original_date, occurrence))
+        prior = self._single_view(series, original_date, occurrence)
+        before = schedule_key(prior)
         if "title" in changes:
             occurrence.title = (changes["title"] or "").strip() or None
         if "description" in changes:
@@ -1140,7 +1143,11 @@ class EventService:
             if occurrence.online_url is None:
                 occurrence.location_override = False
         self.dao.flush()
-        if schedule_key(self._single_view(series, original_date, occurrence)) != before:
+        updated = self._single_view(series, original_date, occurrence)
+        if (updated.date, updated.start_time) != (prior.date, prior.start_time):
+            from src.app.rosters.lineups import schedule_changed
+            schedule_changed(self.dao.db, occurrence)
+        if schedule_key(updated) != before:
             schedule_notice(self.dao.db, occurrence, "rescheduled")
         self.dao.save()
         return self._single_view(series, original_date, self.dao.get_occurrence(series.id, original_date))

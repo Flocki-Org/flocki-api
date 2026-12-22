@@ -30,9 +30,11 @@ def upcoming(day, start, at):
 
 
 def assignees(slot):
+    if slot.purpose == "lineup":
+        return select(Person).where(False)
     people = select(Person).where(*live)
     if slot.person_id:
-        if slot.purpose == "service_leader":
+        if slot.purpose in ("position", "service_leader"):
             if slot.response == "withdrawn":
                 return people.where(False)
             people = people.where(Person.id.in_(member_ids(slot.department_id)))
@@ -69,8 +71,13 @@ def team_replies(db, slot):
 
 
 def summary(db, slot, day, start, title=None):
+    team = slot.group_id
+    if slot.purpose == "position":
+        team = db.scalar(select(DutyAssignment.group_id).filter_by(
+            department_id=slot.department_id, purpose="lineup", state="published",
+            service_series_id=slot.service_series_id, service_original_date=slot.service_original_date))
     return dict(label=slot.label, ministry=db.get(Department, slot.department_id).name,
-                team=db.get(Group, slot.group_id).name if slot.group_id else None,
+                team=db.get(Group, team).name if team else None,
                 date=day, time=start, service=title)
 
 
@@ -84,8 +91,11 @@ def my_assignments(service, actor, offset):
     if not pid or not db.scalar(select(Person.id).where(Person.id == pid, *live)):
         return result
     result["linked"] = True
+    from src.app.rosters.models import RosterAbsence
+    result["absences"] = [dict(id=r.id, start=r.start, finish=r.finish) for r in db.scalars(
+        select(RosterAbsence).where(RosterAbsence.person_id == pid, RosterAbsence.finish > at).order_by(RosterAbsence.start))]
     services = {(s.series_id, s.original_date): s for s in service.list_occurrences(
-        start, end, include_cancelled=False, order_of_service_only=True)}
+        start, end, include_cancelled=False, order_of_service_only=False)}
     teams = group_ids(pid)
     slots = db.scalars(select(DutyAssignment).join(Department).where(
         *enabled_duties(), DutyAssignment.state == "published",
@@ -134,7 +144,7 @@ def current(service, slot_id, pid, *, lock=False):
             occurrence = service.get_occurrence(slot.service_series_id, slot.service_original_date)
         except (NoSeriesException, NoOccurrenceException):
             return None
-        if (occurrence.status == "cancelled" or not occurrence.event_type.has_order_of_service
+        if (occurrence.status == "cancelled"
                 or service.dao.get_series(slot.service_series_id).archived_at):
             return None
         day, clock, title = occurrence.date, occurrence.start_time, occurrence.title

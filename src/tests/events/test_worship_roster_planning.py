@@ -228,3 +228,75 @@ def test_event_detail_returns_roster_count_to_a_visible_actor(db, events, actor_
     outsider = actor_factory("no-role")
     app.dependency_overrides[event.get_sermon_actor] = lambda: outsider
     assert client.get(path).status_code == 403
+
+
+def test_position_replacement_keeps_other_replies_and_serving_team(db, events):
+    from src.app.rosters import lineups
+    team, other = worship_groups(db, "Morning band", "Alternate band")
+    mid = team.department_id
+    db.get(Department, mid).roster_enabled = True
+    series = _sunday_service(events, db)
+    people = [Person(first_name=name) for name in ('Sarah', 'Peter', 'James')]
+    db.add_all(people)
+    db.flush()
+    for p, g in zip(people, [team, team, other]):
+        db.add(GroupMembership(person_id=p.id, group_id=g.id, status='active'))
+    db.flush()
+    a, b, c = [p.id for p in people]
+    lineups.configure(db, mid, lineups.Settings(positions=[
+        dict(name='Piano', people=[a, c]), dict(name='Guitar', people=[b])]))
+
+    def save(pid, revision, responses):
+        return lineups.apply(db, mid, series.id, DAY, lineups.Change(
+            team=team.id, revision=revision, responses=responses, publish=True,
+            seats=[dict(position='Piano', person_id=pid), dict(position='Guitar', person_id=b)]))
+
+    data = save(a, 0, {})
+    piano, guitar = [s['assignment'] for s in data['live']]
+    db.get(DutyAssignment, piano).replies[0].response = 'declined'
+    db.get(DutyAssignment, guitar).replies[0].response = 'accepted'
+    db.commit()
+    updated = save(c, 1, {piano: 'declined', guitar: 'accepted'})
+    assert updated['live'][1]['assignment'] == guitar
+    assert updated['live'][1]['response'] == 'accepted'
+    assert db.get(DutyAssignment, piano).state == 'cancelled'
+    assert db.get(DutyAssignment, updated['live'][0]['assignment']).replies[0].person_id == c
+    assert events.get_plan(series.id, DAY).rostered_worship_team.id == team.id
+
+
+def test_lineup_drafts_conflicts_and_cancellation(db, events):
+    from datetime import datetime
+    from fastapi import HTTPException
+    from src.app.rosters import lineups, replies
+    from src.app.rosters.models import RosterAbsence
+    team, other = worship_groups(db, "Morning", "Evening")
+    mid = team.department_id
+    db.get(Department, mid).roster_enabled = True
+    series = _sunday_service(events, db)
+    member = Person(first_name="James")
+    db.add(member)
+    db.flush()
+    db.add(GroupMembership(person_id=member.id, group_id=other.id, status="active"))
+    db.flush()
+    config = lineups.Settings(positions=[dict(name="Piano", people=[member.id])])
+    lineups.configure(db, mid, config)
+    change = lineups.Change(team=team.id, revision=0, seats=[dict(position="Piano", person_id=member.id)])
+    with pytest.raises(HTTPException):
+        lineups.check(db, mid, change, config, usual=True)
+    initial = lineups.apply(db, mid, series.id, DAY, change)
+    assert initial['draft'] and not initial['live']
+    with pytest.raises(HTTPException):
+        lineups.apply(db, mid, series.id, DAY, change)
+    change.revision = initial["revision"]
+    change.publish = True
+    published = lineups.apply(db, mid, series.id, DAY, change)
+    position = db.get(DutyAssignment, published["live"][0]["assignment"])
+    assert replies.summary(db, position, DAY, None)["team"] == team.name
+    event = events.get_occurrence(series.id, DAY)
+    assert lineups.conflicts(events, event, mid) == {"busy": [], "absent": []}
+    db.add(RosterAbsence(person_id=member.id, start=datetime(2026, 11, 1, 9), finish=datetime(2026, 11, 1, 10)))
+    db.flush()
+    assert lineups.conflicts(events, event, mid)["absent"] == [member.id]
+    events.cancel_occurrence(series.id, DAY)
+    assert position.state == 'cancelled'
+    assert position.replies[0].delivery == 'obsolete'
