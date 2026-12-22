@@ -6,9 +6,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from src.app.departments.organisation import group_members, member_ids
+from src.app.people.models.database.models import Person
 from src.app.rosters import replies, records, models as m
 from src.app.rosters.models import DutyAssignment, RosterPreferences, TeamLineup
-from src.app.rosters.service import ministry_groups, personal_response
+from src.app.rosters.service import ministry_groups, rosterable_groups, personal_response
 
 
 class Seat(BaseModel):
@@ -84,8 +85,9 @@ def settings(db, mid):
 
 
 def check(db, mid, template, config, usual=False):
-    if template.team not in db.scalars(ministry_groups(mid)):
-        raise HTTPException(422, "Choose a team in this ministry")
+    groups = ministry_groups(mid) if usual else rosterable_groups(mid)
+    if template.team not in db.scalars(groups):
+        raise HTTPException(422, "Choose a team enabled for rostering in this ministry")
     members = set(db.scalars(group_members(template.team) if usual else member_ids(mid)))
     seen = set()
     for seat in template.seats:
@@ -134,7 +136,7 @@ def serving_team(db, duty):
     return db.scalar(select(m.LineupSeat.team).filter_by(assignment=duty.id))
 
 
-def describe(db, parent, eligible=None):
+def describe(db, parent, eligible=None, away=None):
     draft = records.read(db, parent.id, "draft")
     published = records.read(db, parent.id, "published")
     data = draft or published
@@ -144,9 +146,11 @@ def describe(db, parent, eligible=None):
     for seat in published['seats'] if published else []:
         if seat['assignment']:
             row = db.get(DutyAssignment, seat['assignment'])
-            live.append(dict(seat, response=personal_response(row) if seat['person_id'] in eligible else "withdrawn"))
+            live.append(dict(seat, delivery=replies.delivery_status(row, row.person_id),
+                             unavailable=row.person_id in (away or ()), response=personal_response(row) if seat['person_id'] in eligible else "withdrawn"))
     for seat in data['seats']:
-        if seat['person_id'] not in eligible:
+        if seat['person_id'] not in eligible or (seat.get("assignment") and
+                db.get(DutyAssignment, seat["assignment"]).response == "withdrawn"):
             seat['person_id'] = None
     return dict(data, id=parent.id, revision=parent.revision, draft=bool(draft), live=live,
                 live_team=parent.group_id, series=parent.service_series_id, day=parent.service_original_date)
@@ -192,6 +196,7 @@ def apply(db, mid, series, day, change, *, commit=True):
             if not seat['person_id']:
                 continue
             match = next((s for s in previous if parent.group_id == change.team and
+                          s.get('assignment') in current and current[s['assignment']].response != 'withdrawn' and
                           s['person_id'] == seat['person_id'] and s['position'] == seat['position']), None)
             if match:
                 seat['assignment'] = match['assignment']
@@ -234,7 +239,7 @@ def interval(event):
 def conflicts(service, event, mid):
     """Only return person IDs. Never disclose the other ministry or event."""
     from datetime import datetime, timedelta, time
-    from sqlalchemy import or_, tuple_
+    from sqlalchemy import and_, or_, tuple_
     from src.app.rosters.models import RosterAbsence
     db = service.dao.db
     start, finish = interval(event)
@@ -245,7 +250,9 @@ def conflicts(service, event, mid):
     events = {(e.series_id, e.original_date): e for e in service.list_occurrences(
         first, finish.date(), include_cancelled=False)}
     rows = db.scalars(select(DutyAssignment).where(
-        DutyAssignment.state != 'cancelled', DutyAssignment.person_id.in_(members),
+        DutyAssignment.state != 'cancelled',
+        or_(DutyAssignment.person_id.in_(members),
+            and_(DutyAssignment.group_id.is_not(None), DutyAssignment.purpose.is_(None))),
         or_(DutyAssignment.duty_date.between(first, finish.date()),
             tuple_(DutyAssignment.service_series_id, DutyAssignment.service_original_date).in_(list(events)))))
     busy = set()
@@ -272,12 +279,17 @@ def conflicts(service, event, mid):
         else:
             left, right = interval(events[key])
         if left < finish and start < right:
-            busy.add(row.person_id)
+            if row.person_id:
+                busy.add(row.person_id)
+            else:
+                invited = replies.assignees(row).with_only_columns(Person.id)
+                busy.update(pid for pid in db.scalars(invited.where(Person.id.in_(members)))
+                            if personal_response(row, pid) not in ("declined", "withdrawn"))
     return dict(absent=sorted(absent), busy=sorted(busy))
 
 
 def retire(db, row):
-    if row.purpose == 'position' and personal_response(row) != 'declined':
+    if row.purpose == 'position' and personal_response(row) not in ('declined', 'withdrawn'):
         from src.app.notifications.models import Notice
         from src.app.users.models.database.models import User
         for uid in db.scalars(select(User.id).where(User.person_id == row.person_id, User.enabled.is_(True))):
@@ -291,36 +303,92 @@ def retire(db, row):
         reply.delivery = 'obsolete'
 
 
-def schedule_changed(db, occurrence, *, cancelled=False):
-    rows = db.scalars(select(DutyAssignment).filter_by(
-        service_series_id=occurrence.series_id, service_original_date=occurrence.original_date
-    ).where(DutyAssignment.purpose.in_(('lineup', 'position')), DutyAssignment.state != 'cancelled')
-        .order_by(DutyAssignment.id).with_for_update()).all()
-    for row in rows:
-        if cancelled:
-            retire(db, row)
-        elif row.purpose == 'lineup':
+def withdraw_departures(db):
+    """Persist withdrawals so rejoining a ministry never revives an old invitation."""
+    from sqlalchemy import and_, func, or_
+    from src.app.events.models.database.models import EventOccurrence as Occurrence
+    today = replies.local_now().date()
+    duty = DutyAssignment
+    query = select(duty).outerjoin(Occurrence, and_(
+        Occurrence.series_id == duty.service_series_id, Occurrence.original_date == duty.service_original_date
+    )).where(duty.state == "published", or_(duty.purpose == "position",
+             and_(duty.group_id.is_not(None), duty.purpose.is_(None))),
+             func.coalesce(Occurrence.moved_to_date, duty.service_original_date, duty.duty_date) >= today
+             ).order_by(duty.id).with_for_update(of=duty)
+    ministries, groups = {}, {}
+    for row in db.scalars(query):
+        if row.person_id:
+            if row.department_id not in ministries:
+                ministries[row.department_id] = set(db.scalars(member_ids(row.department_id)))
+            if row.person_id in ministries[row.department_id] or row.response == "withdrawn":
+                continue
+            records.log(db, row, "Left ministry · " + (personal_response(row) or "pending"))
+            row.response = "withdrawn"
             row.revision += 1
-        elif personal_response(row) != 'declined':
-            row.revision += 1
-            replies.publish_duty(db, row, rescheduled=True)
+            for r in row.replies:
+                r.token_hash = r.destination_hash = None
+                r.delivery = "obsolete"
+        else:
+            key = (row.department_id, row.group_id)
+            if key not in groups:
+                groups[key] = set(db.scalars(replies.assignees(row).with_only_columns(Person.id)))
+            for r in list(row.replies):
+                if r.person_id not in groups[key]:
+                    records.log(db, row, "Left team · " + (r.response or "pending"), r.person_id)
+                    row.replies.remove(r)
 
 
-def check_absence(db, duty, people):
-    from datetime import datetime, time
-    periods = list(db.scalars(select(m.RosterAbsence).where(m.RosterAbsence.person_id.in_(people)))) if people else []
-    if not periods:
+def pause(db, row):
+    """Keep a reviewable proposal while closing all live invitations."""
+    if row.purpose in ("position", "service_leader"):
+        retire(db, row)
         return
+    if row.purpose == "lineup":
+        if not records.read(db, row.id, "draft"):
+            proposal = records.read(db, row.id, "published")
+            for seat in proposal["seats"]:
+                seat.pop("assignment", None)
+            records.save(db, row.id, "draft", proposal)
+        records.save(db, row.id, "published")
+    for r in row.replies:
+        records.log(db, row, "Event removed · " + (r.response or "pending"), r.person_id)
+    replies.clear_invitations(db, row)
+    row.revision += 1
+    row.state = "draft"
+    records.log(db, row, "Event removed · review required")
+
+
+def schedule_changed(db, occurrence, *, cancelled):
+    if not cancelled:
+        return
+    rows = db.scalars(select(DutyAssignment).filter_by(
+        service_series_id=occurrence.series_id, service_original_date=occurrence.original_date,
+        state="published").order_by(DutyAssignment.id).with_for_update()).all()
+    for row in rows:
+        if row.purpose != "service_leader":
+            pause(db, row)
+
+
+def absent_people(db, duty, people, periods=None, event=None):
+    from datetime import datetime, time
+    if periods is None:
+        periods = list(db.scalars(select(m.RosterAbsence).where(m.RosterAbsence.person_id.in_(people)))) if people else []
+    if not periods:
+        return set()
     if duty.duty_date:
         start = datetime.combine(duty.duty_date, duty.start_time or time.min)
         finish = datetime.combine(duty.duty_date, time.max)
     else:
         from src.app.events.daos.eventDAO import EventDAO
         from src.app.events.services.eventService import EventService
-        start, finish = interval(EventService(EventDAO(db)).get_occurrence(
+        start, finish = interval(event or EventService(EventDAO(db)).get_occurrence(
             duty.service_series_id, duty.service_original_date))
-    if any(r.start < finish and r.finish > start for r in periods):
-        raise HTTPException(409, f"Someone is unavailable for {duty.label} on {start.date()}. Review this assignment.")
+    return {r.person_id for r in periods if r.person_id in people and r.start < finish and r.finish > start}
+
+
+def check_absence(db, duty, people):
+    if absent_people(db, duty, people):
+        raise HTTPException(409, f"Someone is unavailable for {duty.label}. Review this assignment.")
 
 
 def snapshot(service, series, since=None, *, only=False):
@@ -357,7 +425,7 @@ def refresh_times(service, previous):
         if previous[r.id] == current:
             continue
         if current is None:
-            retire(db, r)
+            pause(db, r)
         else:
             r.revision += 1
             if r.purpose == 'lineup':

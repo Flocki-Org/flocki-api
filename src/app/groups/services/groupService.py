@@ -98,6 +98,7 @@ class CreateGroup(BaseModel):
     category_id: Optional[int] = None
     department_id: Optional[int] = None
     status: str = "active"
+    rosterable: bool = True
     contact_email: Optional[str] = None
     contact_phone: Optional[str] = None
     leader_person_id: Optional[int] = None
@@ -121,6 +122,7 @@ class UpdateGroup(BaseModel):
     category_id: Optional[int] = None
     department_id: Optional[int] = None
     status: Optional[str] = None
+    rosterable: Optional[bool] = None
     contact_email: Optional[str] = None
     contact_phone: Optional[str] = None
 
@@ -168,6 +170,7 @@ class GroupView(BaseModel):
     category: Optional[GroupCategoryView] = None
     ministry: Optional[MinistryRef] = None
     status: str
+    rosterable: bool = True
     contact_email: Optional[str] = None
     contact_phone: Optional[str] = None
     created_at: Optional[datetime.datetime] = None
@@ -189,6 +192,7 @@ GROUP_COLUMNS = (
     "category_id",
     "department_id",
     "status",
+    "rosterable",
     "contact_email",
     "contact_phone",
 )
@@ -241,6 +245,8 @@ class GroupService:
     def update(self, group_id, payload: UpdateGroup):
         group = self._require_group(group_id)
         data = payload.model_dump(exclude_unset=True)
+        if "rosterable" in data and data["rosterable"] is None:
+            raise HTTPException(422, "Choose whether this group can be rostered")
         if "venue_ids" in data:
             group.venues = self._venue_rows(data["venue_ids"], group)
             group.allow_online_venue = ONLINE_VENUE_ID in data["venue_ids"]
@@ -498,6 +504,7 @@ class GroupService:
             category=self._category(group.category) if group.category else None,
             ministry=MinistryRef(id=group.department.id, name=group.department.name) if group.department else None,
             status=group.status,
+            rosterable=group.rosterable,
             contact_email=group.contact_email,
             contact_phone=group.contact_phone,
             created_at=group.created_at,

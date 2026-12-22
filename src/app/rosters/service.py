@@ -16,6 +16,11 @@ def ministry_groups(department_id):
         Group.status == "active", Group.archived_at.is_(None), link.c.department_id == department_id)
 
 
+def rosterable_groups(department_id):
+    """Only active ministry groups enabled for new roster assignments."""
+    return ministry_groups(department_id).where(Group.rosterable.is_(True))
+
+
 def worship_plan_groups(db):
     """Planner options do not require reading the full group directory."""
     ministry = db.scalar(select(Department).where(Department.ministry_key == WORSHIP, Department.active.is_(True)))
@@ -51,6 +56,8 @@ def published_for_service(db, series_id, original_date):
 
 def personal_response(slot, person_id=None):
     """Read legacy assignee answers, but never treat publication as a reply."""
+    if slot.response == "withdrawn":
+        return "withdrawn"
     pid = person_id or slot.person_id
     for reply in getattr(slot, "replies", ()):
         if reply.person_id == pid:

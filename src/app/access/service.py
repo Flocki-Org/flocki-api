@@ -523,6 +523,8 @@ def check_ministry_roles(db, context):
     if db.info.pop("check_leader_duties", False):
         from src.app.rosters.leading import withdraw_ineligible
         withdraw_ineligible(db)
+        from src.app.rosters.lineups import withdraw_departures
+        withdraw_departures(db)
 
 
 @event.listens_for(Session, "after_rollback")

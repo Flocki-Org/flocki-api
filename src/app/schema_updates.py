@@ -72,6 +72,7 @@ REVISIONS = (
     "047_ministry_task_completion",
     "048_team_lineups",
     "049_roster_records",
+    "050_rosterable_groups",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -104,6 +105,8 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
                 connection.execute(text(
                     "UPDATE ministry_task_columns SET marks_completed = TRUE WHERE lower(trim(name)) = 'done'"
                 ))
+        if "050_rosterable_groups" in pending and not any(c["name"] == "rosterable" for c in inspect(connection).get_columns("groups")):
+            connection.execute(text("ALTER TABLE groups ADD COLUMN rosterable BOOLEAN NOT NULL DEFAULT TRUE"))
         _sync_missing_columns(connection)
         _sync_missing_indexes(connection)
         if "039_notification_recipients" in pending:

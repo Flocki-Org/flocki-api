@@ -457,6 +457,22 @@ def test_staffing_inherits_series_and_date_override(line_up, db, events, monkeyp
     assert adjust("date", "Piano", 3)["Piano"]["needed"] == 3
     assert adjust("date", "Piano", None)["Piano"]["needed"] == 2
 
+    from datetime import datetime, time
+    from src.app.rosters.models import RosterAbsence
+    away = RosterAbsence(person_id=member.person_id, start=datetime.combine(DAY, time.min),
+                         finish=datetime.combine(DAY, time.max))
+    db.add(away)
+    db.commit()
+    def coverage():
+        return {d["label"]: d for d in router.staffing(series.id, DAY, actor, events)[0]["duties"]}
+    affected = coverage()
+    for label in ("Piano", "Worship Team"):
+        assert affected[label]["needs_cover"] and affected[label]["confirmed"] == 0
+        assert affected[label]["assigned"] == 1
+    db.delete(away)
+    db.commit()
+    assert coverage()["Piano"]["confirmed"] == 1
+
 
 def test_invalid_batch_rolls_back_earlier_dates(line_up, db, events, monkeypatch):
     from src.app.rosters import router
@@ -525,4 +541,188 @@ def test_declined_position_alerts_coordinator(line_up, db, events):
     data = lineups.apply(db, mid, series.id, DAY, change)
     row = db.get(DutyAssignment, data["live"][0]["assignment"])
     replies.record(db, row, member.person_id, "declined")
-    assert db.query(Notice).filter_by(user_id=user.id, kind="roster_decline", target_id=row.id).count() == 1
+    from src.app.notifications.router import inbox
+    from src.app.notifications.models import now
+    note = db.query(Notice).filter_by(user_id=user.id, kind="roster_decline", target_id=row.id).one()
+    assert inbox(before=None, limit=20, actor=user, service=events)["items"]
+    note.read_at = now()
+    db.commit()
+    replies.record(db, row, member.person_id, "accepted")
+    replies.record(db, row, member.person_id, "declined")
+    assert note.read_at is None
+
+
+def test_non_rosterable_group_keeps_membership_and_published_assignment(db, events):
+    from fastapi import HTTPException
+    from src.app.rosters import lineups, router
+    from src.app.rosters.service import ministry_groups, rosterable_groups
+
+    team, container = worship_groups(db, "Team A", "Full Worship")
+    mid = team.department_id
+    ministry = db.get(Department, mid)
+    ministry.roster_enabled = True
+    series = _sunday_service(events, db)
+    member = Person(first_name="Sam")
+    db.add(member)
+    db.flush()
+    db.add_all([GroupMembership(group_id=g.id, person_id=member.id, status="active")
+                for g in (team, container)])
+    db.flush()
+    config = lineups.configure(db, mid, lineups.Settings(
+        positions=[dict(name="Piano", people=[member.id])],
+        templates=[dict(team=container.id, seats=[dict(position="Piano", person_id=member.id)])],
+    ))
+    published = lineups.apply(db, mid, series.id, DAY, lineups.Change(
+        team=container.id, seats=config.templates[0].seats, revision=0, publish=True))
+    container.rosterable = False
+    db.commit()
+
+    assert set(db.scalars(ministry_groups(mid))) == {team.id, container.id}
+    assert list(db.scalars(rosterable_groups(mid))) == [team.id]
+    assert lineups.settings(db, mid).templates[0].team == container.id
+    with pytest.raises(HTTPException, match="enabled for rostering"):
+        lineups.apply(db, mid, series.id, NEXT, lineups.Change(
+            team=container.id, seats=config.templates[0].seats, revision=0))
+    with pytest.raises(HTTPException, match="enabled for rostering"):
+        router.valid_choice(events, ministry, router.DutyInput(
+            label="Worship Team", group_id=container.id,
+            service_series_id=series.id, service_original_date=NEXT))
+    assert db.get(DutyAssignment, published["id"]).state == "published"
+    assert events.get_plan(series.id, DAY).rostered_worship_team.id == container.id
+    container.rosterable = True
+    db.commit()
+    assert container.id in db.scalars(rosterable_groups(mid))
+
+
+def test_disabled_team_not_selectable_on_plan(line_up, db, events):
+    mid, team, container, _, change = line_up
+    series = _sunday_service(events, db)
+    container.rosterable = False
+    db.commit()
+    assert [g.id for g in events.get_plan(series.id, DAY).worship_team_options] == [team.id]
+    with pytest.raises(InvalidEventException):
+        events.save_plan(series.id, DAY, PlanInput(worship_team_group_id=container.id, items=[SONG]))
+    with pytest.raises(InvalidEventException):
+        events.save_plan(series.id, DAY, PlanInput(items=[dict(SONG, assigned_group_id=container.id)]))
+
+
+def test_rejoining_does_not_restore_confirmation(line_up, db, events, monkeypatch):
+    from datetime import datetime
+    from src.app.rosters import lineups, replies
+    monkeypatch.setattr(replies, "local_now", lambda: datetime(2026, 10, 30))
+    mid, team, _, member, change = line_up
+    series = _sunday_service(events, db)
+    data = lineups.apply(db, mid, series.id, DAY, change)
+    slot = db.get(DutyAssignment, data["live"][0]["assignment"])
+    replies.record(db, slot, member.person_id, "accepted")
+    member.status = "inactive"
+    db.commit()
+    member.status = "active"
+    db.commit()
+    info = lineups.describe(db, db.get(DutyAssignment, data["id"]))
+    assert info["live"][0]["response"] == "withdrawn"
+    assert info["seats"][0]["person_id"] is None
+    change.revision, change.responses = info["revision"], {slot.id: "withdrawn"}
+    updated = lineups.apply(db, mid, series.id, DAY, change)
+    assert updated["live"][0]["assignment"] != slot.id
+    assert updated["live"][0]["response"] is None
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_reinstating_event_requires_review(line_up, db, events, cancel):
+    from src.app.rosters import lineups, replies
+    from src.app.events.models.events import RecurrenceInput
+    mid, team, _, member, change = line_up
+    series = _sunday_service(events, db)
+    data = lineups.apply(db, mid, series.id, NEXT, change)
+    slot = db.get(DutyAssignment, data["live"][0]["assignment"])
+    replies.record(db, slot, member.person_id, "accepted")
+    single = duty(db, series, mid, target=NEXT, person=db.get(Person, member.person_id), state="draft")
+    replies.publish_duty(db, single)
+    replies.record(db, single, member.person_id, "accepted")
+    if cancel:
+        events.cancel_occurrence(series.id, NEXT)
+        events.restore_occurrence(series.id, NEXT)
+    else:
+        for step in (2, 1):
+            rule = RecurrenceInput(frequency="weekly", interval=step, weekdays=["SU"])
+            events.update_occurrence(series.id, DAY, UpdateOccurrence(scope="all", recurrence=rule))
+    assert slot.state == "cancelled"
+    assert single.state == "draft" and not single.replies
+    parent = db.get(DutyAssignment, data["id"])
+    sheet = lineups.describe(db, parent)
+    assert parent.state == "draft" and sheet["draft"] and not sheet["live"]
+    assert sheet["seats"][0]["person_id"] == member.person_id
+
+
+def test_team_conflicts_and_live_membership_counts(line_up, db, events):
+    from src.app.rosters import lineups, replies
+    mid, team, _, member, change = line_up
+    series = _sunday_service(events, db)
+    row = duty(db, series, mid, group=team, state="draft")
+    replies.publish_duty(db, row)
+    replies.record(db, row, member.person_id, "accepted")
+    assert replies.group_status(db, row, set()) == (True, False)
+    assert replies.group_status(db, row, {member.person_id}) == (False, True)
+    other = _sunday_service(events, db, title="Concurrent event")
+    assert member.person_id in lineups.conflicts(events, events.get_occurrence(other.id, DAY), mid)["busy"]
+    person = Person(first_name="New")
+    db.add(person)
+    db.flush()
+    db.add(GroupMembership(group_id=team.id, person_id=person.id, status="active"))
+    db.commit()
+    assert replies.group_status(db, row, set()) == (False, False)
+
+
+def test_time_away_after_invitation_and_targeted_retry(line_up, db, events, monkeypatch):
+    from datetime import datetime, time
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from src.app.rosters import delivery, lineups, replies, router
+    monkeypatch.setattr(replies, "local_now", lambda: datetime(2026, 10, 30))
+    mid, a, b, member, change = line_up
+    monkeypatch.setattr(router, "require_roster", lambda *args, **kw: (db.get(Department, mid), True))
+    series = _sunday_service(events, db)
+    data = lineups.apply(db, mid, series.id, DAY, change)
+    slot = db.get(DutyAssignment, data["live"][0]["assignment"])
+    actor = SimpleNamespace(person_id=member.person_id)
+    away = router.add_absence(router.AbsenceInput(start=datetime.combine(DAY, time.min),
+                             finish=datetime.combine(DAY, time.max)), actor, events)
+    assert away["conflicts"][0]["id"] == slot.id
+    assert replies.my_assignments(events, actor, 0)["assignments"][0]["unavailable"]
+    assert delivery.prepare(db, slot.replies[0]) is None
+    with pytest.raises(HTTPException):
+        replies.record(db, slot, member.person_id, "accepted")
+    slot.replies[0].delivery = "failed"
+    db.commit()
+    with pytest.raises(HTTPException):
+        router.remind(mid, slot.id, member.person_id, actor, events)
+    router.remove_absence(away["id"], actor, events)
+    assert router.remind(mid, slot.id, member.person_id, actor, events)["queued"]
+    with pytest.raises(HTTPException):
+        router.remind(mid, slot.id, member.person_id, actor, events)
+    replies.record(db, slot, member.person_id, "accepted")
+    with pytest.raises(HTTPException):
+        router.remind(mid, slot.id, member.person_id, actor, events)
+
+
+def test_bulk_review_checks_each_date_before_acknowledgement(line_up, db, events, monkeypatch):
+    from src.app.rosters import lineups, router
+    from fastapi import HTTPException
+    mid, team, _, member, change = line_up
+    monkeypatch.setattr(router, "require_roster", lambda *args, **kw: (db.get(Department, mid), True))
+    series = _sunday_service(events, db)
+    change.publish = False
+    config = lineups.settings(db, mid)
+    config.positions.append(lineups.Capability(name="Vocals", people=[member.person_id]))
+    lineups.configure(db, mid, config)
+    change.seats.append(lineups.Seat(position="Vocals", person_id=member.person_id))
+    result = lineups.apply(db, mid, series.id, DAY, change)
+    assert router.review_lineups(mid, [result["id"]], None, events) == [
+        dict(id=result["id"], busy=[], absent=[])]
+    update = router.DatedChange(series=series.id, day=DAY, **change.model_dump())
+    update.publish, update.revision = True, result["revision"]
+    with pytest.raises(HTTPException, match="multiple positions"):
+        router.batch_lineups(mid, [update], None, events)
+    update.acknowledged = [member.person_id]
+    assert len(router.batch_lineups(mid, [update], None, events)[0]["live"]) == 2

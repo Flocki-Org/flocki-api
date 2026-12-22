@@ -5,7 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi_pagination import Page
 from sqlalchemy import select
 
-from src.app.access.directory import groups_lookup, people_lookup
+from src.app.access.directory import people_lookup
+from src.app.groups.models.database.models import Group
 from src.app.events.models.database.models import NamedServiceTemplate
 from src.app.events.models.events import NamedTemplateSummary, NamedTemplateView
 from src.app.events.permissions import plan_capabilities, require_permission, require_plan
@@ -42,7 +43,7 @@ def planning_people(series_id: int, original_date: date, response: Response,
 def planning_groups(series_id: int, original_date: date, response: Response,
                     actor=Depends(get_current_user), service: EventService = Depends(EventService)):
     db = _editable(service, actor, series_id, original_date)
-    return groups_lookup(response, db)
+    return _scheduled_groups(response, db)
 
 
 @router.get(PREFIX + "/templates", response_model=list[NamedTemplateSummary])
@@ -98,7 +99,7 @@ def template_people(response: Response, full_name: str = Query(min_length=2, max
 
 @router.get(TEMPLATE_PICKERS + "/groups")
 def template_groups(response: Response, db=Depends(editable_template)):
-    return groups_lookup(response, db)
+    return _scheduled_groups(response, db)
 
 
 @router.get(TEMPLATE_PICKERS + "/songs", response_model=Page[PlanningSong])
@@ -106,3 +107,11 @@ def template_songs(search: str = Query("", max_length=MAX_QUERY), page: int = Qu
                    page_size: int = Query(15, ge=1, le=30), db=Depends(editable_template),
                    dao: SongDAO = Depends(SongDAO)):
     return _search(dao, search, page, page_size)
+
+
+def _scheduled_groups(response, db):
+    response.headers["Cache-Control"] = "private, no-store"
+    query = select(Group.id, Group.name).where(
+        Group.archived_at.is_(None), Group.status == "active", Group.rosterable.is_(True)
+    ).order_by(Group.name, Group.id).limit(300)
+    return {"items": [dict(row._mapping) for row in db.execute(query)]}

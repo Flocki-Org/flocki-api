@@ -67,6 +67,9 @@ def prepare(db, job):
     if not context or job.response:
         return None
     slot, person, info = context
+    from src.app.rosters.lineups import absent_people
+    if absent_people(db, slot, [person.id]):
+        return None
     account = db.scalar(select(User).where(User.person_id == person.id))
     from src.app.rosters.lineups import serving_team
     group_id = serving_team(db, slot) if slot.purpose == "position" else slot.group_id
