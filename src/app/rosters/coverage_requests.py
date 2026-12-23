@@ -4,7 +4,7 @@ from sqlalchemy import select
 
 from src.app.departments.models.database.models import Department
 from src.app.departments.organisation import affiliations
-from src.app.events.models.database.models import CoverageRequest
+from src.app.events.models.database.models import CoverageRequest, EventOccurrence
 from src.app.notifications.models import Notice
 from src.app.rosters.models import DutyAssignment, RosterOmission
 from src.app.users.models.database.models import User
@@ -62,10 +62,16 @@ def request_coverage(service, actor, series_id, original_date, ministry_id):
         require_plan(db, actor, plan, "services.finalise")
     if plan.occurrence.status == "cancelled":
         raise HTTPException(409, "This service is cancelled")
-    series = service._require_series(series_id)
-    # Lock the exact occurrence and recheck the live roster after taking the lock.
-    occurrence = service._materialise(series, original_date, commit=False)
-    db.flush()
+    # A recurring service may not have been materialized yet. Insert with a
+    # uniqueness-safe upsert so concurrent requests don't race to create it.
+    if plan.occurrence.id is None:
+        from sqlalchemy.dialects.postgresql import insert as postgres_insert
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+        insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else postgres_insert
+        db.execute(insert(EventOccurrence).values(
+            series_id=series_id, original_date=original_date, status="scheduled"
+        ).on_conflict_do_nothing(index_elements=["series_id", "original_date"]))
+    occurrence = service.dao.get_occurrence(series_id, original_date)
     occurrence = lock_occurrence(db, occurrence)
     plan = service.get_plan(series_id, original_date)
     require_plan(db, actor, plan, "services.edit")
@@ -108,7 +114,6 @@ def resolve_notice(db, actor, service, request_id):
     request = db.get(CoverageRequest, request_id)
     if not request:
         return None
-    from src.app.events.models.database.models import EventOccurrence
     occurrence = db.get(EventOccurrence, request.occurrence_id)
     if not occurrence:
         return None
