@@ -230,6 +230,7 @@ class ServicePlanItem(Base):
     assigned_group_id = Column(Integer, ForeignKey("groups.id", ondelete="SET NULL"))
     assigned_group = relationship("Group")
     skip_worship_team_default = Column(Boolean, default=False)
+    skip_leader_default = Column(Boolean, default=False)
     __table_args__ = (
         Index("ix_service_plan_items_series", "series_id"),
         Index("ix_service_plan_items_occurrence", "occurrence_id"),

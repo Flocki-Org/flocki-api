@@ -1,7 +1,7 @@
 """Default selected running-order items to the rostered service leader."""
 
-LEADER_ITEM_TYPES = frozenset({"reading", "notices", "communion", "offering"})
-LEADER_ITEM_TITLES = frozenset({"call to worship", "corporate prayer"})
+LEADER_ITEM_TYPES = frozenset({"reading", "prayer", "notices", "communion", "offering"})
+LEADER_ITEM_TITLES = frozenset({"call to worship"})
 
 
 def _title(item):
@@ -28,6 +28,8 @@ def apply_service_leader_defaults(items, leader_id, *, person_name=None):
         return False
     changed = False
     for item in items:
+        if getattr(item, "skip_leader_default", False):
+            continue
         if not defaults_to_service_leader(item) or not item_unassigned(item):
             continue
         item.person_id = leader_id
