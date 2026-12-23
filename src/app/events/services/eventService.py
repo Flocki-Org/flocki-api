@@ -9,6 +9,7 @@ from src.app.venues.service import (
     BUILTINS, CHURCH_VENUE_ID, ONLINE_VENUE_ID, allowed_for_group, church_venue, online_venue, venue_view,
 )
 from src.app.events import ministry_links, recurrence
+from src.app.events.leader_defaults import apply_service_leader_defaults
 from src.app.events.plan_layout import scheduled_minutes
 from src.app.events.daos.eventDAO import EventDAO
 from src.app.events.models.database import models
@@ -613,7 +614,20 @@ class EventService:
         series = self._require_series(series_id)
         self._require_order_of_service(series)
         occurrence = self._existing_or_scheduled(series, original_date)
+        self._persist_leader_defaults(occurrence)
         return self._plan_view(series, original_date, occurrence)
+
+    def _persist_leader_defaults(self, occurrence):
+        if (
+            occurrence is None
+            or not occurrence.plan_initialised
+            or not occurrence.service_leader_id
+            or occurrence.status == "cancelled"
+        ):
+            return
+        items = self.dao.occurrence_items(occurrence.id)
+        if apply_service_leader_defaults(items, occurrence.service_leader_id):
+            self.dao.save()
 
     def fill_published_reader(self, series_id, original_date):
         """Persist a safe singleton match when publishing a roster, without rewriting the plan."""
@@ -726,6 +740,8 @@ class EventService:
                 slot = preaching_slot(self.dao.db, series.id, original_date)
                 if slot:
                     sermon.person_id = slot.person_id
+        if occurrence.status != "cancelled":
+            apply_service_leader_defaults(payload.items, occurrence.service_leader_id)
         self._check_plan_groups(payload.items, previous_rows)
         new_items = [self._new_item(item) for item in payload.items]
         sync_plan_sermons(self.dao.db, occurrence, payload.items, new_items, actor, full_editor=full_editor)
@@ -961,6 +977,8 @@ class EventService:
                 cursor += datetime.timedelta(minutes=minutes)
             item_views.append(item_view)
         leader = self.dao.db.get(Person, occurrence.service_leader_id) if occurrence and occurrence.service_leader_id else None
+        if leader and view.status != "cancelled":
+            apply_service_leader_defaults(item_views, leader.id, person_name=_person_name(leader))
         from src.app.rosters import leading
         ministry = leading.ministry(self.dao.db)
         slot = next((d for d in duties if d.purpose == leading.PURPOSE), None)

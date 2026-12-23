@@ -148,6 +148,12 @@ def set_leader(db, occ, slot, pid):
             notify(db, slot)
     occ.service_leader_id = pid
     occ.service_leader_slot_id = slot.id if slot and slot.state != "cancelled" else None
+    if pid:
+        from src.app.events.leader_defaults import apply_service_leader_defaults
+        from src.app.events.models.database.models import ServicePlanItem
+
+        items = db.scalars(select(ServicePlanItem).where(ServicePlanItem.occurrence_id == occ.id)).all()
+        apply_service_leader_defaults(items, pid)
 
 
 def reconcile(db, slot):
