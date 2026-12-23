@@ -33,7 +33,7 @@ def duty(db, series, ministry_id, *, target=DAY, group=None, person=None, state=
     return slot
 
 
-def test_roster_follows_exact_moved_occurrence_and_defaults_only_unassigned_song_rows(db, events):
+def test_roster_follows_exact_moved_occurrence_and_owns_song_team(db, events):
     team, other = worship_groups(db, "Morning band", "Alternate band")
     ministry = db.get(Department, team.department_id)
     ministry.roster_enabled = True
@@ -50,9 +50,9 @@ def test_roster_follows_exact_moved_occurrence_and_defaults_only_unassigned_song
 
     plan = events.get_plan(series.id, DAY)
     assert plan.occurrence.date == moved_day
-    assert plan.rostered_worship_team.id == team.id and plan.worship_team_group_id is None
+    assert plan.rostered_worship_team.id == team.id and plan.worship_team_group_id == team.id
     assert plan.effective_worship_team_group_id == team.id
-    assert [i.effective_group_id for i in plan.items] == [team.id, other.id, None, None]
+    assert [i.effective_group_id for i in plan.items] == [team.id, team.id, team.id, None]
     assert events.get_plan(another_series.id, DAY).rostered_worship_team.id == other.id
     assert events.get_plan(series.id, NEXT).rostered_worship_team is None
     events.cancel_occurrence(series.id, DAY)
@@ -96,7 +96,7 @@ def test_eligible_roster_team_requires_active_membership_and_one_distinct_accept
     assert events.get_plan(series.id, DAY).worship_team_options == []
 
 
-def test_manual_override_leaves_roster_untouched_and_finalisation_freezes_inherited_team(db, events):
+def test_plan_cannot_override_roster_and_final_plan_follows_current_team(db, events):
     team, other = worship_groups(db, "Band A", "Band B")
     db.get(Department, team.department_id).roster_enabled = True
     series = _sunday_service(events, db)
@@ -106,11 +106,11 @@ def test_manual_override_leaves_roster_untouched_and_finalisation_freezes_inheri
     rows = [{**SONG, "assignment_response": response}]
     plan = events.save_plan(series.id, DAY, PlanInput(items=rows))
     assert plan.items[0].assignment_response.status == "confirmed"
-    assert plan.worship_team_group_id is None and plan.effective_worship_team_group_id == team.id
+    assert plan.worship_team_group_id == team.id and plan.effective_worship_team_group_id == team.id
     plan = events.save_plan(series.id, DAY, PlanInput(worship_team_group_id=other.id, items=rows))
-    assert plan.worship_team_group_id == other.id
+    assert plan.worship_team_group_id == team.id
     assert plan.rostered_worship_team.id == team.id
-    assert plan.items[0].effective_group_id == other.id and plan.items[0].assignment_response is None
+    assert plan.items[0].effective_group_id == team.id
     plan = events.save_plan(series.id, DAY, PlanInput(status="final", worship_team_group_id=None, items=rows))
     assert plan.worship_team_group_id == team.id
     assert plan.items[0].assignment_response.status == "confirmed"
@@ -118,15 +118,15 @@ def test_manual_override_leaves_roster_untouched_and_finalisation_freezes_inheri
     slot.group_id = other.id
     db.commit()
     plan = events.get_plan(series.id, DAY)
-    assert plan.effective_worship_team_group_id == team.id and plan.rostered_worship_team.id == other.id
-    assert plan.items[0].effective_group_id == team.id
+    assert plan.effective_worship_team_group_id == other.id and plan.rostered_worship_team.id == other.id
+    assert plan.items[0].effective_group_id == other.id
     # Explicitly following the roster again will snapshot the replacement, not edit the duty.
     plan = events.save_plan(series.id, DAY, PlanInput(status="final", worship_team_group_id=None, items=rows))
     assert plan.worship_team_group_id == other.id and slot.group_id == other.id
     assert plan.items[0].assignment_response is None
 
 
-def test_existing_final_without_team_stays_unassigned_if_roster_is_added_later(db, events):
+def test_existing_final_follows_roster_added_later(db, events):
     [team] = worship_groups(db, "Band A")
     db.get(Department, team.department_id).roster_enabled = True
     series = _sunday_service(events, db)
@@ -135,9 +135,9 @@ def test_existing_final_without_team_stays_unassigned_if_roster_is_added_later(d
     db.commit()
     result = events.get_plan(series.id, DAY)
     assert result.rostered_worship_team.id == team.id
-    assert result.effective_worship_team_group_id is None
+    assert result.effective_worship_team_group_id == team.id
     unchanged = events.save_plan(series.id, DAY, PlanInput(status="final", worship_team_group_id=None, items=[SONG]))
-    assert unchanged.effective_worship_team_group_id is None
+    assert unchanged.effective_worship_team_group_id == team.id
     explicit = events.save_plan(series.id, DAY, PlanInput(status="final", worship_team_group_id=team.id, items=[SONG]))
     assert explicit.effective_worship_team_group_id == team.id
 
@@ -168,7 +168,7 @@ def test_reject_outside_or_archived_groups_but_preserve_legacy_selection_until_r
     assert events.get_plan(series.id, DAY).worship_team_group_id == linked.id
 
 
-def test_plan_endpoint_scopes_options_to_editors_without_granting_roster_based_draft_access(db, events, actor_factory):
+def test_plan_endpoint_locks_team_even_for_editors_and_rostered_member_can_view(db, events, actor_factory):
     team, other = worship_groups(db, "Band A", "Band B")
     db.get(Department, team.department_id).roster_enabled = True
     series = _sunday_service(events, db)
@@ -191,10 +191,10 @@ def test_plan_endpoint_scopes_options_to_editors_without_granting_roster_based_d
     client = as_actor(editor)
     result = client.get(endpoint)
     assert result.status_code == 200, result.text
-    assert result.json()["worship_team_options"] == [{"id": team.id, "name": "Band A"}, {"id": other.id, "name": "Band B"}]
+    assert result.json()["worship_team_options"] == []
     assert result.json()["effective_worship_team_group_id"] == team.id
     reader_client = as_actor(member)
-    assert reader_client.get(endpoint).status_code == 403
+    assert reader_client.get(endpoint).status_code == 200
     final = client.request("PUT", endpoint, json={"status": "final", "items": [SONG]})
     assert final.status_code == 200 and final.json()["worship_team_group_id"] == team.id
     readonly = reader_client.get(endpoint)

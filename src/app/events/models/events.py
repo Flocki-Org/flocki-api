@@ -453,7 +453,29 @@ class WorshipTeamOption(BaseModel):
     name: str
 
 
+class CoverageDuty(BaseModel):
+    label: str
+    names: List[str] = Field(default_factory=list)
+    assigned: int
+    confirmed: int
+    optional: int
+    needed: int
+    needs_cover: bool
+
+
+class CoverageView(BaseModel):
+    ministry_id: int
+    ministry_key: Optional[str] = None
+    name: str
+    state: Literal["unassigned", "cover", "rostered", "not_required"]
+    requested: bool = False
+    duties: List[CoverageDuty] = Field(default_factory=list)
+    can_request: bool = False
+    can_open_roster: bool = False
+
+
 class PlanView(BaseModel):
+    roster_coverage: List[CoverageView] = Field(default_factory=list)
     leading_ministry_id: Optional[int] = None
     leading_roster: bool = False
     leader_reply: Optional[str] = None

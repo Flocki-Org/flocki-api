@@ -291,6 +291,7 @@ def _service_reader_context(service, actor, series_id, original_date, item_id, s
     slot = db.scalar(slot_query)
     if not slot or not slot.person_id:
         raise HTTPException(409, "This rostered reading is no longer available")
+    require_roster(db, actor, slot.department_id, write=True)
     occurrence = service.dao.get_occurrence(series_id, original_date)
     if occurrence is None:
         raise HTTPException(409, "The service changed. Reload and try again.")

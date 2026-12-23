@@ -139,7 +139,20 @@ def plan_capabilities(db, actor, plan):
     can_edit_songs = can_edit or (plan.status == "draft" and (
         "global" in scopes or plan.worship_team_group_id in groups
     ))
+    from src.app.rosters.router import require_roster
+    coverage = []
+    for entry in plan.roster_coverage:
+        try:
+            require_roster(db, actor, entry.ministry_id)
+            can_open = True
+        except HTTPException:
+            can_open = False
+        coverage.append(entry.model_copy(update={
+            "can_open_roster": can_open,
+            "can_request": can_edit and not entry.requested and entry.state in ("unassigned", "cover"),
+        }))
     return plan.model_copy(update={
+        "roster_coverage": coverage,
         "can_edit": can_edit,
         "can_assign_leader": bool(plan.leading_ministry_id and can_assign(db, actor, plan.leading_ministry_id)),
         "worship_team_options": plan.worship_team_options if can_edit else [],

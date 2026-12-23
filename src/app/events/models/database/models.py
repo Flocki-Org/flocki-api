@@ -177,6 +177,16 @@ class EventOccurrence(Base):
 
 
 
+class CoverageRequest(Base):
+    __tablename__ = "roster_coverage_requests"
+    id = Column(Integer, primary_key=True)
+    occurrence_id = Column(Integer, ForeignKey("event_occurrences.id", ondelete="CASCADE"), nullable=False)
+    department_id = Column(Integer, ForeignKey("ministries.id", ondelete="CASCADE"), nullable=False)
+    requester_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at = Column(DateTime, default=_naive_utcnow, nullable=False)
+    __table_args__ = (Index("ux_roster_coverage_occurrence_ministry", "occurrence_id", "department_id", unique=True),)
+
+
 class MinistryRosterSettings(Base):
     """A designated ordinary group for each ministry roster."""
 

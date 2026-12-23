@@ -804,8 +804,8 @@ def test_roster_published_months_ahead_autolinks_first_draft(events, db):
     assert plan.items[1].person_id == reader.id and plan.items[1].roster_assignment_id == slot.id
 
     manual = events.save_plan(series.id, day, PlanInput(items=[PlanItemInput(item_type="corporate_reading", person_name="Guest")]))
-    assert manual.items[0].person_name == "Guest"
-    assert manual.items[0].roster_assignment_id is None
+    assert manual.items[0].person_id == reader.id
+    assert manual.items[0].roster_assignment_id == slot.id
 
     multi = events.save_plan(series.id, day, PlanInput(items=[
         PlanItemInput(item_type="corporate_reading"), PlanItemInput(item_type="corporate_reading"),
@@ -837,7 +837,7 @@ def test_roster_published_months_ahead_autolinks_first_draft(events, db):
     assert not after.roster_duties
 
 
-def test_final_plan_new_reading_uses_roster_and_reassignment_is_explicit(events, db):
+def test_final_plan_new_reading_uses_live_roster(events, db):
     from src.app.departments.models.database.models import Department
     from src.app.events.models.events import OccurrencePlanItemInput
     from src.app.rosters.models import DutyAssignment
@@ -867,10 +867,10 @@ def test_final_plan_new_reading_uses_roster_and_reassignment_is_explicit(events,
     slot.person_id = substitute.id
     db.commit()
     after = events.get_plan(series.id, day)
-    assert after.items[1].person_id == reader.id
+    assert after.items[1].person_id == substitute.id
     assert after.roster_duties[0].person_id == substitute.id
     keep = OccurrencePlanItemInput(item_type="corporate_reading", person_id=reader.id, roster_assignment_id=slot.id)
-    assert events.save_plan(series.id, day, PlanInput(status="final", items=[keep])).items[0].person_id == reader.id
+    assert events.save_plan(series.id, day, PlanInput(status="final", items=[keep])).items[0].person_id == substitute.id
     switch = keep.model_copy(update={"person_id": substitute.id})
     replaced = events.save_plan(series.id, day, PlanInput(status="final", items=[switch]))
     assert replaced.status == "final"
@@ -970,7 +970,7 @@ def test_quick_reading_entry_saves_only_complete_batches_and_preserves_existing_
     assert len(list(db.scalars(select(DutyAssignment)))) == 2
 
 
-def test_service_leader_replaces_linked_final_reader_without_ministry_write_scope(events, db):
+def test_service_leader_cannot_replace_linked_final_reader_without_ministry_write_scope(events, db):
     from types import SimpleNamespace
     from fastapi import HTTPException
     from sqlalchemy import select
@@ -1011,37 +1011,18 @@ def test_service_leader_replaces_linked_final_reader_without_ministry_write_scop
         PlanItemInput(item_type="prayer", title="Prayer for the congregation"),
     ]))
     item_id = plan.items[0].id
-    options = router.service_reader_options(series.id, day, item_id, slot.id, actor, events)
-    assert {p["id"] for p in options["people"]} == {reader.id, other.id}
-    with pytest.raises(HTTPException) as e:
-        router.service_reader_options(series.id, day, item_id, slot.id, SimpleNamespace(user_id=None, person_id=guest.id), events)
-    assert e.value.status_code == 403
-    with pytest.raises(HTTPException) as e:
-        router.service_reader_options(series.id, day, plan.items[1].id, slot.id, actor, events)
-    assert e.value.status_code == 409
-    with pytest.raises(HTTPException) as e:
+    with pytest.raises(HTTPException) as denied:
+        router.service_reader_options(series.id, day, item_id, slot.id, actor, events)
+    assert denied.value.status_code == 403
+    with pytest.raises(HTTPException) as denied:
         router.replace_service_reader(series.id, day, item_id, slot.id,
-                                      router.ReaderReplacement(revision=options["revision"], person_id=guest.id), actor, events)
-    assert e.value.status_code == 422
-    updated = router.replace_service_reader(series.id, day, item_id, slot.id,
-                                            router.ReaderReplacement(revision=options["revision"], person_id=other.id), actor, events)
-    assert updated.status == "final"
-    assert updated.items[0].id == item_id
-    assert updated.items[0].person_display_name == "Daniel Reader"
-    assert updated.items[1].id == plan.items[1].id
-    assert slot.person_id == other.id and slot.state == "published" and slot.response_source is None and slot.response is None
-    with pytest.raises(HTTPException) as e:
-        router.replace_service_reader(series.id, day, item_id, slot.id,
-                                      router.ReaderReplacement(revision=options["revision"], person_id=reader.id), actor, events)
-    assert e.value.status_code == 409
-
-    # A one-service substitute needs neither membership nor a roster update.
+                                      router.ReaderReplacement(revision=slot.revision, person_id=other.id), actor, events)
+    assert denied.value.status_code == 403
     saved = events.save_plan(series.id, day, PlanInput(status="final", items=[
         OccurrencePlanItemInput(item_type="corporate_reading", person_id=guest.id),
     ]), actor=actor, authorize=True)
-    assert saved.items[0].person_id == guest.id and saved.items[0].roster_assignment_id is None
-    assert events.get_plan(series.id, day).items[0].person_id == guest.id
-    assert slot.person_id == other.id
+    assert saved.items[0].person_id == reader.id and saved.items[0].roster_assignment_id == slot.id
+    assert slot.person_id == reader.id and slot.revision == 1
 
 
 def test_service_plan_sections_and_simultaneous_song_survive_copy_and_save(db, events):
@@ -1084,7 +1065,7 @@ def test_layout_rejects_split_sections_and_misdirected_songs():
                                                   {"item_type": "prayer", "during_item_key": "a"}])
 
 
-def test_preaching_roster_defaults_on_the_right_service_and_only_syncs_on_final(db, events):
+def test_preaching_roster_owns_assignment_on_the_right_service_even_when_finalised(db, events):
     from fastapi import HTTPException
     from src.app.departments.models.database.models import Department, DepartmentPerson
     from src.app.events.models.events import OccurrencePlanItemInput
@@ -1117,24 +1098,17 @@ def test_preaching_roster_defaults_on_the_right_service_and_only_syncs_on_final(
     revised = OccurrencePlanItemInput(item_type="sermon", title=row.title, person_id=sam.id,
                                      sermon_id=row.sermon_id, sermon_revision=row.sermon_revision)
     draft = events.save_plan(service.id, day, PlanInput(items=[revised]))
-    assert draft.items[0].person_id == sam.id and draft.rostered_preacher.person_id == anna.id
-    assert slot.person_id == anna.id and slot.revision == 1
-
-    command = dict(status="final", items=[draft.items[0].model_dump()])
-    with pytest.raises(HTTPException) as conflict:
-        events.save_plan(service.id, day, PlanInput(**command, preaching_roster_version={"assignment_id": slot.id, "revision": 2}))
-    assert conflict.value.status_code == 409
-    db.rollback()
+    assert draft.items[0].person_id == anna.id and draft.rostered_preacher.person_id == anna.id
+    command = dict(status="final", items=[revised.model_dump()])
     done = events.save_plan(service.id, day, PlanInput(**command, preaching_roster_version={"assignment_id": slot.id, "revision": 1}))
-    assert done.status == "final" and done.rostered_preacher.person_id == sam.id
-    assert slot.revision == 2 and slot.response_source is None and slot.response is None
+    assert done.status == "final" and done.rostered_preacher.person_id == anna.id
+    assert slot.person_id == anna.id and slot.revision == 1
     assert evening.person_id == sam.id and evening.revision == 1
     guest = done.items[0].model_dump()
     guest.update(person_id=outsider.id, person_name=None)
-    plan = events.save_plan(service.id, day, PlanInput(status="final", items=[guest],
-                            preaching_roster_version={"assignment_id": slot.id, "revision": 2}))
-    assert plan.items[0].person_id == outsider.id and plan.rostered_preacher.person_id == sam.id
-    assert slot.revision == 2
+    plan = events.save_plan(service.id, day, PlanInput(status="final", items=[guest]))
+    assert plan.items[0].person_id == anna.id and plan.rostered_preacher.person_id == anna.id
+    assert slot.revision == 1
 
 
 def test_preaching_roster_does_not_guess_when_multiple_are_published(db, events):

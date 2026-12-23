@@ -400,6 +400,9 @@ def assign_service_leader(series_id: int, original_date: datetime.date, payload:
     if not department or not leading.can_assign(db, current_user, department.id):
         forbid()
     require_plan(db, current_user, _handle(service.get_plan, series_id, original_date))
+    if department.roster_enabled:
+        from src.app.rosters.router import require_roster
+        require_roster(db, current_user, department.id, write=True)
     return _handle(leading.change, service, department, series_id, original_date, payload)
 
 
@@ -438,6 +441,14 @@ def get_plan(series_id: int, original_date: datetime.date, service: EventService
 def save_plan(series_id: int, original_date: datetime.date, payload: PlanInput,
               service: EventService = Depends(EventService), current_user=Depends(get_sermon_actor)):
     plan = _handle(service.save_plan, series_id, original_date, payload, current_user, authorize=True)
+    return plan_capabilities(service.dao.db, current_user, plan)
+
+
+@router.post("/events/occurrences/{series_id}/{original_date}/plan/coverage/{ministry_id}", response_model=PlanView)
+def request_plan_coverage(series_id: int, original_date: datetime.date, ministry_id: int,
+                          service: EventService = Depends(EventService), current_user=Depends(get_sermon_actor)):
+    from src.app.rosters.coverage_requests import request_coverage
+    plan = _handle(request_coverage, service, current_user, series_id, original_date, ministry_id)
     return plan_capabilities(service.dao.db, current_user, plan)
 
 
