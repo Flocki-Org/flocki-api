@@ -162,6 +162,9 @@ def audiences(db, actor, service):
             if request and request.state == "pending" and is_superadmin(db, actor.person_id):
                 return db.get(Group, request.group_id).name, f"/groups/{request.group_id}"
             return None
+        if kind == "roster_coverage_request":
+            from src.app.rosters.coverage_requests import resolve_notice
+            return resolve_notice(db, actor, service, id)
         if kind in ("roster_decline", "roster_away"):
             from src.app.rosters.models import DutyAssignment
             from src.app.rosters.router import require_roster
@@ -269,6 +272,7 @@ def audiences(db, actor, service):
 TITLES = {
     "membership_request": "Review ministry membership",
     "leader_review": "Review service leader",
+    "roster_coverage_requested": "Roster coverage requested",
     "roster_away": "A volunteer is unavailable · review roster",
     "roster_decline": "A volunteer declined · review roster",
     "roster_released": "You’re no longer scheduled",

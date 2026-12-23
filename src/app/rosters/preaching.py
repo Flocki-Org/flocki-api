@@ -1,12 +1,10 @@
 """A preaching roster defaults the single sermon on the exact service occurrence."""
-from fastapi import HTTPException
 from sqlalchemy import select
 
 from src.app.departments.ministry_types import PREACHING
 from src.app.departments.models.database.models import Department
 from src.app.people.models.database.models import Person
 from src.app.rosters.models import DutyAssignment
-from src.app.rosters.replies import publish_duty
 from src.app.rosters.service import available
 
 
@@ -42,16 +40,3 @@ def eligible_member(db, ministry_id, person_id):
         return False
     from src.app.departments.organisation import member_ids
     return bool(db.scalar(select(Person.id).where(Person.id == person_id, Person.id.in_(member_ids(ministry_id)))))
-
-
-def reconcile_preaching_slot(db, occurrence, item, expected):
-    """Only the reviewed, unambiguous occurrence and slot can be changed."""
-    if not item or not expected:
-        return
-    slot = preaching_slot(db, occurrence.series_id, occurrence.original_date, lock=True)
-    if not slot or slot.id != expected.assignment_id or slot.revision != expected.revision:
-        raise HTTPException(409, "The preaching roster changed. Reload the service plan and review the preacher before finalising.")
-    if item.person_id != slot.person_id and not item.assigned_group_id and eligible_member(db, slot.department_id, item.person_id):
-        slot.person_id = item.person_id
-        slot.revision += 1
-        publish_duty(db, slot)

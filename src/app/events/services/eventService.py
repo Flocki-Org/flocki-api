@@ -44,7 +44,8 @@ from src.app.people.models.database.models import Address, Person
 from src.app.people.models.people import ViewAddress
 from src.app.rosters.models import DutyAssignment, RosterOmission
 from src.app.rosters import lineups
-from src.app.rosters.preaching import preacher_values, preaching_slot, reconcile_preaching_slot, single_sermon
+from src.app.rosters.preaching import preacher_values, preaching_slot, single_sermon
+from src.app.rosters.coverage_requests import roster_ministries, coverage_views, apply_roster_people
 from src.app.rosters.service import (
     available, linked_people, personal_response, published_for_service, reading_item_kind, reading_match, rostered_worship_team, worship_plan_groups,
 )
@@ -660,25 +661,27 @@ class EventService:
             payload = authorize_plan_write(self.dao.db, actor, current, payload)
             full_editor = allows_plan(self.dao.db, actor, current, "services.edit")
         ministry, worship_groups = worship_plan_groups(self.dao.db)
-        changed_team = ("worship_team_group_id" in payload.model_fields_set
-                        and occurrence.worship_team_group_id != payload.worship_team_group_id)
-        if changed_team:
+        duties = published_for_service(self.dao.db, series.id, original_date)
+        view = self._single_view(series, original_date, occurrence)
+        managed = {m.ministry_key for m in roster_ministries(self.dao.db, view)}
+        rostered_team = rostered_worship_team(ministry, worship_groups, duties) if occurrence.status != "cancelled" else None
+        if "worship" in managed:
+            # Never interpret a plan edit as a roster change, including older clients.
+            occurrence.worship_team_group_id = rostered_team.id if rostered_team else None
+            for item in payload.items:
+                if item.item_type == "song":
+                    item.assigned_group_id = None
+                    item.skip_worship_team_default = False
+        elif "worship_team_group_id" in payload.model_fields_set and occurrence.worship_team_group_id != payload.worship_team_group_id:
             if payload.worship_team_group_id and (
                 payload.worship_team_group_id not in worship_groups
                 or not worship_groups[payload.worship_team_group_id].rosterable
             ):
                 raise InvalidEventException("Choose an active group from the Worship ministry")
             occurrence.worship_team_group_id = payload.worship_team_group_id
-        duties = published_for_service(self.dao.db, series.id, original_date)
-        rostered_team = rostered_worship_team(ministry, worship_groups, duties) if occurrence.status != "cancelled" else None
         team_id = occurrence.worship_team_group_id
-        if team_id is None and rostered_team and (
-            payload.status == "draft" or occurrence.plan_status != "final" or changed_team
-        ):
-            team_id = rostered_team.id
-            if payload.status == "final":
-                # A published duty is a draft default, not permission to rewrite a final plan later.
-                occurrence.worship_team_group_id = team_id
+        if occurrence.status != "cancelled":
+            apply_roster_people(self.dao.db, payload.items, duties, managed)
         active = {slot.id: slot for slot in duties if slot.plan_item_kind == "reading" and available(slot)}
         used = set()
         # A stale link can be kept unchanged, but cannot be newly chosen.
@@ -723,8 +726,6 @@ class EventService:
                 slot = preaching_slot(self.dao.db, series.id, original_date)
                 if slot:
                     sermon.person_id = slot.person_id
-            if payload.status == "final":
-                reconcile_preaching_slot(self.dao.db, occurrence, sermon, payload.preaching_roster_version)
         self._check_plan_groups(payload.items, previous_rows)
         new_items = [self._new_item(item) for item in payload.items]
         sync_plan_sermons(self.dao.db, occurrence, payload.items, new_items, actor, full_editor=full_editor)
@@ -935,11 +936,21 @@ class EventService:
         duties = published_for_service(self.dao.db, series.id, original_date) if view.status != "cancelled" else []
         ministry, worship_groups = worship_plan_groups(self.dao.db)
         rostered_team = rostered_worship_team(ministry, worship_groups, duties)
-        team = saved_team or (rostered_team if status == "draft" else None)
+        ministries = roster_ministries(self.dao.db, view)
+        managed = {m.ministry_key for m in ministries}
+        team = rostered_team if "worship" in managed else saved_team or (rostered_team if status == "draft" else None)
         total = 0
         starts_by_key = {}
         for item in items:
             item_view = self._item_view(item, worship_team=team)
+            if "worship" in managed and item_view.item_type == "song":
+                item_view.assigned_group_id = None
+                item_view.assigned_group_name = None
+                item_view.skip_worship_team_default = False
+                item_view.effective_group_id = team.id if team else None
+                item_view.effective_group_name = team.name if team else None
+                if item_view.assignment_response and item_view.assignment_response.assignee.group_id != (team.id if team else None):
+                    item_view.assignment_response = None
             if cursor is not None:
                 if item.timing_key:
                     starts_by_key[item.timing_key] = cursor.time()
@@ -966,6 +977,8 @@ class EventService:
                 item, reader = matched
                 item.person_id, item.roster_assignment_id = reader.person_id, reader.id
                 item.person_display_name = _person_name(self.dao.db.get(Person, reader.person_id))
+        if fill_reader and view.status != "cancelled":
+            apply_roster_people(self.dao.db, item_views, duties, managed)
         sermon = single_sermon(item_views)
         several_sermons = sermon is None and any(item.item_type == "sermon" for item in item_views)
         preacher = (preacher_values(self.dao.db, preaching_slot(self.dao.db, series.id, original_date))
@@ -985,13 +998,14 @@ class EventService:
                         leader_response_expected=slot.person_id in linked if slot else None,
                         leader_reply=answer, leader_review=review, final_leader_name=_person_name(previous) if previous else None,
                         leader_slot_id=slot.id if slot else None, leader_revision=slot.revision if slot else None,
+                        roster_coverage=coverage_views(self.dao.db, view, occurrence.id if occurrence else None, ministries),
                         roster_duties=roster_views, rostered_preacher=preacher,
                         service_theme=occurrence.service_theme if occurrence else None,
-                        worship_team_group_id=saved_team.id if saved_team else None,
-                        worship_team_group_name=saved_team.name if saved_team else None,
+                        worship_team_group_id=team.id if team else None,
+                        worship_team_group_name=team.name if team else None,
                         effective_worship_team_group_id=team.id if team else None,
                         effective_worship_team_group_name=team.name if team else None,
-                        worship_team_options=[{"id": group.id, "name": group.name} for group in worship_groups.values() if group.rosterable],
+                        worship_team_options=[{"id": group.id, "name": group.name} for group in worship_groups.values() if group.rosterable and "worship" not in managed],
                         rostered_worship_team={"id": rostered_team.id, "name": rostered_team.name} if rostered_team else None,
                         status=status, total_minutes=total, items=item_views)
 
