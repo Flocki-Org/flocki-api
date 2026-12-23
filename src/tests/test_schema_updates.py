@@ -181,3 +181,50 @@ def test_automatic_groups_backfill_mixed_links_once_without_adopting_existing_gr
             assert c.scalar(select(Group.name).where(Group.automatic.is_(True))) == "All Welcome Members (Automatic)"
             assert c.execute(select(Group.id, Group.automatic, Group.rosterable).order_by(Group.id)).all() == [
                 (41, False, True), (42, False, False), (43, True, False)]
+
+
+def test_call_to_worship_readings_migrate_to_the_dedicated_item_type():
+    import json
+    from datetime import datetime
+
+    engine = _engine()
+    apply_schema_updates(engine)
+    now = datetime(2026, 12, 23, 12, 0, 0)
+    with engine.begin() as connection:
+        connection.execute(text(
+            "INSERT INTO service_plan_items (id, position, item_type, title, created_at, updated_at) VALUES "
+            "(1, 0, 'reading', 'Call to Worship', :now, :now), "
+            "(2, 1, 'custom', '  call   to worship ', :now, :now), "
+            "(3, 2, 'reading', 'Romans 8', :now, :now), "
+            "(4, 3, 'corporate_reading', 'Call to Worship', :now, :now), "
+            "(5, 4, 'custom', 'Welcome', :now, :now)"
+        ), {"now": now})
+        connection.execute(text(
+            "INSERT INTO named_service_templates (id, name, name_key, items) VALUES "
+            "(1, 'Sunday', 'sunday', :items)"
+        ), {"items": json.dumps([
+            {"item_type": "reading", "title": "Call to worship"},
+            {"item_type": "reading", "title": "Psalm 23"},
+            {"item_type": "custom", "title": "Call to Worship"},
+        ])})
+        connection.execute(text("DELETE FROM schema_migrations WHERE version = '055_call_to_worship_reading'"))
+
+    apply_schema_updates(engine)
+    with engine.connect() as connection:
+        rows = connection.execute(text(
+            "SELECT id, item_type, title FROM service_plan_items ORDER BY id"
+        )).all()
+        assert rows == [
+            (1, "call_to_worship_reading", "Call to Worship"),
+            (2, "call_to_worship_reading", "  call   to worship "),
+            (3, "reading", "Romans 8"),
+            (4, "corporate_reading", "Call to Worship"),
+            (5, "custom", "Welcome"),
+        ]
+        items = json.loads(connection.execute(text(
+            "SELECT items FROM named_service_templates WHERE id = 1"
+        )).scalar())
+        assert [item["item_type"] for item in items] == [
+            "call_to_worship_reading", "reading", "call_to_worship_reading",
+        ]
+    apply_schema_updates(engine)

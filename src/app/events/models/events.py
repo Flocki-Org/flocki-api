@@ -8,8 +8,8 @@ from src.app.events.plan_layout import validate_plan_layout
 from src.app.people.models.people import ViewAddress
 from src.app.venues.types import VenueView
 
-PLAN_ITEM_TYPES = ("song", "reading", "corporate_reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "ministry_slot", "testimony", "custom")
-PlanItemType = Literal["song", "reading", "corporate_reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "ministry_slot", "testimony", "custom"]
+PLAN_ITEM_TYPES = ("song", "reading", "call_to_worship_reading", "corporate_reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "ministry_slot", "testimony", "custom")
+PlanItemType = Literal["song", "reading", "call_to_worship_reading", "corporate_reading", "sermon", "prayer", "communion", "offering", "notices", "baptism", "ministry_slot", "testimony", "custom"]
 EditScope = Literal["this", "following", "all"]
 VenueMode = Literal["fixed", "rotating"]
 

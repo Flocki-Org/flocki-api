@@ -1,20 +1,20 @@
 """Default selected running-order items to the rostered service leader."""
 
-LEADER_ITEM_TYPES = frozenset({"reading", "prayer", "notices", "communion", "offering"})
-LEADER_ITEM_TITLES = frozenset({"call to worship"})
-
-
-def _title(item):
-    return " ".join((getattr(item, "title", None) or "").split()).casefold()
+LEADER_ITEM_TYPES = frozenset({
+    "reading",
+    "call_to_worship_reading",
+    "prayer",
+    "notices",
+    "communion",
+    "offering",
+})
 
 
 def defaults_to_service_leader(item):
     item_type = getattr(item, "item_type", None)
     if item_type == "corporate_reading":
         return False
-    if item_type in LEADER_ITEM_TYPES:
-        return True
-    return _title(item) in LEADER_ITEM_TITLES
+    return item_type in LEADER_ITEM_TYPES
 
 
 def item_unassigned(item):
