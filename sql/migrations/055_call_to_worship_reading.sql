@@ -1,0 +1,2 @@
+-- Existing Call to Worship readings are migrated in Python so SQLite tests and
+-- named template JSON use the same title matching as the running application.
