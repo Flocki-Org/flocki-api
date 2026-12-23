@@ -290,6 +290,7 @@ class PlanItemInput(BaseModel):
     person_name: Optional[str] = None
     assigned_group_id: Optional[int] = Field(None, gt=0)
     skip_worship_team_default: bool = False
+    skip_leader_default: bool = False
     duration_minutes: Optional[int] = Field(None, ge=0, le=600)
     notes: Optional[str] = None
     leader_cue: Optional[str] = Field(None, max_length=300)
