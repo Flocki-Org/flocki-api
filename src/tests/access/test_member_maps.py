@@ -76,6 +76,12 @@ def test_maps_and_navigation_respect_scope_opt_out_and_unpin(portal):
         db.query(GroupMembership).filter_by(person_id=viewer).update({"status":"inactive"})
         db.commit()
     assert not client.get("/navigation/pinned-ministries", headers=admin).json()
+    # New navigation requests all accessible ministries, independent of the legacy pin flag.
+    all_admin = client.get("/navigation/pinned-ministries", params={"include_all": True}, headers=admin).json()
+    assert any(row["id"] == mid for row in all_admin)
+    all_scoped = client.get("/navigation/pinned-ministries", params={"include_all": True}, headers=scoped).json()
+    assert not any(row["id"] == mid for row in all_scoped)
+
     assert client.get(group_path, headers=scoped).status_code == 403
     assert client.get("/member-maps", headers=scoped).status_code == 403
     with Session(engine) as db:
