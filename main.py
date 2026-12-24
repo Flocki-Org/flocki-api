@@ -21,6 +21,7 @@ from src.app.database import SessionLocal, engine, init_db, running_on_render
 from src.app.tenancy.gateway import verify_gateway_configuration
 from src.app.tenancy.middleware import TenantGatewayMiddleware
 from src.app.tenancy.router import router as tenant_router
+from src.app.tenancy.platform import platform_app
 from src.app.domain_events import dispatch as domain_dispatch
 from src.app.domain_events.registry import seed_catalogue
 from src.app.images.routers import image
@@ -166,6 +167,7 @@ app = FastAPI(
     dependencies=[Depends(enforce_access)],
 )
 
+app.mount("/platform", platform_app)
 app.include_router(venue_routes.router)
 app.include_router(website.router)
 if settings.flocki_serve_website_api:

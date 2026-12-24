@@ -129,3 +129,43 @@ sanitization, batching the commands for psycopg2. ORM SELECTs apply a common
 declarative tenant predicate; it propagates to eager and lazy loaders and a
 marker prevents duplicate predicates. PostgreSQL row-level security remains
 the isolation boundary, including raw SQL.
+
+### Platform tenant provisioning
+
+Once the API, web app and gateway changes have been deployed, open
+`https://flocki.cloud/platform/tenants`. Enter an unused lowercase church
+subdomain (or an existing pending one), the first administrator's email and
+the platform operator key. Copy the generated message into a private channel
+for that administrator. They open their own church hostname, enter the bound
+email and one-time token (valid for 24 hours), and complete the setup wizard.
+An active, suspended or archived tenant cannot be provisioned this way.
+
+The operator key is the existing `FLOCKI_PROVISIONING_OPERATOR_SECRET` stored
+in Render, not the gateway key or a church token. Use at least 32 characters
+of high-entropy, URL-safe random text; keep it in a password manager. The page
+takes it only at submission, clears it, and never writes it to local/session
+storage, a URL, or frontend configuration. Never use a church account to
+authenticate the platform operator or share the operator key with church staff.
+The returned setup token is displayed once, stored by the API only as a hash,
+and is not automatically emailed. The existing manual issuance endpoint remains.
+
+**Rollout:** deploy the API first, then the web app. Set the operator environment
+variable if absent, without exposing its value. Deploy the updated Worker while
+preserving all secret and Slack bindings. Add the dedicated apex route
+`flocki.cloud/*` to `flocki-gateway`, only after confirming the existing apex
+site can be replaced by the trusted Flocki landing page. The apex must not
+share an origin with unrelated or third-party website content on which a
+platform credential would be unsafe; open the operator page in a fresh browser
+profile after a hostname/origin ownership change. The wildcard church route
+and dedicated Slack route remain unchanged. The apex routes only the exact
+operator POST to the API, adds the gateway credential without any tenant
+header, rejects cross-origin submissions, never forwards cookies, and sends
+non-cached responses. All other tenant APIs are denied at the apex. Restrict
+and rate-limit this operator endpoint at the edge as available; consider an
+additional Cloudflare Access policy for the operator path. No new paid service
+or per-church DNS configuration is required by the implementation.
+
+Smoke-test the apex UI with no operator key (no token issued), verify direct
+API calls and church-host calls cannot use the platform endpoint even with a
+forged tenant header, and verify the existing church bootstrap endpoints.
+Only issue real setup tokens at the operator's request.

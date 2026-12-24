@@ -76,6 +76,20 @@ class TenantGatewayMiddleware:
             await _send(send, 403, b'{"detail":"Forbidden"}')
             return
 
+        # A narrowly scoped, tenant-less platform operator entry point.
+        # The gateway must have authenticated, and tenant hosts cannot use it.
+        # The mounted app authenticates the independent operator credential.
+        if path == "/platform" or path.startswith("/platform/"):
+            if (method, path) != ("POST", "/platform/provisioning/tokens") or TENANT_HEADER in headers:
+                await _send(send, 404, b'{"detail":"Not found"}')
+                return
+            token = set_tenant(None)
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                reset_tenant(token)
+            return
+
         # These transports cannot resolve a verified tenant yet. Do not open
         # a tenant session or accidentally re-enable them via a route change.
         if (method, path) in {
