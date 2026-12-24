@@ -1,0 +1,145 @@
+"""ASGI middleware: gateway authentication, tenant resolution, lifecycle gates."""
+
+from __future__ import annotations
+
+from starlette.concurrency import run_in_threadpool
+
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from src.app.database import SessionLocal, running_on_render
+from src.app.tenancy.context import TenantContext, reset_tenant, set_tenant
+from src.app.tenancy.gateway import (
+    GATEWAY_HEADER,
+    TENANT_HEADER,
+    authenticate_gateway,
+    development_tenant,
+    request_is_healthcheck,
+)
+from src.app.tenancy.registry import lookup_tenant
+from src.app.tenancy.session import bind_control_session, install_session_hooks
+from src.app.tenancy.slugs import normalize_slug
+
+PENDING_ENDPOINTS = frozenset({
+    ("GET", "/tenant/bootstrap"),
+    ("POST", "/tenant/setup/exchange"),
+    ("POST", "/tenant/setup/logo"),
+    ("POST", "/tenant/setup/complete"),
+    ("POST", "/internal/provisioning/tokens"),
+})
+PUBLIC_FIXED = {
+    ("GET", "/"): b"Flocki",
+}
+
+
+def _lookup_registered_tenant(slug: str) -> TenantContext | None:
+    with SessionLocal() as db:
+        bind_control_session(db)
+        return lookup_tenant(db, slug)
+
+
+class TenantGatewayMiddleware:
+    def __init__(self, app: ASGIApp):
+        self.app = app
+        install_session_hooks()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        method = scope.get("method", "GET")
+        path = scope.get("path", "")
+
+        if request_is_healthcheck(method, path):
+            # The app-wide authorization dependency otherwise opens a tenant
+            # database session even for a public health check.
+            await _send(send, 200, b'{"status":"ok"}')
+            return
+
+        if running_on_render() and path in {"/docs", "/redoc", "/openapi.json"}:
+            await _send(send, 404, b'{"detail":"Not found"}')
+            return
+
+        # Never silently select one value from duplicate security headers.
+        security_headers = {}
+        for key, value in scope.get("headers", []):
+            name = key.decode("latin-1").lower()
+            if name not in {GATEWAY_HEADER, TENANT_HEADER}:
+                continue
+            if name in security_headers:
+                await _send(send, 403, b'{"detail":"Forbidden"}')
+                return
+            try:
+                security_headers[name] = value.decode("ascii")
+            except UnicodeDecodeError:
+                await _send(send, 403, b'{"detail":"Forbidden"}')
+                return
+        headers = security_headers
+        if not authenticate_gateway(headers):
+            await _send(send, 403, b'{"detail":"Forbidden"}')
+            return
+
+        # These transports cannot resolve a verified tenant yet. Do not open
+        # a tenant session or accidentally re-enable them via a route change.
+        if (method, path) in {
+            ("POST", "/integrations/slack/deliver"),
+            ("POST", "/notification-rules/email-feedback"),
+        }:
+            await _send(send, 404, b'{"detail":"Not found"}')
+            return
+
+        if not running_on_render() and (method, path) in PUBLIC_FIXED and not headers.get(TENANT_HEADER) and not development_tenant():
+            await _send(send, 200, PUBLIC_FIXED[(method, path)], content_type=b"text/plain; charset=utf-8")
+            return
+
+        raw_slug = headers.get(TENANT_HEADER) or development_tenant()
+        if not raw_slug:
+            await _send(send, 400, b'{"detail":"Tenant is required"}')
+            return
+        slug = normalize_slug(raw_slug)
+        if slug is None or (running_on_render() and slug != raw_slug):
+            await _send(send, 400, b'{"detail":"Tenant is invalid"}')
+            return
+
+        try:
+            tenant = await run_in_threadpool(_lookup_registered_tenant, slug)
+        except Exception:
+            if running_on_render():
+                await _send(send, 503, b'{"detail":"Tenant registry unavailable"}')
+                return
+            tenant = None
+
+        if tenant is None and not running_on_render() and slug == development_tenant():
+            from src.app.tenancy.classification import CITYCHURCH_ID, CITYCHURCH_SLUG
+            from uuid import UUID
+            if slug == CITYCHURCH_SLUG:
+                tenant = TenantContext(id=UUID(CITYCHURCH_ID), slug=slug, status="active")
+
+        if tenant is None or tenant.status in {"suspended", "archived"}:
+            await _send(send, 404, b'{"detail":"Tenant is unavailable"}')
+            return
+        if tenant.status == "pending_setup" and (method, path) not in PENDING_ENDPOINTS:
+            await _send(send, 404, b'{"detail":"Tenant is unavailable"}')
+            return
+        if tenant.status not in {"pending_setup", "active"}:
+            await _send(send, 404, b'{"detail":"Tenant is unavailable"}')
+            return
+
+        token = set_tenant(tenant)
+        scope.setdefault("state", {})
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            reset_tenant(token)
+
+
+async def _send(send: Send, status: int, body: bytes, content_type: bytes = b"application/json"):
+    await send({
+        "type": "http.response.start",
+        "status": status,
+        "headers": [
+            (b"content-type", content_type),
+            (b"cache-control", b"no-store"),
+            (b"content-length", str(len(body)).encode()),
+        ],
+    })
+    await send({"type": "http.response.body", "body": body})

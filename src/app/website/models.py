@@ -1,6 +1,6 @@
 """One site per church schema. Each publication is an immutable document."""
 
-from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, String
+from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, String, UniqueConstraint
 
 from src.app.database import Base
 
@@ -11,6 +11,7 @@ class Website(Base):
     revision = Column(Integer, nullable=False)
     draft = Column(JSON, nullable=False)
     live = Column(Integer, ForeignKey("website_publications.id"))
+    __table_args__ = (UniqueConstraint("tenant_id", name="ux_church_website_tenant"),)
 
 
 class Publication(Base):

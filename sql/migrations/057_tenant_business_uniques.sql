@@ -1,0 +1,2 @@
+-- Drop leftover global unique indexes so business keys are unique per tenant.
+-- Python revision 057_tenant_business_uniques performs the change.

@@ -16,7 +16,7 @@ def test_issues_only_session_identity_and_short_expiry():
     assert data["sub"] == "17"
     assert data["sid"] == sid
     assert data["iss"] == "flocki" and data["aud"] == "flocki-api"
-    assert set(data) == {"sub", "sid", "kind", "iss", "aud", "iat", "exp"}
+    assert set(data) == {"sub", "sid", "kind", "tid", "iss", "aud", "iat", "exp"}
     assert 0 < data["exp"] - data["iat"] <= min(10, settings.flocki_token_expiry_minutes) * 60
 
 

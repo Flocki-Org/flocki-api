@@ -203,7 +203,7 @@ class PeopleCategory(Base):
     active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)
     updated_at = Column(DateTime, default=_naive_utcnow, onupdate=_naive_utcnow, nullable=False)
-    __table_args__ = (Index("ux_people_categories_name", "name", unique=True),)
+    __table_args__ = (Index("ux_people_categories_name", "tenant_id", "name", unique=True),)
 
 
 class PersonCategoryLink(Base):
@@ -242,7 +242,7 @@ class ServiceType(Base):
     active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)
     updated_at = Column(DateTime, default=_naive_utcnow, onupdate=_naive_utcnow, nullable=False)
-    __table_args__ = (Index("ux_service_types_name", "name", unique=True),)
+    __table_args__ = (Index("ux_service_types_name", "tenant_id", "name", unique=True),)
 
 
 class PersonServiceType(Base):
@@ -269,7 +269,7 @@ class ReferenceValue(Base):
     display_order = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)
     updated_at = Column(DateTime, default=_naive_utcnow, onupdate=_naive_utcnow, nullable=False)
-    __table_args__ = (Index("ux_reference_domain_value", "domain", "value", unique=True),)
+    __table_args__ = (Index("ux_reference_domain_value", "tenant_id", "domain", "value", unique=True),)
 
 
 class PeopleAddress(Base):

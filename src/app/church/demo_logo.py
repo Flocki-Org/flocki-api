@@ -22,7 +22,7 @@ def install_demo_logo(db: Session):
     church = db.scalar(
         select(Church)
         .where(
-            Church.id == 1,
+            Church.name == "CityChurch",
             Church.created == DEMO_CREATED,
             Church.name == "CityChurch",
             Church.logo_image_id.is_(None),

@@ -21,7 +21,7 @@ class GroupCategory(Base):
     active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)
     updated_at = Column(DateTime, default=_naive_utcnow, onupdate=_naive_utcnow, nullable=False)
-    __table_args__ = (Index("ux_group_categories_name", "name", unique=True),)
+    __table_args__ = (Index("ux_group_categories_name", "tenant_id", "name", unique=True),)
 
 
 class GroupRole(Base):
@@ -30,12 +30,15 @@ class GroupRole(Base):
     name = Column(String, nullable=False)
     description = Column(Text)
     active = Column(Boolean, nullable=False, default=True)
-    designation = Column(String, index=True, unique=True)
+    designation = Column(String, index=True)
     is_leader = Column(Boolean, nullable=False, default=False)
     display_order = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)
     updated_at = Column(DateTime, default=_naive_utcnow, onupdate=_naive_utcnow, nullable=False)
-    __table_args__ = (Index("ux_group_roles_name", "name", unique=True),)
+    __table_args__ = (
+        Index("ux_group_roles_name", "tenant_id", "name", unique=True),
+        Index("group_roles_designation_key", "tenant_id", "designation", unique=True),
+    )
 
 
 from src.app.venues.models import group_venues

@@ -30,7 +30,7 @@ class CustomFieldDefinition(Base):
         cascade="all, delete-orphan",
     )
     __table_args__ = (
-        Index("ux_custom_field_entity_name", "entity_type", "name", unique=True),
+        Index("ux_custom_field_entity_name", "tenant_id", "entity_type", "name", unique=True),
         Index("ix_custom_field_entity_active", "entity_type", "active"),
     )
 

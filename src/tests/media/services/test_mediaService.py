@@ -141,10 +141,13 @@ def test_upload_media_item_local(tmp_path):
     assert create_arg.store == "local"
     from pathlib import Path
     stored_path = Path(create_arg.address)
-    assert stored_path.parent == tmp_path / "media"
+    from src.app.tenancy.classification import CITYCHURCH_ID
+    from src.app.config import settings as media_settings
+    assert stored_path.parent.resolve() == (Path(media_settings.flocki_media_base_path) / CITYCHURCH_ID).resolve()
     assert len(stored_path.name) == 32 and stored_path.name != create_arg.filename
     assert stored_path.read_bytes() == b"bytes"
     assert create_arg.filename == "photo.jpg"
+    stored_path.unlink(missing_ok=True)
 
 
 def test_upload_media_item_s3():
@@ -167,7 +170,8 @@ def test_upload_media_item_s3():
 
     assert result.store == "s3"
     create_arg = mock_create_entity.call_args[0][0]
-    assert create_arg.address == "s3://bucket/photo.jpg"
+    from src.app.tenancy.classification import CITYCHURCH_ID
+    assert create_arg.address == f"s3://bucket/{CITYCHURCH_ID}/photo.jpg"
 
 
 def test_upload_media_item_s3_failure():

@@ -49,20 +49,22 @@ class ReferenceSeed:
     def __init__(self, db: SessionLocal = Depends(get_db)):
         self.db = db
 
-    def seed(self) -> None:
-        study = self.db.query(Department).filter_by(ministry_key=BIBLE_STUDY).first()
-        if study is None:
-            study = Department(name="Bible Study", active=True, ministry_key=BIBLE_STUDY,
-                               show_in_main_menu=True, address_map_enabled=True, events_enabled=True)
-            self.db.add(study)
-            self.db.flush()
-            link_defaults_for_ministry(self.db, study.id, study.ministry_key)
-        elif study.show_in_main_menu is None:
-            study.show_in_main_menu = True
+    def seed(self, commit: bool = True, *, default_ministry: bool = True) -> None:
+        if default_ministry:
+            study = self.db.query(Department).filter_by(ministry_key=BIBLE_STUDY).first()
+            if study is None:
+                study = Department(name="Bible Study", active=True, ministry_key=BIBLE_STUDY,
+                                   show_in_main_menu=True, address_map_enabled=True, events_enabled=True)
+                self.db.add(study)
+                self.db.flush()
+                link_defaults_for_ministry(self.db, study.id, study.ministry_key)
+            elif study.show_in_main_menu is None:
+                study.show_in_main_menu = True
         self._seed_reference_values()
         self._seed_group_roles()
         self._seed_event_types()
-        self.db.commit()
+        if commit:
+            self.db.commit()
 
     def _seed_event_types(self) -> None:
         # Seed once: staff may rename or retune these, so later boots never re-add or reset them.
@@ -135,8 +137,15 @@ class ReferenceSeed:
 
 
 def seed_reference_data() -> None:
-    db = SessionLocal()
-    try:
-        ReferenceSeed(db=db).seed()
-    finally:
-        db.close()
+    from src.app.tenancy.context import tenant_context
+    from src.app.tenancy.workers import list_active_tenants
+
+    for tenant in list_active_tenants():
+        db = SessionLocal()
+        try:
+            with tenant_context(tenant):
+                from src.app.tenancy.session import bind_request_session
+                bind_request_session(db)
+                ReferenceSeed(db=db).seed()
+        finally:
+            db.close()

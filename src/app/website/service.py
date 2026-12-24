@@ -30,7 +30,7 @@ from .models import Publication, Website, WebsiteImage
 
 def live_document(db):
     return db.scalar(
-        select(Publication.content).join(Website, Website.live == Publication.id).where(Website.id == 1)
+        select(Publication.content).join(Website, Website.live == Publication.id).order_by(Website.id).limit(1)
     )
 
 
@@ -41,7 +41,9 @@ def website_url(db, origin=None):
         return None
     if doc["mode"] == "external":
         return doc["external"]
-    base = (origin or settings.flocki_public_origin).rstrip("/")
+    from src.app.tenancy.links import tenant_link_origin
+
+    base = (origin or tenant_link_origin() or settings.flocki_public_origin).rstrip("/")
     return base + "/web" if base else None
 
 

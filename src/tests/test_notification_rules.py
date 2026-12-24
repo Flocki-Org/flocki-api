@@ -299,11 +299,15 @@ def test_versions_and_email_limits(client_and_session, monkeypatch):
     assert client.get(item + "/versions", headers=LEADER).status_code == 403
     monkeypatch.setenv("FLOCKI_EMAIL_FEEDBACK_SECRET", "x" * 40)
     feedback = dict(email="bounce@example.org", reason="hard_bounce")
-    assert client.post(PATH + "/email-feedback", json=feedback).status_code == 403
+    assert client.post(PATH + "/email-feedback", json=feedback).status_code == 404
     assert client.post(PATH + "/email-feedback", json=feedback,
-                       headers={"Authorization": "Bearer " + "x" * 40}).status_code == 200
+                       headers={"Authorization": "Bearer " + "x" * 40}).status_code == 404
     monkeypatch.setenv("FLOCKI_EMAIL_DAILY_LIMIT", "1")
+    from src.app.domain_events.email_limits import digest
+    from src.app.domain_events.models import EmailSuppression
     with next(session()) as db:
+        db.add(EmailSuppression(digest=digest("bounce@example.org"), reason="hard_bounce"))
+        db.commit()
         assert not reserve(db, "Bounce@example.org")
         assert reserve(db, "valid@example.org")
         assert not reserve(db, "other@example.org")

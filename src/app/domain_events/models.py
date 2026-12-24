@@ -15,13 +15,14 @@ class DomainEventType(Base):
 class EmailTemplate(Base):
     __tablename__ = "notification_email_templates"
     id = Column(Integer, primary_key=True)
-    name = Column(String(80), nullable=False, unique=True)
+    name = Column(String(80), nullable=False)
     subject = Column(String(180), nullable=False)
     heading = Column(String(160), nullable=False)
     body = Column(String(6000), nullable=False)
     footer = Column(String(300), nullable=False)
     button = Column(String(60), nullable=False)
     accent = Column(String(7), nullable=False)
+    __table_args__ = (Index("notification_email_templates_name_key", "tenant_id", "name", unique=True),)
 
 
 class Rule(Base):

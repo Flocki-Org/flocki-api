@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Column, Integer, String, Date, ForeignKey, DateTime
+from sqlalchemy import Column, Integer, String, Date, ForeignKey, DateTime, UniqueConstraint
 from src.app.database import Base
 from sqlalchemy.orm import relationship
 
@@ -17,4 +17,4 @@ class Church(Base):
     description = Column(String)
     logo_image = relationship("MediaItem", backref="church")
     address = relationship("Address", backref="church")
-    #add social media links as well
+    __table_args__ = (UniqueConstraint("tenant_id", name="ux_church_tenant"),)

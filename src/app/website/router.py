@@ -48,7 +48,7 @@ def church_record(db, lock=False):
 def check_version(db, revision):
     # Lock the existing church row even on the first draft creation.
     church_record(db, True)
-    site = db.get(Website, 1)
+    site = db.scalar(select(Website).order_by(Website.id).limit(1))
     if (site.revision if site else 0) != revision:
         raise HTTPException(409, "This website changed elsewhere. Reload before continuing.")
     return site
@@ -57,7 +57,7 @@ def check_version(db, revision):
 @router.get("/website")
 def editor(request: Request, db=Depends(get_db)):
     church = church_record(db)
-    site = db.get(Website, 1)
+    site = db.scalar(select(Website).order_by(Website.id).limit(1))
     live = live_document(db)
     choices = sources(db, request.state.access_actor)
     draft = editor_document(site.draft) if site else initial_site(church)
@@ -104,7 +104,7 @@ def save(payload: Site, revision: int, request: Request, db=Depends(get_db)):
     draft = payload.model_dump(mode="json")
     validate_references(db, request.state.access_actor, draft, site.draft if site else {})
     if not site:
-        site = Website(id=1)
+        site = Website()
         db.add(site)
     site.draft = draft
     site.revision = revision + 1

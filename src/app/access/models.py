@@ -8,13 +8,17 @@ class Role(Base):
     __tablename__ = "access_roles"
 
     id = Column(Integer, primary_key=True)
-    key = Column(String(80), nullable=False, unique=True)
+    key = Column(String(80), nullable=False)
     name = Column(String(80), nullable=False)
-    name_key = Column(String(250), nullable=False, unique=True)
+    name_key = Column(String(250), nullable=False)
     description = Column(String(500), nullable=False, default="")
     system = Column(Boolean, nullable=False, default=False)
     bootstrap_complete = Column(Boolean, nullable=False, default=False)
     grants = relationship("RoleGrant", cascade="all, delete-orphan", passive_deletes=True, lazy="selectin")
+    __table_args__ = (
+        Index("ux_access_roles_tenant_key", "tenant_id", "key", unique=True),
+        Index("ux_access_roles_tenant_name_key", "tenant_id", "name_key", unique=True),
+    )
 
 
 class RoleGrant(Base):

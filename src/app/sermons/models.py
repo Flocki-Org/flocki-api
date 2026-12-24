@@ -1,4 +1,4 @@
-from sqlalchemy import Column, ForeignKey, Integer, LargeBinary, String, Text
+from sqlalchemy import Column, ForeignKey, Index, Integer, LargeBinary, String, Text
 from sqlalchemy.orm import deferred, relationship
 
 from src.app.database import Base
@@ -8,9 +8,10 @@ class SermonSeries(Base):
     __tablename__ = "sermon_series"
     id = Column(Integer, primary_key=True)
     name = Column(String(160), nullable=False)
-    name_key = Column(Text, nullable=False, unique=True)
+    name_key = Column(Text, nullable=False)
     bible_book = Column(String(80))
     description = Column(Text)
+    __table_args__ = (Index("sermon_series_name_key_key", "tenant_id", "name_key", unique=True),)
 
 
 class Sermon(Base):

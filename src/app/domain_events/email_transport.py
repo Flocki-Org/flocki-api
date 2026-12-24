@@ -70,6 +70,13 @@ class Mailtrap:
 
 
 def provider() -> Provider | None:
+    from src.app.tenancy.classification import CITYCHURCH_SLUG
+    from src.app.tenancy.context import current_tenant
+
+    tenant = current_tenant()
+    # Unconfigured tenants must not inherit CityChurch Mailtrap credentials.
+    if tenant is None or tenant.slug != CITYCHURCH_SLUG:
+        return None
     if os.getenv("FLOCKI_EMAIL_PROVIDER", "mailtrap").lower() != "mailtrap":
         return None
     mode = os.getenv("FLOCKI_EMAIL_MODE", "off")

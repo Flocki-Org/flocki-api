@@ -60,12 +60,15 @@ def revoke_browser_session(payload: BrowserRefreshRequest, sessions: BrowserSess
 
 SESSION_COOKIE = "__Host-flocki-session"
 COOKIE_FLAGS = dict(path="/", secure=True, httponly=True, samesite="strict")
-PRODUCTION_WEB_ORIGIN = "https://flocki-admin.onrender.com"
+# Cookie sessions are bound to the resolved tenant host, not the old Render web origin.
+PRODUCTION_WEB_ORIGIN = "https://citychurch.flocki.cloud"
 
 
 def require_browser_origin(request: Request):
-    """Allow the first-party app, not cross-site form submissions or subdomain requests."""
-    allowed = {PRODUCTION_WEB_ORIGIN, *settings.flocki_cors_origins} - {"*", "null"}
+    """Allow the first-party tenant app, not cross-site form submissions or sibling subdomains."""
+    from src.app.tenancy.links import allowed_browser_origins
+
+    allowed = allowed_browser_origins() - {"*", "null"}
     site = request.headers.get("sec-fetch-site")
     origin = request.headers.get("origin")
     origin_ok = origin in allowed if origin is not None else site == "same-origin"
@@ -127,8 +130,12 @@ class GoogleCredential(BaseModel):
 
 @router.post("/login_with_google_token", response_model=AuthResponse)
 def verify_google_token(payload: GoogleCredential, response: Response, auth_service: AuthService = Depends(AuthService)):
+    from src.app.tenancy.classification import CITYCHURCH_SLUG
+    from src.app.tenancy.context import current_tenant
+
+    tenant = current_tenant()
     client_id = settings.flocki_google_client_id
-    if not client_id:
+    if not client_id or tenant is None or tenant.slug != CITYCHURCH_SLUG:
         raise invalid_credentials()
     try:
         info = id_token.verify_oauth2_token(payload.token.get_secret_value(), requests.Request(), client_id)

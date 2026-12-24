@@ -16,6 +16,7 @@ from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import Column, Integer, String, JSON, Index, func, select, or_
+from sqlalchemy.types import Uuid
 
 from src.app.database import Base, SessionLocal, get_db
 from src.app.sermons.access import get_sermon_actor
@@ -37,6 +38,7 @@ log = logging.getLogger(__name__)
 
 class State(Base):
     __tablename__ = "slack_state"
+    tenant_id = Column(Uuid(as_uuid=True), primary_key=True)
     key = Column(String, primary_key=True)
     data = Column(JSON, nullable=False)
 
@@ -57,12 +59,23 @@ class Job(Base):
 
 
 def read(db, key="config", lock=False):
-    row = db.get(State, key, with_for_update=lock)
+    from src.app.tenancy.context import current_tenant_id
+
+    tenant_id = current_tenant_id()
+    query = select(State).where(State.key == key)
+    if tenant_id is not None:
+        query = query.where(State.tenant_id == tenant_id)
+    if lock:
+        query = query.with_for_update()
+    row = db.scalar(query)
     return row.data if row else {}
 
 
 def put(db, key, data):
-    db.merge(State(key=key, data=data))
+    from src.app.tenancy.context import require_tenant
+
+    tenant = require_tenant()
+    db.merge(State(tenant_id=tenant.id, key=key, data=data))
     db.flush()
 
 
@@ -350,7 +363,9 @@ def save(data:Config, db=DB, actor=Actor):
     check(c,"Connect first")
     if data.enabled:
         check(len(setting("CONSUMER_KEY"))>=32,"Slack callback signing key is missing",503)
-        check(setting("WEB_ORIGIN").startswith("https://"),"Set HTTPS web origin",503)
+        from src.app.tenancy.links import tenant_link_origin
+        origin = tenant_link_origin() or setting("WEB_ORIGIN")
+        check(origin.startswith("https://"),"Set HTTPS web origin",503)
     check(len(set((r.owner,r.kind) for r in data.routes))==len(data.routes),"Duplicate routing rule")
     for r in data.routes:
         check(r.private or r.channel,"Choose a channel")
@@ -553,7 +568,8 @@ def publish_step_notice(db, c, j, run, step, origin):
 def publish(db,c,j):
     from src.app.people_flows.service import person
     data=j.data
-    origin=setting("WEB_ORIGIN").rstrip("/")
+    from src.app.tenancy.links import tenant_link_origin
+    origin = (tenant_link_origin() or setting("WEB_ORIGIN")).rstrip("/")
     if j.kind=="plan":
         plan=db.get(EventOccurrence,j.target,with_for_update=True)
         if not current(plan,data["digest"]) or read(db,"latest:"+str(j.target)).get("id")!=j.id:
@@ -692,18 +708,16 @@ def interact(db,c,data):
         key="event:"+data["event"]
         if read(db,key):
             return
-        db.add(State(key=key,data={"source":"slack"}))
+        from src.app.tenancy.context import require_tenant
+        db.add(State(tenant_id=require_tenant().id, key=key, data={"source":"slack"}))
         db.info["slack_inbound"]=True
         flows.add_comment(rid,CommentInput(version=run.version,body=data["text"]),db,actor)
 
 
 @router.post("/deliver")
 async def deliver(request:Request,db=DB):
-    from starlette.concurrency import run_in_threadpool
-    body=await request.body()
-    check(signed(setting("CONSUMER_KEY"),request.headers.get("x-time",""),body,
-                 request.headers.get("x-mac",""),time.time()),"Invalid signature",401)
-    return await run_in_threadpool(process,db,json.loads(body))
+    # Inbound Slack stays disabled until workspace-to-tenant mapping is verified.
+    raise HTTPException(404, "Not found")
 
 
 def process(db, data):
@@ -768,12 +782,24 @@ def process_outbox_one(db, now=None):
 
 
 def drain_outbox(stop):
-    for _ in range(20):
+    from src.app.tenancy.context import tenant_context
+    from src.app.tenancy.session import bind_request_session
+    from src.app.tenancy.workers import list_active_tenants
+
+    for tenant in list_active_tenants():
         if stop.is_set():
             break
-        with SessionLocal.begin() as db:
-            if process_outbox_one(db) is None:
-                break
+        try:
+            with tenant_context(tenant):
+                for _ in range(20):
+                    if stop.is_set():
+                        break
+                    with SessionLocal.begin() as db:
+                        bind_request_session(db)
+                        if process_outbox_one(db) is None:
+                            break
+        except Exception as exc:
+            log.error("Slack outbox tenant %s failed (%s)", tenant.slug, type(exc).__name__)
 
 
 async def run_outbox(stop):

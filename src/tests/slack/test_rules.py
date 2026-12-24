@@ -36,7 +36,7 @@ def test_invalid_signature_never_reaches_delivery(monkeypatch):
     monkeypatch.setenv("FLOCKI_SLACK_CONSUMER_KEY","x"*32)
     with pytest.raises(HTTPException) as error:
         asyncio.run(slack.deliver(SimpleNamespace(body=body,headers={}),None))
-    assert error.value.status_code==401
+    assert error.value.status_code==404
 
 
 def test_task_channel_stops_on_drift(monkeypatch):

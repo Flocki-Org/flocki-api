@@ -27,6 +27,8 @@ services:
         value: require
       - key: FLOCKI_SECRET_KEY
         generateValue: true
+      - key: FLOCKI_GATEWAY_SECRET
+        sync: false
       - key: FLOCKI_CORS_ORIGINS
         sync: false
       - key: FLOCKI_MEDIA_STORE

@@ -1,0 +1,2 @@
+-- Registry tables are created from SQLAlchemy metadata. The Python revision
+-- 056_tenant_isolation backfills tenant_id, installs constraints, RLS and roles.

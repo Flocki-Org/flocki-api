@@ -49,27 +49,26 @@ test('namespaced actions route verifies the signed form and enqueues a supported
  assert.equal(response.status,200)
 })
 
-test('queue uses manual redirect handling and only acknowledges 2xx callbacks',async t=>{
- const fake={...env,API_ORIGIN:'https://api.example.test',CONSUMER_KEY:'c'.repeat(32)}
+test('queue uses private gateway binding and only acknowledges 2xx callbacks',async()=>{
+ const fake={...env,CONSUMER_KEY:'c'.repeat(32)}
  const msg={team:'T1',user:'U1',channel:'C1',ts:'1',button:'demo'}
  const body=JSON.stringify(msg)
  for(const [status,delay] of [[200,null],[302,30],[401,30],[503,45]]){
   const calls=[]
-  t.mock.method(globalThis,'fetch',async(url,options)=>{
-   assert.equal(url,'https://api.example.test/integrations/slack/deliver')
-   assert.equal(options.method,'POST')
-   assert.equal(options.redirect,'manual')
-   assert.equal(options.body,body)
-   assert.equal(options.headers['x-mac'],await sign(fake.CONSUMER_KEY,options.headers['x-time']+':'+body))
+  let requests=0
+  const gateway={fetch:async request=>{
+   requests++
+   assert.equal(request.url,'https://flocki-gateway.internal/integrations/slack/deliver')
+   assert.equal(request.method,'POST')
+   assert.equal(request.redirect,'manual')
+   assert.equal(await request.text(),body)
+   assert.equal(request.headers.get('x-mac'),await sign(fake.CONSUMER_KEY,request.headers.get('x-time')+':'+body))
+   assert.equal(request.headers.get('X-Flocki-Gateway-Secret'),null)
    const headers=status===302?{location:'https://redirect.example.test/'}:status===503?{'retry-after':'45'}:{}
    return new Response(null,{status,headers})
-  })
-  try{
-   await worker.queue({messages:[{body:msg,ack:()=>calls.push('ack'),retry:options=>calls.push(options.delaySeconds)}]},fake)
-   assert.deepEqual(calls,delay===null?['ack']:[delay])
-   assert.equal(globalThis.fetch.mock.callCount(),1)
-  }finally{
-   globalThis.fetch.mock.restore()
-  }
+  }}
+  await worker.queue({messages:[{body:msg,ack:()=>calls.push('ack'),retry:options=>calls.push(options.delaySeconds)}]},{...fake,GATEWAY:gateway})
+  assert.deepEqual(calls,delay===null?['ack']:[delay])
+  assert.equal(requests,1)
  }
 })

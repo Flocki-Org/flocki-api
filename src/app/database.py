@@ -9,8 +9,9 @@ import time
 from typing import Optional
 from urllib.parse import parse_qsl, quote_plus, urlencode, urlparse, urlunparse
 
-from sqlalchemy import create_engine, text
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy import Column, create_engine, text
+from sqlalchemy.orm import declarative_base, declared_attr, sessionmaker
+from sqlalchemy.types import Uuid
 
 from .config import settings
 
@@ -18,6 +19,14 @@ logger = logging.getLogger(__name__)
 
 # Bare Render private hostname, e.g. dpg-cf2601g2i3mnjcmtd030-a
 _RENDER_INTERNAL_HOST = re.compile(r"^dpg-[a-z0-9]+-a$", re.IGNORECASE)
+
+# Mapped tables that stay global. Association tables receive tenant_id separately.
+_SHARED_MAPPED = frozenset({
+    "domain_event_types",
+    "tenants",
+    "tenant_provisioning_credentials",
+})
+_MANUAL_TENANT = frozenset({"slack_state"})
 
 
 def _normalize_sqlalchemy_url(url: str) -> str:
@@ -157,13 +166,49 @@ engine = create_engine(
     pool_pre_ping=True,
 )
 
+
+from sqlalchemy import event as _sa_event
+
+
+@_sa_event.listens_for(engine, "checkin")
+def _reset_tenant_connection(dbapi_connection, connection_record):
+    if engine.dialect.name != "postgresql":
+        return
+    from src.app.tenancy.session import reset_connection_scope
+    try:
+        reset_connection_scope(dbapi_connection)
+    except Exception:
+        # Never return a connection with uncertain tenant/role state to the pool.
+        connection_record.invalidate()
+
+
+class _TenantDeclarative:
+    @declared_attr
+    def tenant_id(cls):
+        table = getattr(cls, "__tablename__", None)
+        if not table or table in _SHARED_MAPPED or table in _MANUAL_TENANT:
+            return None
+        from src.app.tenancy.classification import CITYCHURCH_ID
+        from src.app.tenancy.context import current_tenant_id
+
+        # SQLite schema tests insert with raw SQL. PostgreSQL migration replaces
+        # this default with the transaction tenant setting.
+        return Column(
+            Uuid(as_uuid=True), nullable=False, index=True,
+            default=current_tenant_id, server_default=CITYCHURCH_ID,
+        )
+
+
 SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
-Base = declarative_base()
+Base = declarative_base(cls=_TenantDeclarative)
 
 
 def get_db():
+    from src.app.tenancy.session import bind_request_session
+
     db = SessionLocal()
     try:
+        bind_request_session(db)
         yield db
     finally:
         db.close()
@@ -177,10 +222,13 @@ def init_db(retries: int = 8, delay_seconds: float = 2.0) -> None:
             with engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
             from src.app.schema_updates import apply_schema_updates
-            from src.app.seed import seed_reference_data
+            from src.app.domain_events.registry import seed_catalogue
+            from src.app.database import SessionLocal as sessions
 
             apply_schema_updates(engine)
-            seed_reference_data()
+            with sessions() as db:
+                seed_catalogue(db)
+                db.commit()
             logger.info("Database schema ready (attempt %s/%s)", attempt, retries)
             return
         except Exception as exc:  # noqa: BLE001 - surface final error after retries
