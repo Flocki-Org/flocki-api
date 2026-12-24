@@ -93,7 +93,7 @@ def extract(source):
 
 
 def run_batch(stop, db_engine=engine):
-    from src.app.tenancy.classification import RUNTIME_ROLE, TENANT_SETTING
+    from src.app.tenancy.session import bind_tenant_connection
     from src.app.tenancy.context import tenant_context
     from src.app.tenancy.workers import list_active_tenants
 
@@ -107,9 +107,7 @@ def run_batch(stop, db_engine=engine):
                 if stop.is_set():
                     break
                 with tenant_context(tenant), conn.begin():
-                    conn.execute(text(f"SET LOCAL ROLE {RUNTIME_ROLE}"))
-                    conn.execute(text("SELECT set_config(:setting, :value, true)"),
-                                 {"setting": TENANT_SETTING, "value": str(tenant.id)})
+                    bind_tenant_connection(conn)
                     _run_tenant_batch(conn, stop)
         finally:
             conn.execute(text("SELECT pg_advisory_unlock(:id)"), {"id": LOCK_ID})

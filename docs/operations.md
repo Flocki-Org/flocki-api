@@ -112,3 +112,20 @@ Verify GET /healthz stays public; unauthenticated direct origin calls fail;
 CityChurch bootstrap, sign-in, and authenticated calls pass; pending setup
 works and cannot access records; unknown and reserved hosts fail; distinct
 churches cannot read or mutate each other's data (including workers and media).
+
+### Tenant request performance
+
+Tenant status is resolved directly from the registry on every request; there
+is no positive status cache, so a suspension takes effect on the next lookup.
+Registry reads use the restricted runtime role with no tenant scope. On the
+sync psycopg2 driver, role selection, setting clears and the registry lookup
+are ordered server-side in one parameterized query execution. Other drivers
+use the ordinary restricted-session path.
+
+Each request and background transaction installs its role and both local
+settings together; commits require the next transaction to rebind. Pool
+checkin still resets any persistent legacy role/settings and commits the
+sanitization, batching the commands for psycopg2. ORM SELECTs apply a common
+declarative tenant predicate; it propagates to eager and lazy loaders and a
+marker prevents duplicate predicates. PostgreSQL row-level security remains
+the isolation boundary, including raw SQL.

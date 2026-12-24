@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from sqlalchemy import event, text
+from sqlalchemy import bindparam, event, text, true
 from sqlalchemy.orm import Session, with_loader_criteria
+from sqlalchemy.orm.interfaces import UserDefinedOption
+from sqlalchemy.types import Uuid
 
 from src.app.tenancy.classification import CONTROL_ROLE, CONTROL_SETTING, RUNTIME_ROLE, TENANT_SETTING
 from src.app.tenancy.context import current_tenant_id, in_control_plane
@@ -13,6 +15,11 @@ _INSTALLED = False
 
 class TenantScopeError(RuntimeError):
     pass
+
+
+class _TenantCriteriaMarker(UserDefinedOption):
+    """The associated tenant filter follows the same loader propagation path."""
+    propagate_to_loaders = True
 
 
 def _is_tenant_mapped(cls) -> bool:
@@ -37,21 +44,41 @@ def install_session_hooks() -> None:
         if not execute_state.is_select:
             return
         tenant_id = current_tenant_id()
+        markers = [
+            option for option in execute_state.user_defined_options
+            if isinstance(option, _TenantCriteriaMarker)
+        ]
+        if markers:
+            if any(marker.payload != tenant_id for marker in markers):
+                raise TenantScopeError("Tenant changed while loading scoped records")
+            # selectin/lazy loaders can already contain the parent filter.
+            return
         if tenant_id is None:
             return
-        from src.app.database import Base
+        from src.app.database import _TenantDeclarative
 
-        for mapper in Base.registry.mappers:
-            cls = mapper.class_
-            if not _is_tenant_mapped(cls):
-                continue
-            execute_state.statement = execute_state.statement.options(
-                with_loader_criteria(
-                    cls,
-                    lambda entity: entity.tenant_id == tenant_id,
-                    include_aliases=True,
-                )
+        # All mapped tenant-owned classes inherit this mixin (including Slack
+        # State with its explicit composite key). The three shared classes
+        # are intentionally exempt, exactly as before. SQLAlchemy expands the
+        # single criterion only where a mapped subject appears in a statement.
+        # Propagate to joined, selectin and lazy loaders. A matching public
+        # SQLAlchemy user-defined marker prevents adding an already-propagated
+        # filter; independent relationship SELECTs without a marker still get it.
+        # An explicit typed bind parameter remains cacheable even when the
+        # base-class lambda analysis encounters an exempt shared model first.
+        tenant_parameter = bindparam("_flocki_tenant_scope_id", value=tenant_id, type_=Uuid(as_uuid=True), unique=True)
+        execute_state.statement = execute_state.statement.options(
+            _TenantCriteriaMarker(tenant_id),
+            with_loader_criteria(
+                _TenantDeclarative,
+                lambda entity: entity.tenant_id == tenant_parameter
+                    if getattr(entity, "__tablename__", None) not in (
+                        None, "tenant_provisioning_credentials", "tenants", "domain_event_types"
+                    ) else true(),
+                include_aliases=True,
+                propagate_to_loaders=True,
             )
+        )
 
     @event.listens_for(Session, "before_flush")
     def _enforce_writes(session, flush_context, instances):
@@ -98,19 +125,32 @@ def _apply_connection_scope(connection, mode=None) -> None:
         role, scoped_tenant = mode
         if scoped_tenant is not None and scoped_tenant != tenant_id:
             raise TenantScopeError("Tenant changed while database session was open")
-        # Transaction-scoped role and settings are reinstalled after every commit.
-        # A missing role or denied SET ROLE must raise; never fall back to owner.
-        connection.execute(text(f"SET LOCAL ROLE {role}"))
         tenant_id = scoped_tenant
         control = "on" if role == CONTROL_ROLE else ""
-    connection.execute(
-        text("SELECT set_config(:setting, :value, true)"),
-        {"setting": TENANT_SETTING, "value": str(tenant_id) if tenant_id else ""},
-    )
-    connection.execute(
-        text("SELECT set_config(:setting, :value, true)"),
-        {"setting": CONTROL_SETTING, "value": control},
-    )
+        # set_config('role', ..., true) is PostgreSQL's transaction-local role
+        # setting. All three settings are installed in one round trip; failure
+        # (including a missing/denied role) aborts the transaction before any
+        # application query. Nothing persists past commit or rollback.
+        connection.execute(
+            text(
+                "SELECT set_config('role', :role, true), "
+                "set_config(:tenant_setting, :tenant, true), "
+                "set_config(:control_setting, :control, true)"
+            ),
+            {"role": role, "tenant_setting": TENANT_SETTING,
+             "tenant": str(tenant_id) if tenant_id else "",
+             "control_setting": CONTROL_SETTING, "control": control},
+        )
+    else:
+        # Unbound owner sessions are for schema setup and test/seed tooling.
+        connection.execute(
+            text(
+                "SELECT set_config(:tenant_setting, :tenant, true), "
+                "set_config(:control_setting, :control, true)"
+            ),
+            {"tenant_setting": TENANT_SETTING, "tenant": str(tenant_id) if tenant_id else "",
+             "control_setting": CONTROL_SETTING, "control": control},
+        )
 
 
 def _bind(session: Session, role: str, tenant_id) -> None:
@@ -132,8 +172,21 @@ def bind_request_session(session: Session) -> None:
     _bind(session, RUNTIME_ROLE, tenant_id)
 
 
+def bind_registry_session(session: Session) -> None:
+    """Read shared registry without a tenant or control-plane privilege."""
+    _bind(session, RUNTIME_ROLE, None)
+
+
 def bind_control_session(session: Session) -> None:
     _bind(session, CONTROL_ROLE, None)
+
+
+def bind_tenant_connection(connection) -> None:
+    """Apply the same scope to a Core transaction used by a background job."""
+    tenant_id = current_tenant_id()
+    if tenant_id is None:
+        raise TenantScopeError("Tenant context is required")
+    _apply_connection_scope(connection, (RUNTIME_ROLE, tenant_id))
 
 
 def bind_setup_session(session: Session) -> None:
@@ -144,14 +197,22 @@ def bind_setup_session(session: Session) -> None:
     _bind(session, CONTROL_ROLE, tenant_id)
 
 
-def reset_connection_scope(dbapi_connection) -> None:
+def reset_connection_scope(dbapi_connection, *, batch_reset: bool = True) -> None:
     if dbapi_connection is None:
         return
     # A RESET rolled back by pool checkin would retain the old server state.
     # Clear persisted legacy role/settings in a separate committed transaction.
     dbapi_connection.rollback()
     with dbapi_connection.cursor() as cursor:
-        cursor.execute("RESET ROLE")
-        cursor.execute("SELECT set_config(%s, '', false)", (TENANT_SETTING,))
-        cursor.execute("SELECT set_config(%s, '', false)", (CONTROL_SETTING,))
+        # The sync engine uses psycopg2's parameterized simple-query protocol;
+        # sequential RESET and clears share one server round trip. Preserve the
+        # committed sanitization of deliberately persistent legacy state.
+        clear = "SELECT set_config(%s, '', false), set_config(%s, '', false)"
+        if batch_reset:
+            cursor.execute("RESET ROLE; " + clear, (TENANT_SETTING, CONTROL_SETTING))
+        else:
+            # Drivers using server-side parameters may reject multiple SQL
+            # commands; still combine the two clears safely.
+            cursor.execute("RESET ROLE")
+            cursor.execute(clear, (TENANT_SETTING, CONTROL_SETTING))
     dbapi_connection.commit()
