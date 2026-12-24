@@ -13,7 +13,8 @@ from src.app.church.models.database.models import Church
 from src.app.users.models.database.models import User
 from src.app.departments.models.database.models import Department
 from src.app.departments.ministry_types import BUILTIN_TYPES
-from src.app.events.models.database.models import EventOccurrence
+from src.app.events.models.database.models import EventOccurrence, EventSeries
+from src.app.events.recurrence import WEEKDAYS, dates_between, schedule_from_series
 from src.app.rosters.models import DutyAssignment
 from src.app.ministry_tasks.models import TaskCard
 from src.app.people_flows.models import Run
@@ -21,7 +22,7 @@ from src.app.sermons.models import Sermon
 from src.app.worship.models.database.models import Song
 from src.app.domain_events.models import DomainEvent, Delivery
 from src.app.website.models import Website
-from datetime import datetime
+from datetime import datetime, timedelta
 import pytest
 
 
@@ -49,6 +50,18 @@ def test_demo_seed_is_transactional_and_tenant_scoped(initialized_app_database):
                                     (EventOccurrence,10),(DutyAssignment,50),(TaskCard,40),
                                     (Run,6),(Sermon,5),(Song,8),(Website,1)]:
                     assert db.scalar(select(func.count()).select_from(cls))>=minimum, cls.__name__
+                series_rows = list(db.scalars(select(EventSeries)))
+                assert len(series_rows) == 8
+                assert sum(series.frequency == "weekly" for series in series_rows) == 5
+                for series in series_rows:
+                    start = series.start_date
+                    days = dates_between(schedule_from_series(series), start, start + timedelta(days=14))
+                    if series.frequency == "weekly":
+                        assert series.by_weekday == WEEKDAYS[start.weekday()]
+                        assert days == [start, start + timedelta(days=7), start + timedelta(days=14)]
+                    else:
+                        assert series.by_weekday is None
+                        assert days == [start]
                 assert db.scalar(select(func.count()).select_from(User))==1
                 assert not db.scalar(select(DomainEvent.id).where(DomainEvent.dispatched_at.is_(None)))
                 assert not db.scalar(select(Delivery.id).where(Delivery.status=="pending"))
