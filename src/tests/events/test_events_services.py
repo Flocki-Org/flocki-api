@@ -162,6 +162,24 @@ def test_weekly_series_lists_occurrences_with_church_location(db, events):
     assert views[0].id is None
 
 
+@pytest.mark.parametrize("missing_weekday", [None, ""])
+def test_calendar_defaults_stored_weekly_series_to_start_weekday(db, events, missing_weekday):
+    # Demo seeding/imports can bypass the normal create-series validation.
+    series = event_models.EventSeries(
+        title="Imported weekly service", event_type_id=_type(db, "Sunday Service").id,
+        start_date=D(2026, 11, 1), frequency="weekly", interval=2,
+        by_weekday=missing_weekday,
+    )
+    db.add(series)
+    db.commit()
+
+    views = events.list_occurrences(D(2026, 11, 1), D(2026, 11, 30))
+    assert _dates(views) == [D(2026, 11, 1), D(2026, 11, 15), D(2026, 11, 29)]
+    assert {view.schedule_label for view in views} == {"Every 2 weeks on Sunday"}
+    # Reading a legacy series does not rewrite it.
+    assert series.by_weekday == missing_weekday
+
+
 def test_bible_study_defaults_to_address_and_once_off(db, events):
     address = Address(street="12 Oak Lane", city="Durbanville")
     db.add(address)
