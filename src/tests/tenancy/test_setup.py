@@ -56,7 +56,7 @@ def _cleanup(tenant_id) -> None:
         db.close()
 
 
-def test_pending_setup_exchange_logo_and_complete():
+def test_pending_setup_exchange_logo_and_complete(initialized_app_database):
     slug = "setup" + uuid4().hex[:10]
     tenant_id = uuid4()
     db = SessionLocal()

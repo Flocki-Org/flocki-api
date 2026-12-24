@@ -17,7 +17,7 @@ from src.app.tenancy.migrate import apply_tenant_isolation, classify_catalogue
 from src.app.users.models.database.models import User
 
 pytestmark = pytest.mark.skipif(
-    os.getenv("FLOCKI_SKIP_PG_ISOLATION") == "1",
+    os.getenv("FLOCKI_SKIP_PG_ISOLATION") == "1" and os.getenv("CI") != "true",
     reason="PostgreSQL isolation tests skipped",
 )
 
@@ -39,6 +39,8 @@ def pg_engine():
             connection.execute(text(f"DROP DATABASE IF EXISTS {db_name}"))
             connection.execute(text(f"CREATE DATABASE {db_name}"))
     except Exception as exc:
+        if os.getenv("CI") == "true":
+            raise
         pytest.skip(f"PostgreSQL is required for isolation tests: {exc}")
     url = _admin_url().rsplit("/", 1)[0] + f"/{db_name}"
     engine = create_engine(url)

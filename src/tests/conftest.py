@@ -45,6 +45,20 @@ if (
     os.environ.setdefault("FLOCKI_API_DB_PASSWORD", _password)
 
 
+@pytest.fixture(scope="session")
+def initialized_app_database():
+    from sqlalchemy import text
+
+    from src.app.database import engine, init_db
+
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except Exception as exc:
+        pytest.fail(f"PostgreSQL is required for tenant API tests: {exc}")
+    init_db()
+
+
 @pytest.fixture(autouse=True)
 def tenant_request_context():
     from src.app.model_registry import import_all_models

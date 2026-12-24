@@ -18,7 +18,7 @@ def test_missing_tenant_is_rejected_without_dev_fallback(monkeypatch):
     assert response.status_code == 400
 
 
-def test_bootstrap_exposes_only_public_status():
+def test_bootstrap_exposes_only_public_status(initialized_app_database):
     response = client.get("/tenant/bootstrap")
     assert response.status_code == 200
     body = response.json()
