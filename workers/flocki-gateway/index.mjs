@@ -7,6 +7,7 @@ const TENANT_HOST = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.flocki\.cloud$/;
 const API_PATH = /^\/api(?:\/|$)/;
 const AUTH_PATH = /^\/browser-auth(?:\/|$)/;
 const PUBLIC_API_PATH = /^\/website-api(?:\/|$)/;
+const PLATFORM_PATH = "/api/platform/provisioning/tokens";
 const PRIVATE_SLACK_PATH = /^\/(?:flocki-slack\/v1(?:\/|$)|integrations\/slack\/deliver(?:\/|$))/i;
 const notEnabled = () => new Response("Not enabled on this test route", { status: 404 });
 const noStore = { "Cache-Control": "no-store" };
@@ -29,6 +30,11 @@ function apiLocation(location, origin, tenantOrigin, prefix) {
 export default {
   async fetch(request, env) {
     const incoming = new URL(request.url);
+    // The apex hosts the platform's own UI, never a church tenant. Only
+    // this exact operator API endpoint can reach the API from the apex.
+    if (incoming.hostname === "flocki.cloud") {
+      return apexRequest(request, incoming, env);
+    }
     const tenant = incoming.hostname.match(TENANT_HOST)?.[1];
     if (!validTenant(tenant)) {
       return new Response("Unknown hostname", { status: 404 });
@@ -54,7 +60,7 @@ export default {
       origin.search = incoming.search;
       let decodedPath;
       try { decodedPath = decodeURIComponent(origin.pathname); } catch { return new Response("Invalid path", { status: 400 }); }
-      if (PRIVATE_SLACK_PATH.test(decodedPath)) return notEnabled();
+      if (PRIVATE_SLACK_PATH.test(decodedPath) || /^\/platform(?:\/|$)/i.test(decodedPath)) return notEnabled();
       const headers = new Headers(request.headers);
       headers.delete("host");
       headers.delete("forwarded");
@@ -92,6 +98,73 @@ export default {
     });
   },
 };
+
+async function apexRequest(request, incoming, env) {
+  const noCache = { ...noStore, "X-Content-Type-Options": "nosniff" };
+  if (incoming.pathname === PLATFORM_PATH) {
+    if (request.method !== "POST" || incoming.search) return notEnabled();
+    if (request.headers.has("Origin") && request.headers.get("Origin") !== incoming.origin) {
+      return new Response("Forbidden", { status: 403, headers: noCache });
+    }
+    const authorization = request.headers.get("Authorization") || "";
+    if (!/^Bearer [^,\s]{32,512}$/i.test(authorization)) {
+      return new Response("Forbidden", { status: 403, headers: noCache });
+    }
+    if (!env.FLOCKI_GATEWAY_SECRET) {
+      return new Response("Gateway unavailable", { status: 503, headers: noCache });
+    }
+    if (!(request.headers.get("Content-Type") || "").toLowerCase().startsWith("application/json")) {
+      return new Response("Expected JSON", { status: 415, headers: noCache });
+    }
+    // Bounded body; do not forward cookies, user-supplied tenant or gateway headers.
+    const reader = request.body?.getReader();
+    if (!reader) return new Response("Expected JSON", { status: 400, headers: noCache });
+    const chunks = [];
+    let size = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 4096) {
+        await reader.cancel();
+        return new Response("Payload too large", { status: 413, headers: noCache });
+      }
+      chunks.push(value);
+    }
+    const body = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+    const response = await fetch(API_ORIGIN + "/platform/provisioning/tokens", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: authorization,
+        "X-Flocki-Gateway-Secret": env.FLOCKI_GATEWAY_SECRET },
+      body, redirect: "manual", cf: { cacheEverything: false, cacheTtl: 0 },
+    });
+    // Never follow/forward upstream redirects, cookies or other credential headers.
+    if (response.status >= 300 && response.status < 400) {
+      if (response.body) await response.body.cancel();
+      return new Response("Gateway unavailable", { status: 502, headers: noCache });
+    }
+    return new Response(response.body, { status: response.status, headers: {
+      ...noCache, "Content-Type": response.headers.get("Content-Type") || "application/json",
+    } });
+  }
+  if (!["GET", "HEAD"].includes(request.method) ||
+      /^\/(api|browser-auth|website-api|internal)(?:\/|$)/i.test(incoming.pathname)) return notEnabled();
+  const origin = new URL(WEB_ORIGIN);
+  origin.pathname = incoming.pathname;
+  origin.search = incoming.search;
+  const response = await fetch(origin, { method: request.method, redirect: "manual" });
+  if (incoming.pathname === "/platform/tenants" || incoming.pathname === "/platform/tenants/") {
+    const headers = new Headers(response.headers);
+    headers.set("Cache-Control", "no-store");
+    headers.set("Referrer-Policy", "no-referrer");
+    headers.set("X-Frame-Options", "DENY");
+    headers.set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'");
+    return new Response(response.body, { status: response.status, headers });
+  }
+  return response;
+}
 
 // Only the named Worker service binding can invoke this function. Slack's public
 // webhook remains on its separate Worker, and the API still validates its HMAC.

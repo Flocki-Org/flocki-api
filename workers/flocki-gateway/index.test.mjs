@@ -115,3 +115,38 @@ test('all valid church hosts use the registry, including pending setup', async (
   await hit('midrandchapel', '/api/website-api/website');
   assert.equal(calls.at(-1).url, 'https://flocki-api.onrender.com/website-api/website');
 });
+
+test('apex operator endpoint uses the fixed API, strips tenant and cookies, and disallows other API paths', async () => {
+  const apex = (path, init) => worker.fetch(new Request('https://flocki.cloud' + path, init), env);
+  const operator = 'Bearer synthetic-operator-' + 'x'.repeat(40);
+  const init = () => ({ method: 'POST', body: '{"slug":"test","admin_email":"admin@example.org"}',
+    headers: { Authorization: operator, 'Content-Type': 'application/json',
+      Origin: 'https://flocki.cloud', Cookie: 'irrelevant=1',
+      'X-Flocki-Tenant': 'citychurch', 'X-Flocki-Gateway-Secret': 'fake' } });
+  const response = await apex('/api/platform/provisioning/tokens', init());
+  const call = calls.at(-1);
+  assert.equal(call.url, 'https://flocki-api.onrender.com/platform/provisioning/tokens');
+  const h = new Headers(call.init.headers);
+  assert.equal(h.get('authorization'), operator);
+  assert.equal(h.get('x-flocki-gateway-secret'), env.FLOCKI_GATEWAY_SECRET);
+  assert.equal(h.get('x-flocki-tenant'), null);
+  assert.equal(h.get('cookie'), null);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('set-cookie'), null);
+  const before = calls.length;
+  assert.equal((await apex('/api/people', init())).status, 404);
+  assert.equal((await apex('/api/platform/provisioning/tokens?x=1', init())).status, 404);
+  assert.equal((await apex('/api/platform/provisioning/tokens', { ...init(), headers: { ...init().headers, Origin: 'https://other.example' } })).status, 403);
+  assert.equal((await hit('citychurch', '/api/platform/provisioning/tokens', init())).status, 404);
+  assert.equal(calls.length, before);
+});
+
+test('apex renders the trusted Flocki web app and platform page is not framed or cached', async () => {
+  const r = await worker.fetch(new Request('https://flocki.cloud/platform/tenants'), env);
+  assert.equal(calls.at(-1).url, 'https://flocki-admin.onrender.com/platform/tenants');
+  assert.equal(r.headers.get('cache-control'), 'no-store');
+  assert.match(r.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  await worker.fetch(new Request('https://flocki.cloud/'), env);
+  assert.equal(calls.at(-1).url, 'https://flocki-admin.onrender.com/');
+  assert.equal(new Headers(calls.at(-1).init.headers).get('x-flocki-tenant'), null);
+});
