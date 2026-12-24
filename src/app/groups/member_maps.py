@@ -79,7 +79,8 @@ def pinned_ministries(db: Session = Depends(get_db), actor=Depends(get_current_u
             scopes_for(db, actor.person_id, permission, user_id=actor.user_id) for permission in _WORSHIP_PAGE_PERMISSIONS
         )
         if overview or groups or ministry_map or study_maps or roster or events or tasks or worship_pages:
-            rows.append(dict(id=ministry.id, name=ministry.name, icon=ministry.icon, overview=overview, groups=groups,
+            rows.append(dict(id=ministry.id, name=ministry.name, icon=ministry.icon, ministry_type=ministry.ministry_key,
+                overview=overview, groups=groups,
                 worship=worship, roster=roster, events=events, tasks=tasks,
                 has_study_maps=study_maps, ministry_map=ministry_map))
     return rows
