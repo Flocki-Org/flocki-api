@@ -11,6 +11,7 @@ from src.app.departments.ministry_types import BUILTIN_TYPES
 from src.app.departments.models.database.models import Department, DepartmentPerson
 from src.app.domain_events import models as de
 from src.app.events.models.events import NamedTemplateItem
+from src.app.events.recurrence import WEEKDAYS
 from src.app.events.ministry_links import link_defaults_for_ministry
 from src.app.events.models.database import models as ev
 from src.app.groups.models.database import models as gr
@@ -143,7 +144,7 @@ def seed_demo_data(db, *, admin_person_id: int, admin_user_id: int, church_id: i
     sunday = today+timedelta(days=(6-today.weekday())%7 or 7)
     series = add(ev.EventSeries, event_type_id=types["Sunday Service"].id, title="Sunday morning worship",
                  description="Demo recurring service", start_date=sunday-timedelta(weeks=5),
-                 start_time=time(9), end_time=time(10,30), frequency="weekly", interval=1,
+                 start_time=time(9), end_time=time(10,30), frequency="weekly", interval=1, by_weekday="SU",
                  venue_id=venue.id, website_public=True, website_immediate=True,
                  attendance_mode="both", created_by_user_id=admin_user_id)
     events = [series]
@@ -153,9 +154,11 @@ def seed_demo_data(db, *, admin_person_id: int, admin_user_id: int, church_id: i
         ("Social / Community","Neighbourhood breakfast","hospitality"), ("Church Meeting","Members meeting","eldership"),
         ("Special Service","Thanksgiving service","service-leading")]):
         group, _ = teams[key][0]
+        start_date = today+timedelta(days=j+1)
         events.append(add(ev.EventSeries, event_type_id=types[typ].id, group_id=group.id, title=title,
-                          start_date=today+timedelta(days=j+1), start_time=time(18), end_time=time(19),
+                          start_date=start_date, start_time=time(18), end_time=time(19),
                           frequency="weekly" if j<4 else None, interval=1,
+                          by_weekday=WEEKDAYS[start_date.weekday()] if j<4 else None,
                           venue_id=study_venue.id if j==0 else venue.id,
                           website_public=j<5, website_immediate=True, created_by_user_id=admin_user_id))
 
