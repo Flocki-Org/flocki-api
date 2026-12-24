@@ -183,3 +183,65 @@ def test_s3_media_cleanup_versions_and_multipart_exact_prefix(tmp_path,monkeypat
     db=SimpleNamespace(execute=lambda *a,**kw:SimpleNamespace(all=lambda:[]))
     demo_purge._purge_media(db,ident)
     assert set(client.removed)=={"one","marker","upload"}
+
+
+def test_demo_request_burst_queues_without_extra_db_connections(initialized_app_database, monkeypatch):
+    import asyncio
+    import httpx
+    from fastapi import FastAPI
+    from starlette.concurrency import run_in_threadpool
+    from src.app.database import engine, REQUEST_POOL_SIZE, DEMO_GUARD_POOL_SIZE
+    from src.app.tenancy.context import require_tenant
+    from src.app.tenancy.demo_lock import _guard_engine
+    from src.app.tenancy.middleware import TenantGatewayMiddleware
+    from src.app.tenancy.session import bind_request_session
+
+    slug = "demoburst-" + uuid4().hex[:8]
+    ident, _ = _make_tenant(slug, True)
+    other_slug = "demoburst-" + uuid4().hex[:8]
+    other_id, _ = _make_tenant(other_slug, True)
+    expected = {slug: ident, other_slug: other_id}
+    secret = "fixture-" + "x" * 40
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("FLOCKI_GATEWAY_SECRET", secret)
+    app = FastAPI()
+    app.add_middleware(TenantGatewayMiddleware)
+    active = 0
+    peak = 0
+
+    @app.get("/probe")
+    async def probe():
+        nonlocal active, peak
+        tenant = require_tenant()
+        assert tenant.id == expected[tenant.slug]
+        active += 1
+        peak = max(peak, active)
+        assert _guard_engine().pool.checkedout() <= DEMO_GUARD_POOL_SIZE
+        try:
+            def read():
+                with SessionLocal() as db:
+                    bind_request_session(db)
+                    assert db.scalar(text("SELECT current_setting('flocki.tenant_id')")) == str(tenant.id)
+                    # Query without an explicit application tenant filter: RLS must protect other rows.
+                    return db.execute(text("SELECT last_name FROM people")).scalars().all()
+            names = await run_in_threadpool(read)
+            await asyncio.sleep(0.025)
+            return {"slug": tenant.slug, "names": names}
+        finally:
+            active -= 1
+
+    async def burst():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+            slugs = [slug, other_slug] * 6
+            responses = await asyncio.gather(*(c.get("/probe", headers={
+                "X-Flocki-Tenant": requested, "X-Flocki-Gateway-Secret": secret,
+            }) for requested in slugs))
+            assert all(r.status_code == 200 for r in responses)
+            assert [r.json() for r in responses] == [{"slug": requested, "names": [requested]} for requested in slugs]
+
+    asyncio.run(asyncio.wait_for(burst(), timeout=30))
+    assert peak == DEMO_GUARD_POOL_SIZE == 2
+    assert engine.pool.size() == REQUEST_POOL_SIZE == 4
+    assert _guard_engine().pool.size() == DEMO_GUARD_POOL_SIZE
+    assert _guard_engine().pool.checkedout() == 0
+    assert _guard_engine().pool.overflow() == 0

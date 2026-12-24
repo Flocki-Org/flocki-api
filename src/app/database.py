@@ -161,9 +161,17 @@ SQLALCHEMY_DATABASE_URL = build_database_url(
     sslmode=settings.flocki_api_db_sslmode,
 )
 
+# The production Supabase session pooler accepts 15 clients. Bound the
+# ordinary pool to four, the independent demo guard to two, and the dispatcher
+# to one: seven per process, leaving room even during a rolling deployment.
+# Keep SQLite's native pool defaults for tests and local development.
+REQUEST_POOL_SIZE = 4
+DEMO_GUARD_POOL_SIZE = 2
 engine = create_engine(
     SQLALCHEMY_DATABASE_URL,
     pool_pre_ping=True,
+    **({"pool_size": REQUEST_POOL_SIZE, "max_overflow": 0, "pool_timeout": 30}
+       if SQLALCHEMY_DATABASE_URL.startswith("postgresql") else {}),
 )
 
 

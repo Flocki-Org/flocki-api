@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import HTTPException
-from anyio import CancelScope
+from anyio import CancelScope, CapacityLimiter
 from starlette.concurrency import run_in_threadpool
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from src.app.database import engine, running_on_render
+from src.app.database import DEMO_GUARD_POOL_SIZE, engine, running_on_render
 from src.app.tenancy.context import TenantContext, reset_tenant, set_tenant
 from src.app.tenancy.gateway import (
     GATEWAY_HEADER,
@@ -20,6 +22,8 @@ from src.app.tenancy.gateway import (
 from src.app.tenancy.registry import lookup_registered_tenant
 from src.app.tenancy.session import install_session_hooks
 from src.app.tenancy.slugs import normalize_slug
+
+logger = logging.getLogger(__name__)
 
 PENDING_ENDPOINTS = frozenset({
     ("GET", "/tenant/bootstrap"),
@@ -41,6 +45,9 @@ class TenantGatewayMiddleware:
     def __init__(self, app: ASGIApp):
         self.app = app
         install_session_hooks()
+        # Queue demo requests asynchronously before checking out any guard
+        # connection, so waiting requests do not occupy the DB thread pool.
+        self.demo_slots = CapacityLimiter(DEMO_GUARD_POOL_SIZE)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
         if scope["type"] != "http":
@@ -120,8 +127,9 @@ class TenantGatewayMiddleware:
 
         try:
             tenant = await run_in_threadpool(_lookup_registered_tenant, slug)
-        except Exception:
+        except Exception as exc:
             if running_on_render():
+                logger.warning("Tenant registry lookup failed (%s)", type(exc).__name__)
                 await _send(send, 503, b'{"detail":"Tenant registry unavailable"}')
                 return
             tenant = None
@@ -151,6 +159,13 @@ class TenantGatewayMiddleware:
             await _send(send, 409, b'{"detail":"External integrations are disabled in demo workspaces"}')
             return
 
+        if tenant.is_demo:
+            async with self.demo_slots:
+                await self._serve_tenant(scope, receive, send, tenant)
+        else:
+            await self._serve_tenant(scope, receive, send, tenant)
+
+    async def _serve_tenant(self, scope, receive, send, tenant):
         guard = None
         if tenant.is_demo:
             from src.app.tenancy.demo_lock import demo_request_guard
@@ -164,7 +179,8 @@ class TenantGatewayMiddleware:
                 import json
                 await _send(send, exc.status_code, json.dumps({"detail": exc.detail}).encode())
                 return
-            except Exception:
+            except Exception as exc:
+                logger.warning("Demo workspace guard failed (%s)", type(exc).__name__)
                 await _send(send, 503, b'{"detail":"Demo workspace unavailable"}')
                 return
         token = set_tenant(tenant)
