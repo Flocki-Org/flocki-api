@@ -76,7 +76,10 @@ def prepare(db, job):
     day, clock = info["date"], info["time"]
     when = day.strftime("%A, %d %B %Y") + (clock.strftime(" at %H:%M") if clock else "")
     description = " · ".join(filter(None, (slot.label, info["ministry"], info["team"], info["service"])))
-    return (f"{description}\n{when}", slack_target(db, person, account),
+    description = f"{description}\n{when}"
+    if slot.note:
+        description += f"\nAssignment notes: {slot.note}"
+    return (description, slack_target(db, person, account),
             email_target(db, person, account, group_id),
             account.id if account else f"person-{person.id}", group_id)
 

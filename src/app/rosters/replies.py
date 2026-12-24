@@ -97,7 +97,7 @@ def summary(db, slot, day, start, title=None):
         team = serving_team(db, slot)
     return dict(label=slot.label, ministry=db.get(Department, slot.department_id).name,
                 team=db.get(Group, team).name if team else None,
-                date=day, time=start, service=title)
+                date=day, time=start, service=title, **({"note": slot.note} if slot.note else {}))
 
 
 def my_assignments(service, actor, offset, *, count_only=False):

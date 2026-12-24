@@ -922,7 +922,7 @@ def test_roster_leader_can_publish_own_ministry_without_directory_access(events,
     series = _sunday_service(events, db, recurrence=None)
     scheduled = D(2026, 11, 1)
     request = router.DutyInput(label="Reading", service_series_id=series.id, service_original_date=scheduled,
-                               person_id=reader.id, plan_item_kind="reading")
+                               person_id=reader.id, plan_item_kind="reading", note="  Romans 8:1–11  ")
     with pytest.raises(HTTPException) as exc:
         router.create_slot(other.id, request, actor, events)
     assert exc.value.status_code == 403
@@ -934,11 +934,27 @@ def test_roster_leader_can_publish_own_ministry_without_directory_access(events,
     assert exc.value.status_code == 422
     draft = router.create_slot(ministry.id, request, actor, events)
     assert draft["state"] == "draft"
+    assert draft["note"] == "Romans 8:1–11"
     assert not events.get_plan(series.id, scheduled).roster_duties
     events.save_plan(series.id, scheduled, PlanInput(status="final", items=[PlanItemInput(item_type="corporate_reading")]))
     result = router.publish(ministry.id, router.Batch(slots=[{"id": draft["id"], "revision": draft["revision"]}]), actor, events)
     assert result[0]["response_source"] is None and result[0]["response"] is None
     assert events.get_plan(series.id, scheduled).roster_duties[0].person_id == reader.id
+    assert events.get_plan(series.id, scheduled).roster_duties[0].note == "Romans 8:1–11"
+    from src.app.rosters.models import DutyAssignment
+    duty = db.get(DutyAssignment, draft["id"])
+    duty.replies[0].response = "accepted"
+    db.commit()
+    edit = router.DutyChange(**{**request.model_dump(), "note": "Romans 8:12–17", "revision": result[0]["revision"]})
+    edited = router.edit_slot(ministry.id, duty.id, edit, actor, events)
+    assert (edited["note"], edited["state"], edited["response"]) == ("Romans 8:12–17", "published", "accepted")
+    # An older client omitting the new field must not erase it.
+    legacy = router.DutyChange(**request.model_dump(exclude={"note"}), revision=edited["revision"])
+    edited = router.edit_slot(ministry.id, duty.id, legacy, actor, events)
+    assert edited["note"] == "Romans 8:12–17"
+    clear = router.DutyChange(**{**request.model_dump(), "note": "  ", "revision": edited["revision"]})
+    edited = router.edit_slot(ministry.id, duty.id, clear, actor, events)
+    assert (edited["note"], edited["state"], edited["response"]) == (None, "published", "accepted")
     occurrence = events.dao.get_occurrence(series.id, scheduled)
     assert occurrence.plan_status == "final"
     assert events.dao.occurrence_items(occurrence.id)[0].person_id == reader.id
@@ -978,9 +994,10 @@ def test_quick_reading_entry_saves_only_complete_batches_and_preserves_existing_
         router.create_readings(ministry.id, invalid, actor, events)
     assert exc.value.status_code == 422
     assert not list(db.scalars(select(DutyAssignment)))
-    valid = router.QuickReadings(readings=[reading(D(2026, 11, 1)), reading(D(2027, 2, 7))])
+    valid = router.QuickReadings(readings=[{**reading(D(2026, 11, 1)), "note":"Psalm 23"}, reading(D(2027, 2, 7))])
     saved = router.create_readings(ministry.id, valid, actor, events)
     assert [row["state"] for row in saved] == ["draft", "draft"]
+    assert [row["note"] for row in saved] == ["Psalm 23", None]
     overlap = router.QuickReadings(readings=[reading(D(2026, 11, 8)), reading(D(2027, 2, 7))])
     with pytest.raises(HTTPException) as exc:
         router.create_readings(ministry.id, overlap, actor, events)

@@ -1003,7 +1003,7 @@ class EventService:
                     if not several_sermons and view.status != "cancelled" and duties else None)
         linked = linked_people(self.dao.db, (d.person_id for d in duties))
         roster_views = [RosterDutyView(
-            id=slot.id, label=slot.label, ministry=self.dao.db.get(Department, slot.department_id).name,
+            id=slot.id, label=slot.label, note=slot.note, ministry=self.dao.db.get(Department, slot.department_id).name,
             person_id=slot.person_id,
             person_name=(_person_name(self.dao.db.get(Person, slot.person_id)) or "Reader") if slot.person_id
                 else self.dao.db.get(Group, slot.group_id).name,
