@@ -166,10 +166,13 @@ def resolve(service, actor, sid, day, lock=False):
 
 
 @router.get("/outstanding")
-def outstanding(service: EventService = Depends(EventService), actor=Depends(get_sermon_actor)):
-    rows = meetings(None, service, actor)
-    return [{key: m[key] for key in ("key", "title", "date", "time", "group_id")}
-            for m in rows if m["mode"] != "off" and (not m["published"] or m["draft"])]
+def outstanding(service: EventService = Depends(EventService), actor=Depends(get_sermon_actor),
+                count_only: bool = False):
+    rows = [m for m in meetings(None, service, actor)
+            if m["mode"] != "off" and (not m["published"] or m["draft"])]
+    if count_only:
+        return {"count": len(rows)}
+    return [{key: m[key] for key in ("key", "title", "date", "time", "group_id")} for m in rows]
 
 
 @router.get("/{sid}/{day}")

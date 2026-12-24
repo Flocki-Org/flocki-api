@@ -100,21 +100,22 @@ def summary(db, slot, day, start, title=None):
                 date=day, time=start, service=title)
 
 
-def my_assignments(service, actor, offset):
+def my_assignments(service, actor, offset, *, count_only=False):
     db = service.dao.db
     at = local_now()
     start = at.date() + timedelta(days=offset)
     end = start + timedelta(days=29)
     pid = actor.person_id
-    result = dict(start=start, end=end, linked=False, assignments=[])
+    result = dict(count=0) if count_only else dict(start=start, end=end, linked=False, assignments=[])
     if not pid or not db.scalar(select(Person.id).where(Person.id == pid, *live)):
         return result
-    result["linked"] = True
-    from src.app.rosters.models import RosterAbsence
-    from .lineups import absent_people
-    periods = list(db.scalars(
-        select(RosterAbsence).where(RosterAbsence.person_id == pid, RosterAbsence.finish > at).order_by(RosterAbsence.start)))
-    result["absences"] = [dict(id=r.id, start=r.start, finish=r.finish) for r in periods]
+    if not count_only:
+        result["linked"] = True
+        from src.app.rosters.models import RosterAbsence
+        from .lineups import absent_people
+        periods = list(db.scalars(
+            select(RosterAbsence).where(RosterAbsence.person_id == pid, RosterAbsence.finish > at).order_by(RosterAbsence.start)))
+        result["absences"] = [dict(id=r.id, start=r.start, finish=r.finish) for r in periods]
     services = {(s.series_id, s.original_date): s for s in service.list_occurrences(
         start, end, include_cancelled=False, order_of_service_only=False)}
     teams = group_ids(pid)
@@ -130,12 +131,18 @@ def my_assignments(service, actor, offset):
         occurrence = services.get((slot.service_series_id, slot.service_original_date))
         day, clock = (occurrence.date, occurrence.start_time) if occurrence else (slot.duty_date, slot.start_time)
         if upcoming(day, clock, at):
+            response = personal_response(slot, pid)
+            if count_only:
+                result["count"] += int(not response)
+                continue
             result["assignments"].append(dict(
-                id=slot.id, revision=slot.revision, response=personal_response(slot, pid),
+                id=slot.id, revision=slot.revision, response=response,
                 unavailable=bool(absent_people(db, slot, [pid], periods, occurrence)),
                 **summary(db, slot, day, clock, occurrence.title if occurrence else None)))
             if slot.purpose == "service_leader" and occurrence and occurrence.id:
                 result["assignments"][-1]["plan_key"] = occurrence.id
+    if count_only:
+        return result
     leaders = {s.id: s for s in services.values() if s.id}
     if any("plan_key" in row for row in result["assignments"]):
         from src.app.events.permissions import visible_occurrences

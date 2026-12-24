@@ -189,8 +189,9 @@ def seed_demo_data(db, *, admin_person_id: int, admin_user_id: int, church_id: i
                          service_theme="Praise and prayer", worship_team_group_id=group.id,
                          service_leader_id=lead.id)
         if week<0:
-            register = {"marks":[1 if i%5 else 2 for i in range(len(people))],
-                        "extra":[], "anonymous":3, "first":1, "room":None, "note":"Fictional attendance register"}
+            marks = [1 if i%5 else 2 for i in range(len(people))]
+            register = {"marks":marks,
+                        "extra":[], "anonymous":3, "first":1, "room":marks.count(1)+3, "note":"Fictional attendance register"}
             occurrence.attendance_mode="both"
             occurrence.attendance_version=1
             occurrence.attendance_data={"members":[{"id":p.id,"name":p.first_name+" "+p.last_name} for p in people],

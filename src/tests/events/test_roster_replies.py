@@ -117,15 +117,19 @@ def test_own_window_team_independence_and_change_requires_correct_account(setup)
     duty(db, day=date(2030, 1, 1))  # Already started
     duty(db, 2)
     assert client.get(MINE).status_code == 401
+    assert client.get(MINE + "?count_only=true").status_code == 401
     window = client.get(MINE, headers=USER).json()
     assert (window["start"], window["end"]) == ("2030-01-01", "2030-01-30")
     assert [row["id"] for row in window["assignments"]] == [direct, team]
     assert window["assignments"][1]["team"] == "Blue"
+    assert client.get(MINE + "?count_only=true", headers=USER).json() == {"count": 2}
+    assert client.get(MINE + "?count_only=true&offset=30", headers=USER).json() == {"count": 1}
     assert [row["id"] for row in client.get(MINE + "?offset=30", headers=USER).json()["assignments"]] == [later]
     payload = dict(ANSWER, revision=1)
     assert client.post(f"{MINE}/{direct}", headers=OTHER, json=payload).status_code == 404
     assert client.post(f"{MINE}/{direct}", headers=USER, json=dict(payload, revision=3)).status_code == 409
     assert client.post(f"{MINE}/{team}", headers=USER, json=payload).json()["response"] == "tentative"
+    assert client.get(MINE + "?count_only=true", headers=USER).json() == {"count": 1}
     assert client.post(f"{MINE}/{team}", headers=OTHER, json=dict(payload, response="declined")).is_success
     assert client.post(f"{MINE}/{team}", headers=USER, json=dict(payload, response="accepted")).is_success
     slot = db.get(DutyAssignment, team)

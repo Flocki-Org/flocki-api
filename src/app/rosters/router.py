@@ -185,8 +185,8 @@ def private(response: Response):
 
 @router.get("/mine", dependencies=[Depends(private)])
 def mine(offset: int = Query(0, ge=0, le=3650), actor=Depends(get_current_user),
-         service: EventService = Depends(EventService)):
-    return replies.my_assignments(service, actor, offset)
+         service: EventService = Depends(EventService), count_only: bool = False):
+    return replies.my_assignments(service, actor, offset, count_only=count_only)
 
 
 @router.post("/mine/{slot_id}", dependencies=[Depends(private)])
