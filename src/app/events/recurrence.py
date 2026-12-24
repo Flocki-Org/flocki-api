@@ -47,11 +47,16 @@ def parse_list(value: str | None) -> list[str]:
 
 
 def schedule_from_series(series) -> Schedule:
+    weekdays = tuple(parse_list(series.by_weekday))
+    # Match the create/edit default for rows written by seeders or imports.
+    # An empty byweekday passed to dateutil expands every day of the week.
+    if series.frequency == "weekly" and not weekdays:
+        weekdays = (WEEKDAYS[series.start_date.weekday()],)
     return Schedule(
         start_date=series.start_date,
         frequency=series.frequency,
         interval=series.interval or 1,
-        weekdays=tuple(parse_list(series.by_weekday)),
+        weekdays=weekdays,
         positions=tuple(int(value) for value in parse_list(series.by_set_pos)),
         until=series.until,
     )
