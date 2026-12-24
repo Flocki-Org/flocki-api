@@ -9,9 +9,8 @@ from functools import lru_cache
 
 from fastapi import HTTPException
 from sqlalchemy import create_engine, text
-from sqlalchemy.pool import NullPool
 
-from src.app.database import engine
+from src.app.database import DEMO_GUARD_POOL_SIZE, engine
 
 
 def demo_lock_key(tenant_id) -> int:
@@ -20,9 +19,11 @@ def demo_lock_key(tenant_id) -> int:
 
 @lru_cache(maxsize=1)
 def _guard_engine():
-    # A separate non-pooled connection avoids deadlocking the normal DB pool
-    # when many HTTP requests hold the lock while acquiring request sessions.
-    return create_engine(engine.url, poolclass=NullPool)
+    # Keep the request-wide lock independent of ordinary request sessions.
+    # A bounded pool reuses connections instead of opening one for every HTTP
+    # request, without borrowing from the pool the protected request needs.
+    return create_engine(engine.url, pool_size=DEMO_GUARD_POOL_SIZE,
+                         max_overflow=0, pool_pre_ping=True, pool_timeout=30)
 
 
 @contextmanager
