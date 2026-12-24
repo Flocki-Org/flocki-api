@@ -198,7 +198,7 @@ def protect_last_superadmin_person(db: Session, person_id: int):
         protect_last_superadmin(db, user)
 
 
-def bootstrap_superadmin(db: Session, user_id: int | None = None):
+def bootstrap_superadmin(db: Session, user_id: int | None = None, commit: bool = True):
     """Register fixed roles and bootstrap the one legacy admin exactly once."""
     lock_access_changes(db)
     admin = None
@@ -227,7 +227,8 @@ def bootstrap_superadmin(db: Session, user_id: int | None = None):
     if admin.bootstrap_complete:
         if not _active_superadmins(db):
             raise RuntimeError("RBAC cannot start without an active Superadmin")
-        db.commit()
+        if commit:
+            db.commit()
         return
     if user_id is None:
         user = db.scalar(select(User).where(User.email == BOOTSTRAP_EMAIL))
@@ -246,7 +247,8 @@ def bootstrap_superadmin(db: Session, user_id: int | None = None):
     admin.bootstrap_complete = True
     AuditDAO(db).record("person_access", user.person_id, "bootstrap_superadmin",
                         {"role_ids": [admin.id]}, actor_user_id=user.id)
-    db.commit()
+    if commit:
+        db.commit()
 
 
 def _has_ceiling(db, actor_person_id, grants, *, actor_user_id=None):

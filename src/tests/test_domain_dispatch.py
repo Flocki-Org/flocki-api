@@ -194,8 +194,12 @@ def test_whole_church_dm_addresses_only_the_selected_linked_account(database, mo
             assert [d.status for d in rows] == ["sent", "sent"]
             assert all(row.access_key for row in rows)
             assert rows[0].access_key != rows[1].access_key
-        assert calls == [("USELECTED", {"label": "Person added", "direct_message": True}),
-                         ("USELECTED", {"label": "You have a new notification", "direct_message": True})]
+            first_key, second_key = rows[0].access_key, rows[1].access_key
+        origin = "https://citychurch.flocki.cloud/notifications/activity/"
+        assert calls == [
+            ("USELECTED", {"label": "Person added", "direct_message": True, "open_link": origin + first_key}),
+            ("USELECTED", {"label": "You have a new notification", "direct_message": True, "open_link": origin + second_key}),
+        ]
         await engine.dispose()
 
     asyncio.run(verify())

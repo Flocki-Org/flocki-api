@@ -75,6 +75,7 @@ class LinkResult(BaseModel):
     expires_at: datetime
     invite_id: int
     kind: Literal["invite", "reset"]
+    url: str | None = None
 
 
 def _active_query():
@@ -149,7 +150,15 @@ def _make_link(db: Session, user: User, actor: User, kind: Literal["invite", "re
     db.flush()
     AuditDAO(db).record("access_invite" if kind == "invite" else "access_account", user.id, kind + "_link_issued", actor_user_id=actor.id)
     db.commit()
-    return LinkResult(token=token, expires_at=expires.replace(tzinfo=UTC), invite_id=link.id, kind=kind)
+    from src.app.tenancy.links import invite_link
+
+    return LinkResult(
+        token=token,
+        expires_at=expires.replace(tzinfo=UTC),
+        invite_id=link.id,
+        kind=kind,
+        url=invite_link(token, reset=kind == "reset"),
+    )
 
 
 def _invite_link(db: Session, id: int) -> AccountLink:

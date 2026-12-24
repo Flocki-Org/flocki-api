@@ -562,9 +562,8 @@ def email_feedback(data: SuppressionInput, authorization: str = Header(default="
     from src.app.domain_events.email_limits import digest
     from sqlalchemy.dialects.postgresql import insert as postgres
     from sqlalchemy.dialects.sqlite import insert as sqlite
-    token = os.getenv("FLOCKI_EMAIL_FEEDBACK_SECRET", "")
-    if len(token) < 32 or not secrets.compare_digest(authorization.encode(), ("Bearer " + token).encode()):
-        raise HTTPException(403, "Forbidden")
+    # Provider callbacks cannot yet be mapped to a verified tenant.
+    raise HTTPException(404, "Not found")
     insert = sqlite if db.get_bind().dialect.name == "sqlite" else postgres
     db.execute(insert(EmailSuppression).values(digest=digest(data.email), reason=data.reason)
                .on_conflict_do_nothing())

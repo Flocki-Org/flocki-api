@@ -32,7 +32,7 @@ class Department(Base):
     updated_at = Column(DateTime, default=_naive_utcnow, onupdate=_naive_utcnow, nullable=False)
     parent = relationship("Department", remote_side=[id], backref="children")
     __table_args__ = (
-        Index("ix_departments_ministry_key", "ministry_key", unique=True),
+        Index("ix_departments_ministry_key", "tenant_id", "ministry_key", unique=True),
         Index("ix_departments_parent", "parent_id"),
         Index("ix_departments_name", "name"),
     )
@@ -79,7 +79,7 @@ class AppRole(Base):
     updated_at = Column(DateTime, default=_naive_utcnow, onupdate=_naive_utcnow, nullable=False)
     department = relationship("Department")
     __table_args__ = (
-        Index("ux_app_roles_name", "name", unique=True),
+        Index("ux_app_roles_name", "tenant_id", "name", unique=True),
         Index("ix_app_roles_department", "department_id"),
         Index("ix_app_roles_kind", "kind"),
     )

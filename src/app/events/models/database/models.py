@@ -33,8 +33,8 @@ class EventType(Base):
     created_at = Column(DateTime, default=_naive_utcnow, nullable=False)
     updated_at = Column(DateTime, default=_naive_utcnow, onupdate=_naive_utcnow, nullable=False)
     __table_args__ = (
-        Index("ux_event_types_name", "name", unique=True),
-        Index("ux_event_types_seed_key", "seed_key", unique=True),
+        Index("ux_event_types_name", "tenant_id", "name", unique=True),
+        Index("ux_event_types_seed_key", "tenant_id", "seed_key", unique=True),
     )
 
 
@@ -260,5 +260,6 @@ class NamedServiceTemplate(Base):
 
     id = Column(Integer, primary_key=True)
     name = Column(String(120), nullable=False)
-    name_key = Column(String(360), nullable=False, unique=True)
+    name_key = Column(String(360), nullable=False)
     items = Column(JSON, nullable=False)
+    __table_args__ = (Index("named_service_templates_name_key_key", "tenant_id", "name_key", unique=True),)

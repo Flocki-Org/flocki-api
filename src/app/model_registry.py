@@ -28,3 +28,26 @@ def import_all_models() -> None:
     from src.app.domain_events import models as domain_event_models  # noqa: F401
     from src.app import slack  # noqa: F401
     from src.app import geocoding  # noqa: F401
+    from src.app.tenancy import models as tenant_models  # noqa: F401
+    _attach_association_tenant_columns()
+    from src.app.tenancy.session import install_session_hooks
+    install_session_hooks()
+
+
+def _attach_association_tenant_columns() -> None:
+    from sqlalchemy import Column
+    from sqlalchemy.types import Uuid
+
+    from src.app.database import Base
+
+    for name in ("household_people", "group_venues"):
+        table = Base.metadata.tables.get(name)
+        if table is None or "tenant_id" in table.c:
+            continue
+        from src.app.tenancy.classification import CITYCHURCH_ID
+        from src.app.tenancy.context import current_tenant_id
+
+        table.append_column(Column(
+            "tenant_id", Uuid(as_uuid=True), nullable=False, index=True,
+            default=current_tenant_id, server_default=CITYCHURCH_ID,
+        ))

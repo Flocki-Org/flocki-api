@@ -307,10 +307,24 @@ def _loop(session_factory):
         if _stop.is_set():
             return
         try:
-            while not _stop.is_set():
-                with session_factory() as db:
-                    if not run_batch(db):
-                        break
+            from src.app.tenancy.context import tenant_context
+            from src.app.tenancy.session import bind_request_session
+            from src.app.tenancy.workers import list_active_tenants
+
+            progressed = False
+            for tenant in list_active_tenants():
+                if _stop.is_set():
+                    return
+                try:
+                    with tenant_context(tenant):
+                        while not _stop.is_set():
+                            with session_factory() as db:
+                                bind_request_session(db)
+                                if not run_batch(db):
+                                    break
+                                progressed = True
+                except Exception:
+                    logger.exception("Geocoding batch failed for tenant %s", tenant.slug)
         except Exception:
             logger.exception("Geocoding batch failed")
 

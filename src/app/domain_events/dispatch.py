@@ -93,7 +93,14 @@ def slack_open_link(delivery):
 
 
 def web_origin(setting):
+    from src.app.tenancy.links import tenant_link_origin
+
+    tenant_origin = tenant_link_origin()
+    if tenant_origin:
+        return tenant_origin
     origin = os.getenv(setting, "").rstrip("/")
+    if origin.startswith("http://localhost") or origin.startswith("http://127.0.0.1"):
+        return origin
     try:
         url = urlsplit(origin)
         if (url.scheme != "https" or not url.hostname or url.username or url.password
@@ -360,17 +367,36 @@ async def run(stop, engine):
     try:
         while not stop.is_set():
             try:
-                for handler, limit in ((fan_out_one, EVENT_BATCH), (deliver_one, SEND_BATCH),
-                                       (deliver_invitation, SEND_BATCH)):
-                    for _ in range(limit):
-                        if stop.is_set():
-                            break
-                        async with sessions.begin() as session:
-                            if not await handler(session):
-                                break
+                from src.app.tenancy.context import tenant_context
+                from src.app.tenancy.workers import list_active_tenants
+
+                for tenant in await asyncio.to_thread(list_active_tenants):
+                    if stop.is_set():
+                        break
+                    try:
+                        with tenant_context(tenant):
+                            for handler, limit in ((fan_out_one, EVENT_BATCH), (deliver_one, SEND_BATCH),
+                                                   (deliver_invitation, SEND_BATCH)):
+                                for _ in range(limit):
+                                    if stop.is_set():
+                                        break
+                                    async with sessions.begin() as session:
+                                        await session.connection()
+                                        if session.bind and session.bind.dialect.name == "postgresql":
+                                            from sqlalchemy import text
+                                            from src.app.tenancy.classification import TENANT_SETTING
+                                            await session.execute(
+                                                text("SELECT set_config(:setting, :value, true)"),
+                                                {"setting": TENANT_SETTING, "value": str(tenant.id)},
+                                            )
+                                        if not await handler(session):
+                                            break
+                            if not stop.is_set() and now() >= next_prune:
+                                async with sessions.begin() as session:
+                                    await prune(session)
+                    except Exception as exc:
+                        log.error("Domain dispatcher tenant %s paused (%s)", tenant.slug, type(exc).__name__)
                 if not stop.is_set() and now() >= next_prune:
-                    async with sessions.begin() as session:
-                        await prune(session)
                     next_prune = now() + timedelta(minutes=30)
             except Exception as exc:
                 # Don't log payloads, credentials or private event details.

@@ -13,7 +13,7 @@ class User(Base):
     password = Column(String)
     enabled = Column(Boolean, nullable=False, default=True, server_default=true())
     person_id = Column(Integer, ForeignKey('people.id'))
-    __table_args__ = (UniqueConstraint('email', name='users_uc'), UniqueConstraint('person_id', name='person_id_uc'))
+    __table_args__ = (UniqueConstraint('tenant_id', 'email', name='users_uc'), UniqueConstraint('tenant_id', 'person_id', name='person_id_uc'))
 
 
 class BrowserSession(Base):

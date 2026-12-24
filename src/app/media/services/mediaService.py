@@ -62,13 +62,11 @@ class MediaService:
         if private and not allow_private:
             raise NoMediaItemException("No media item with that ID")
         if media_item.store == 'local':
-            store = Path(settings.flocki_media_base_path).resolve()
-            try:
-                path = Path(media_item.address).resolve()
-                if not path.is_relative_to(store) or not path.is_file():
-                    raise NoMediaItemException("No media item with that ID")
-            except (OSError, RuntimeError, ValueError, TypeError) as exc:
-                raise NoMediaItemException("No media item with that ID") from exc
+            from src.app.tenancy.media import local_path_allowed
+
+            path = local_path_allowed(media_item.address)
+            if path is None:
+                raise NoMediaItemException("No media item with that ID")
             file_rsp = FileResponse(
                 str(path), media_type=display_media_type(media_item.content_type), filename=media_item.filename,
                 content_disposition_type="attachment" if as_attachment else "inline",
@@ -80,7 +78,12 @@ class MediaService:
             if(media_item is None):
                 raise NoMediaItemException(f"No media item with the filename stored for the provided ID: {id}")
             #return StreamingResponse
-            obj = self.s3Utils.get_file(media_item.filename)
+            from src.app.tenancy.media import s3_object_allowed
+
+            object_name = s3_object_allowed(media_item.filename)
+            if object_name is None:
+                raise NoMediaItemException("No media item with that ID")
+            obj = self.s3Utils.get_file(object_name)
             #response = FileResponse(None, filename=media_item.filename, media_type=media_item.content_type, content_disposition_type="attachment")
             #file_obj = io.BytesIO(obj['Body'].read())
 
@@ -108,9 +111,9 @@ class MediaService:
         if settings.flocki_media_store == 'local':
             # The display filename never contributes to the filesystem path.
             # Exclusive creation also refuses an existing file or symlink.
-            base_path = Path(settings.flocki_media_base_path).resolve()
-            base_path.mkdir(parents=True, exist_ok=True)
-            file_path = base_path / uuid4().hex
+            from src.app.tenancy.media import new_local_path
+
+            file_path = new_local_path()
             with file_path.open("xb") as target:
                 copyfileobj(file.file, target)
 
@@ -123,12 +126,15 @@ class MediaService:
                 content_type=file.content_type)
 
         elif settings.flocki_media_store == 's3':
-            if self.s3Utils.upload_file(file.file, filename):
+            from src.app.tenancy.media import s3_object_name
+
+            object_name = s3_object_name(filename)
+            if self.s3Utils.upload_file(file.file, object_name):
                 media_item = CreateMediaItem(
                     store=settings.flocki_media_store,
-                    address="s3://"+settings.flocki_s3_bucket_name+"/"+filename,
+                    address="s3://"+settings.flocki_s3_bucket_name+"/"+object_name,
                     created=datetime.now(),
-                    filename=filename,
+                    filename=object_name,
                     description=description,
                     content_type=file.content_type
                 )

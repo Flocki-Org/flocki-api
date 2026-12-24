@@ -23,13 +23,13 @@ class Song(Base):
     authors = relationship("AuthorSong", back_populates="song", cascade="all, delete-orphan")
 
     # unique key code
-    __table_args__ = (UniqueConstraint('code', name='songs_code_uc'),)
+    __table_args__ = (UniqueConstraint('tenant_id', 'code', name='songs_code_uc'),)
 
 class Author(Base):
     __tablename__ = 'authors'
     id = Column(BigInteger, primary_key=True, index=True)
     name = Column(String)
-    __table_args__ = (UniqueConstraint('name', name='authors_name_uc'),)
+    __table_args__ = (UniqueConstraint('tenant_id', 'name', name='authors_name_uc'),)
 
 class AuthorSong(Base):
     __tablename__ = 'author_songs'

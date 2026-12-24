@@ -29,14 +29,16 @@ PENDING = text("""
     SELECT s.id, s.media_item_id, m.store, m.address, m.filename
     FROM sheets s JOIN media_items m ON m.id = s.media_item_id
     LEFT JOIN flocki_lyrics.song_lyric_index i ON i.sheet_id = s.id AND i.media_item_id = s.media_item_id
-    WHERE s.type = 'LYRICS' AND (i.sheet_id IS NULL OR i.retry_after <= now())
+    WHERE s.type = 'LYRICS' AND s.tenant_id = NULLIF(current_setting('flocki.tenant_id', true), '')::uuid
+      AND (i.sheet_id IS NULL OR i.retry_after <= now())
     ORDER BY s.id LIMIT :batch
 """)
 SAVE = text("""
-    INSERT INTO flocki_lyrics.song_lyric_index (sheet_id, media_item_id, indexed_text, outcome, retry_after)
-    SELECT id, media_item_id, :lyrics, :outcome,
+    INSERT INTO flocki_lyrics.song_lyric_index (tenant_id, sheet_id, media_item_id, indexed_text, outcome, retry_after)
+    SELECT tenant_id, id, media_item_id, :lyrics, :outcome,
            CASE WHEN :outcome = 'retry' THEN now() + interval '1 hour' END
     FROM sheets WHERE id = :sheet_id AND media_item_id = :media_id AND type = 'LYRICS'
+      AND tenant_id = NULLIF(current_setting('flocki.tenant_id', true), '')::uuid
     ON CONFLICT (sheet_id) DO UPDATE SET media_item_id = excluded.media_item_id,
         indexed_text = excluded.indexed_text, outcome = excluded.outcome, retry_after = excluded.retry_after
 """)
@@ -91,39 +93,53 @@ def extract(source):
 
 
 def run_batch(stop, db_engine=engine):
+    from src.app.tenancy.classification import TENANT_SETTING
+    from src.app.tenancy.context import tenant_context
+    from src.app.tenancy.workers import list_active_tenants
+
     with db_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
         if not conn.scalar(text("SELECT pg_try_advisory_lock(:id)"), {"id": LOCK_ID}):
             return
         try:
-            rows = conn.execute(PENDING, {"batch": BATCH}).all()
-            s3 = None
-            outcomes = {"ready": 0, "unreadable": 0, "retry": 0}
-            for sheet_id, media_id, store, address, filename in rows:
+            for tenant in list_active_tenants():
                 if stop.is_set():
                     break
-                try:
-                    if store == "local":
-                        with open(address, "rb") as source:
-                            lyrics = extract(source)
-                    elif store == "s3":
-                        if s3 is None:
-                            s3 = S3Utils(settings.flocki_s3_bucket_name, settings.flocki_s3_region_name,
-                                         settings.flocki_s3_access_key, settings.flocki_s3_secret_access_key,
-                                         config=S3_SETTINGS)
-                        with closing(s3.get_file(filename)["Body"]) as source:
-                            lyrics = extract(source)
-                    else:
-                        lyrics = ""
-                    outcome = "ready" if lyrics else "unreadable"
-                except Exception as exc:
-                    LOG.warning("Lyric index sheet %s deferred (%s)", sheet_id, type(exc).__name__)
-                    lyrics, outcome = "", "retry"
-                conn.execute(SAVE, dict(sheet_id=sheet_id, media_id=media_id, lyrics=lyrics, outcome=outcome))
-                outcomes[outcome] += 1
-            if any(outcomes.values()):
-                LOG.info("Lyric index batch: %s", outcomes)
+                with tenant_context(tenant):
+                    conn.execute(text("SELECT set_config(:setting, :value, false)"),
+                                 {"setting": TENANT_SETTING, "value": str(tenant.id)})
+                    _run_tenant_batch(conn, stop)
         finally:
             conn.execute(text("SELECT pg_advisory_unlock(:id)"), {"id": LOCK_ID})
+
+
+def _run_tenant_batch(conn, stop):
+    rows = conn.execute(PENDING, {"batch": BATCH}).all()
+    s3 = None
+    outcomes = {"ready": 0, "unreadable": 0, "retry": 0}
+    for sheet_id, media_id, store, address, filename in rows:
+        if stop.is_set():
+            break
+        try:
+            if store == "local":
+                with open(address, "rb") as source:
+                    lyrics = extract(source)
+            elif store == "s3":
+                if s3 is None:
+                    s3 = S3Utils(settings.flocki_s3_bucket_name, settings.flocki_s3_region_name,
+                                 settings.flocki_s3_access_key, settings.flocki_s3_secret_access_key,
+                                 config=S3_SETTINGS)
+                with closing(s3.get_file(filename)["Body"]) as source:
+                    lyrics = extract(source)
+            else:
+                lyrics = ""
+            outcome = "ready" if lyrics else "unreadable"
+        except Exception as exc:
+            LOG.warning("Lyric index sheet %s deferred (%s)", sheet_id, type(exc).__name__)
+            lyrics, outcome = "", "retry"
+        conn.execute(SAVE, dict(sheet_id=sheet_id, media_id=media_id, lyrics=lyrics, outcome=outcome))
+        outcomes[outcome] += 1
+    if any(outcomes.values()):
+        LOG.info("Lyric index batch: %s", outcomes)
 
 
 async def index_loop(stop):

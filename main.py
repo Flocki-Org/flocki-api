@@ -18,6 +18,9 @@ from src.app.church.routers import church
 from src.app.church.demo_logo import install_demo_logo
 from src.app.config import settings
 from src.app.database import SessionLocal, engine, init_db, running_on_render
+from src.app.tenancy.gateway import verify_gateway_configuration
+from src.app.tenancy.middleware import TenantGatewayMiddleware
+from src.app.tenancy.router import router as tenant_router
 from src.app.domain_events import dispatch as domain_dispatch
 from src.app.domain_events.registry import seed_catalogue
 from src.app.images.routers import image
@@ -91,15 +94,33 @@ def seed_dev_admin(db) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     verify_signing_configuration()
+    verify_gateway_configuration()
     init_db()
+    from src.app.seed import seed_reference_data
+    from src.app.tenancy.classification import CITYCHURCH_SLUG
+    from src.app.tenancy.context import tenant_context
+    from src.app.tenancy.registry import lookup_tenant
+    from src.app.tenancy.session import bind_control_session, bind_request_session
+
+    seed_reference_data()
     with SessionLocal() as db:
-        seed_dev_admin(db)
-        bootstrap_superadmin(db)
-        seed_catalogue(db)
-        db.commit()
+        bind_control_session(db)
+        citychurch = lookup_tenant(db, CITYCHURCH_SLUG)
+    if citychurch and citychurch.status == "active":
+        with tenant_context(citychurch):
+            with SessionLocal() as db:
+                bind_request_session(db)
+                seed_dev_admin(db)
+                try:
+                    bootstrap_superadmin(db)
+                except RuntimeError:
+                    logger.info("CityChurch RBAC bootstrap deferred until an administrator exists.")
     try:
-        with SessionLocal.begin() as db:
-            install_demo_logo(db)
+        if citychurch and citychurch.status == "active":
+            with tenant_context(citychurch):
+                with SessionLocal.begin() as db:
+                    bind_request_session(db)
+                    install_demo_logo(db)
     except Exception:
         logger.exception("Could not install demo branding. Will retry on next startup.")
     logger.info("Startup complete")
@@ -122,8 +143,15 @@ async def lifespan(app: FastAPI):
             await slack_task
 
 
+_docs = None if running_on_render() else "/docs"
+_redoc = None if running_on_render() else "/redoc"
+_openapi = None if running_on_render() else "/openapi.json"
+
 app = FastAPI(
     title="Flocki API",
+    docs_url=_docs,
+    redoc_url=_redoc,
+    openapi_url=_openapi,
     description=(
         "Church management API. People profiles cover contact details, households, "
         "family relationships, categories, custom fields, membership and archiving. "
@@ -185,6 +213,7 @@ app.include_router(group.router)
 app.include_router(department.router)
 app.include_router(ministry_rosters.router)
 app.include_router(importer.router)
+app.include_router(tenant_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -193,11 +222,12 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(TenantGatewayMiddleware)
 
 
 @app.get("/")
 def index():
-    return "Hello this is the first endpoint of the flocki-api."
+    return "Flocki"
 
 
 @app.get("/healthz")

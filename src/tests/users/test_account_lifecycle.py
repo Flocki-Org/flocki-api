@@ -272,7 +272,7 @@ def test_standalone_invite_cannot_be_used_after_privilege_granted_by_someone_els
 @pytest.mark.parametrize(("trusted", "seconds"), [(False, 8 * 3600), (True, 14 * 86400)])
 def test_first_party_cookie_session(portal, trusted, seconds):
     client, engine, _, _ = portal
-    origin = {"Origin": login.PRODUCTION_WEB_ORIGIN, "X-Flocki-Browser": "1", "Sec-Fetch-Site": "same-origin"}
+    origin = {"Origin": "http://localhost:3000", "X-Flocki-Browser": "1", "Sec-Fetch-Site": "same-origin"}
     credentials = {"username": "admin@example.com", "password": PASS, "trusted_device": str(trusted).lower()}
     assert client.post("/browser-auth/login", data=credentials).status_code == 403
     response = client.post("/browser-auth/login", headers=origin, data=credentials)

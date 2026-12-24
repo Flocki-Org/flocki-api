@@ -1,0 +1,2 @@
+-- Re-drop global unique indexes after model metadata is tenant-scoped.
+-- Python revision 058_tenant_model_uniques performs the change.
