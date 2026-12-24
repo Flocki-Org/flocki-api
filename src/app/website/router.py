@@ -12,6 +12,7 @@ from starlette.datastructures import Headers
 from src.app.church.models.database.models import Church
 from src.app.database import get_db
 from src.app.media.services.mediaService import MediaService, NoMediaItemException
+from src.app.tenancy.context import require_tenant
 
 from .models import Publication, Website, WebsiteImage
 from .schemas import Site, initial_site
@@ -201,7 +202,7 @@ def public_image(
 
 @public_router.get("/website")
 def website(doc=Depends(hosted), db=Depends(get_db)):
-    return public_data(db, doc)
+    return {**public_data(db, doc), "is_demo": require_tenant().is_demo}
 
 
 @public_router.get("/events")

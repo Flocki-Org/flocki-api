@@ -47,6 +47,12 @@ def test_publication(portal):
     assert save(2).status_code == 200
     live = c.get("/website-api/website")
     assert live.json()["site"]["name"] == "Grace"
+    assert live.json()["is_demo"] is False
+    # The publication endpoint carries the authoritative demo marker without a separate bootstrap.
+    from dataclasses import replace
+    from src.app.tenancy.context import require_tenant, tenant_context
+    with tenant_context(replace(require_tenant(), is_demo=True)):
+        assert c.get("/website-api/website").json()["is_demo"] is True
     assert "Hidden page" not in live.text
     with Session(portal[1]) as db:
         assert website_url(db, "https://example.org") == "https://example.org/web"
