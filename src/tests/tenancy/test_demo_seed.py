@@ -62,6 +62,11 @@ def test_demo_seed_is_transactional_and_tenant_scoped(initialized_app_database):
                     else:
                         assert series.by_weekday is None
                         assert days == [start]
+                registers = [o.attendance_data["published"] for o in db.scalars(select(EventOccurrence))
+                             if o.attendance_data and o.attendance_data.get("published")]
+                assert len(registers) == 5
+                for register in registers:
+                    assert register["room"] == register["marks"].count(1) + register["anonymous"]
                 assert db.scalar(select(func.count()).select_from(User))==1
                 assert not db.scalar(select(DomainEvent.id).where(DomainEvent.dispatched_at.is_(None)))
                 assert not db.scalar(select(Delivery.id).where(Delivery.status=="pending"))

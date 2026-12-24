@@ -119,10 +119,13 @@ def test_outstanding_shows_only_unfinished_meeting_links(db, events, monkeypatch
     day = today - a.timedelta(days=today.weekday() + 1)
     s = _sunday_service(events, db, start_date=day, attendance_mode="off")
     assert not a.outstanding(events, actor)
+    assert a.outstanding(events, actor, count_only=True) == {"count": 0}
     a.update(s.id, day, a.Change(action="enable", version=0), events, actor)
     link, = a.outstanding(events, actor)
+    assert a.outstanding(events, actor, count_only=True) == {"count": 1}
     assert link["date"] == day
     assert set(link) == {"key", "title", "date", "time", "group_id"}
     a.update(s.id, day, a.Change(action="complete", version=1, register=a.Register(
         marks=[], room=5, note="Private")), events, actor)
     assert not a.outstanding(events, actor)
+    assert a.outstanding(events, actor, count_only=True) == {"count": 0}
