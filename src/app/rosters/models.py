@@ -15,6 +15,7 @@ class DutyAssignment(Base):
     duty_date = Column(Date)
     start_time = Column(Time)
     label = Column(String(120), nullable=False)
+    note = Column(String(500))
     plan_item_kind = Column(String(24))
     purpose = Column(String(24))
     replaces_id = Column(Integer)

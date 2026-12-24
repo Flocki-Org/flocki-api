@@ -441,6 +441,7 @@ class ServiceLeaderAssignment(BaseModel):
 class RosterDutyView(BaseModel):
     id: int
     label: str
+    note: Optional[str] = None
     ministry: str
     person_id: Optional[int] = None
     person_name: str

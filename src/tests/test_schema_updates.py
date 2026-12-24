@@ -228,3 +228,36 @@ def test_call_to_worship_readings_migrate_to_the_dedicated_item_type():
             "call_to_worship_reading", "reading", "call_to_worship_reading",
         ]
     apply_schema_updates(engine)
+
+
+def test_roster_note_upgrade_preserves_existing_assignments_and_is_reentrant():
+    from datetime import date
+    from sqlalchemy.orm import Session
+    from src.app.departments.models.database.models import Department
+    from src.app.people.models.database.models import Person
+    from src.app.rosters.models import DutyAssignment
+
+    engine = _engine()
+    apply_schema_updates(engine)
+    with Session(engine) as db:
+        ministry = Department(name="Readers", roster_enabled=True)
+        person = Person(first_name="Reader")
+        db.add_all([ministry, person])
+        db.flush()
+        duty = DutyAssignment(department_id=ministry.id, person_id=person.id,
+                              label="Read", duty_date=date(2027, 1, 1), state="published")
+        db.add(duty)
+        db.commit()
+        ident = duty.id
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE ministry_duty_assignments DROP COLUMN note"))
+        connection.execute(text("DELETE FROM schema_migrations WHERE version = '062_roster_assignment_note'"))
+    apply_schema_updates(engine)
+    with Session(engine) as db:
+        old = db.get(DutyAssignment, ident)
+        assert (old.label, old.state, old.note) == ("Read", "published", None)
+        old.note = "Psalm 23"
+        db.commit()
+    apply_schema_updates(engine)
+    with Session(engine) as db:
+        assert db.get(DutyAssignment, ident).note == "Psalm 23"

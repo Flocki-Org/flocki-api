@@ -2,7 +2,7 @@ from datetime import date, time, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import or_, select, tuple_
 
 from src.app.access.ministry import roster_ids
@@ -56,6 +56,7 @@ def display(person):
 
 class DutyInput(BaseModel):
     label: str = Field(min_length=1, max_length=120)
+    note: str | None = Field(None, max_length=500)
     service_series_id: int | None = Field(None, gt=0)
     service_original_date: date | None = None
     duty_date: date | None = None
@@ -63,6 +64,11 @@ class DutyInput(BaseModel):
     person_id: int | None = Field(None, gt=0)
     group_id: int | None = Field(None, gt=0)
     plan_item_kind: Literal["reading"] | None = None
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def trim_note(cls, value):
+        return (value.strip() or None) if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def validate_duty(self):
@@ -386,6 +392,17 @@ def edit_slot(department_id: int, slot_id: int, payload: DutyChange, actor=Depen
         raise HTTPException(409, "This assignment was cancelled")
     valid_choice(service, department, payload)
     changes = payload.model_dump(exclude={"revision"})
+    # Older clients do not send a note. Preserve it unless deliberately cleared.
+    if "note" not in payload.model_fields_set:
+        changes.pop("note", None)
+    if (row.state == "published" and "note" in changes and row.note != changes["note"]
+            and all(getattr(row, key) == value for key, value in changes.items() if key != "note")):
+        # Instructions alone do not replace the volunteer or invalidate RSVPs.
+        records.log(db, row, "Updated assignment note")
+        row.note = changes["note"]
+        row.revision += 1
+        db.commit()
+        return view(db, row, editor=True)
     if department.ministry_key == SERVICE_LEADING:
         if (row.service_series_id, row.service_original_date) != (payload.service_series_id, payload.service_original_date):
             raise HTTPException(409, "Cancel the old assignment before moving it to another service")
@@ -395,7 +412,7 @@ def edit_slot(department_id: int, slot_id: int, payload: DutyChange, actor=Depen
             if row.person_id == payload.person_id and row.response != "withdrawn":
                 raise HTTPException(409, "Choose a different leader")
             replacement = DutyAssignment(department_id=department.id, purpose=leading.PURPOSE,
-                                         replaces_id=row.id, **changes)
+                                         replaces_id=row.id, **{"note": row.note, **changes})
             db.add(replacement)
             db.commit()
             return view(db, replacement)
@@ -502,6 +519,7 @@ def accessible_rosters(actor=Depends(get_current_user), service: EventService = 
 
 
 class QuickReading(BaseModel):
+    note: str | None = Field(None, max_length=500)
     service_series_id: int = Field(gt=0)
     service_original_date: date
     person_id: int = Field(gt=0)

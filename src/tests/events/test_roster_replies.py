@@ -111,7 +111,7 @@ def drain(db):
 
 def test_own_window_team_independence_and_change_requires_correct_account(setup):
     db, client, _ = setup
-    direct = duty(db)
+    direct = duty(db, note="Bring the printed order")
     team = duty(db, None, group_id=40)
     later = duty(db, day=date(2030, 1, 31))
     duty(db, day=date(2030, 1, 1))  # Already started
@@ -122,6 +122,8 @@ def test_own_window_team_independence_and_change_requires_correct_account(setup)
     assert (window["start"], window["end"]) == ("2030-01-01", "2030-01-30")
     assert [row["id"] for row in window["assignments"]] == [direct, team]
     assert window["assignments"][1]["team"] == "Blue"
+    assert window["assignments"][0]["note"] == "Bring the printed order"
+    assert "note" not in window["assignments"][1]
     assert client.get(MINE + "?count_only=true", headers=USER).json() == {"count": 2}
     assert client.get(MINE + "?count_only=true&offset=30", headers=USER).json() == {"count": 1}
     assert [row["id"] for row in client.get(MINE + "?offset=30", headers=USER).json()["assignments"]] == [later]
@@ -142,10 +144,12 @@ def test_own_window_team_independence_and_change_requires_correct_account(setup)
 
 def test_email_without_account_requires_confirmation_and_supports_opt_out(setup):
     db, client, mail = setup
-    slot = duty(db, 3)
+    slot = duty(db, 3, note="Romans 8:1–11 <not markup>")
     drain(db)
     sent = mail.send.await_args.args[0]
     assert sent.recipient == "member3@example.org" and "Welcome &lt;desk&gt;" in sent.html
+    assert "Romans 8:1–11 &lt;not markup&gt;" in sent.html
+    assert "Romans 8:1–11 <not markup>" in sent.text
     actions = re.findall(r"/roster-reply#(\w+)\.([\w-]+)", sent.html)
     assert [choice for choice, _ in actions] == ["accepted", "tentative", "declined"]
     token, = set(token for _, token in actions)
@@ -153,7 +157,8 @@ def test_email_without_account_requires_confirmation_and_supports_opt_out(setup)
     for _ in range(2):
         result = client.post(PREVIEW, json=dict(token=token))
         assert result.status_code == 200 and result.headers["cache-control"] == "private, no-store"
-        assert set(result.json()) == {"label", "ministry", "team", "date", "time", "service"}
+        assert set(result.json()) == {"label", "ministry", "team", "date", "time", "service", "note"}
+        assert result.json()["note"] == "Romans 8:1–11 <not markup>"
     assert client.get(CONFIRM).status_code == 405
     assert client.post(CONFIRM, json=dict(ANSWER, token="a" * 43)).status_code == 410
     assert client.post(CONFIRM, json=dict(ANSWER, token=token, response="unknown")).status_code == 422
