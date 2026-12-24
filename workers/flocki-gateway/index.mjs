@@ -7,7 +7,7 @@ const TENANT_HOST = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.flocki\.cloud$/;
 const API_PATH = /^\/api(?:\/|$)/;
 const AUTH_PATH = /^\/browser-auth(?:\/|$)/;
 const PUBLIC_API_PATH = /^\/website-api(?:\/|$)/;
-const PLATFORM_PATH = "/api/platform/provisioning/tokens";
+const PLATFORM_PATHS = new Set(["/api/platform/provisioning/tokens", "/api/platform/demo/inspect", "/api/platform/demo/rotate"]);
 const PRIVATE_SLACK_PATH = /^\/(?:flocki-slack\/v1(?:\/|$)|integrations\/slack\/deliver(?:\/|$))/i;
 const notEnabled = () => new Response("Not enabled on this test route", { status: 404 });
 const noStore = { "Cache-Control": "no-store" };
@@ -101,7 +101,7 @@ export default {
 
 async function apexRequest(request, incoming, env) {
   const noCache = { ...noStore, "X-Content-Type-Options": "nosniff" };
-  if (incoming.pathname === PLATFORM_PATH) {
+  if (PLATFORM_PATHS.has(incoming.pathname)) {
     if (request.method !== "POST" || incoming.search) return notEnabled();
     if (request.headers.has("Origin") && request.headers.get("Origin") !== incoming.origin) {
       return new Response("Forbidden", { status: 403, headers: noCache });
@@ -134,7 +134,7 @@ async function apexRequest(request, incoming, env) {
     const body = new Uint8Array(size);
     let offset = 0;
     for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
-    const response = await fetch(API_ORIGIN + "/platform/provisioning/tokens", {
+    const response = await fetch(API_ORIGIN + incoming.pathname.slice(4), {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: authorization,
         "X-Flocki-Gateway-Secret": env.FLOCKI_GATEWAY_SECRET },

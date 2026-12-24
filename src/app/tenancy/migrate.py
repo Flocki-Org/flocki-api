@@ -270,17 +270,36 @@ def _composite_foreign_keys(connection: Connection, tables: list[tuple[str, str]
         ref_columns = list(row["ref_columns"])
         if columns[:1] == ["tenant_id"]:
             continue
-        new_name = f"fk_{table}_{row['name']}_tenant"[:63]
+        # Long generated constraint names previously collided after truncation,
+        # silently leaving the second FK globally scoped. Include a digest of
+        # its full identity; a name collision must not skip protection.
+        identity = "|".join([row["schema"], table, row["name"], row["ref_schema"], ref_table, *columns, *ref_columns])
+        suffix = hashlib.sha256(identity.encode()).hexdigest()[:16]
+        new_name = f"fk_{table[:30]}_{suffix}_tenant"
         if _constraint_exists(connection, row["schema"], table, new_name):
-            continue
+            raise RuntimeError("Unexpected composite foreign key name collision")
         qualified = _qualified(connection, row["schema"], table)
         ref_qualified = _qualified(connection, row["ref_schema"], ref_table)
         child_cols = ", ".join(["tenant_id", *columns])
         parent_cols = ", ".join(["tenant_id", *ref_columns])
-        parent_unique = f"ux_{ref_table}_tenant_{'_'.join(ref_columns)}"[:63]
-        connection.execute(text(
-            f"CREATE UNIQUE INDEX IF NOT EXISTS {parent_unique} ON {ref_qualified} ({parent_cols})"
-        ))
+        # Reuse the existing tenant-leading unique index/constraint whenever
+        # possible. A hashed name avoids identifier truncation collisions without
+        # creating a redundant index for every repaired reference.
+        expected_columns = ["tenant_id", *ref_columns]
+        catalog = inspect(connection)
+        ref_schema = row["ref_schema"]
+        existing_indexes = catalog.get_indexes(ref_table, schema=ref_schema)
+        has_parent_unique = any(
+            index.get("unique") and index.get("column_names") == expected_columns
+            and not (index.get("dialect_options") or {}).get("postgresql_where")
+            for index in existing_indexes
+        ) or catalog.get_pk_constraint(ref_table, schema=ref_schema).get("constrained_columns") == expected_columns
+        if not has_parent_unique:
+            parent_suffix = hashlib.sha256("|".join([ref_schema, ref_table, *ref_columns]).encode()).hexdigest()[:16]
+            parent_unique = f"ux_{ref_table[:30]}_{parent_suffix}_tenant"
+            connection.execute(text(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS {parent_unique} ON {ref_qualified} ({parent_cols})"
+            ))
         on_delete = delete_map.get(row["on_delete"], "NO ACTION")
         if on_delete in {"SET NULL", "SET DEFAULT"}:
             # PostgreSQL 15+: clearing an optional relationship must not clear
@@ -588,3 +607,14 @@ def classify_catalogue(engine: Engine) -> dict[str, list[str]]:
         if name not in present and name.split(".")[-1] not in present:
             missing.append(name)
     return {"unclassified": unclassified, "missing": missing}
+
+
+def repair_composite_tenant_foreign_keys(connection: Connection) -> None:
+    """Repair legacy non-composite tenant FKs, including truncated-name collisions.
+
+    Deliberately let ADD CONSTRAINT validate all existing rows. A cross-tenant
+    reference must be investigated rather than silently repaired or deleted.
+    """
+    if connection.dialect.name != "postgresql":
+        return
+    _composite_foreign_keys(connection, _tenant_tables(connection))

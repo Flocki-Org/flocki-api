@@ -169,3 +169,55 @@ Smoke-test the apex UI with no operator key (no token issued), verify direct
 API calls and church-host calls cannot use the platform endpoint even with a
 forged tenant header, and verify the existing church bootstrap endpoints.
 Only issue real setup tokens at the operator's request.
+
+### Demo workspaces and hard conversion
+
+When registering a **new** workspace in Platform administration, opt into
+"Load demo data" if the church is intended for demonstration only. The
+registry records `is_demo = true`; all existing workspaces are real by
+default. The pending tenant setup transaction creates the first administrator,
+church, reference catalogue and synthetic dataset together; a failed seed
+cannot activate the workspace or consume the invitation. See
+[demo dataset](demo-dataset.md) for module coverage and what is intentionally
+not populated. Every fictional record belongs to the demo tenant UUID.
+No real church can be marked demo by issuing a replacement token.
+
+Demo workspaces display a persistent warning. Slack connection/actions, external
+email/Slack notification and roster sends, and paid external geocoding are
+disabled for demos. Normal authenticated views, roster acceptance inside Flocki,
+internal tasks and inbox activity remain available. Existing real church
+behavior is unchanged. The published demo website contains fictional content.
+
+To perform a **permanent** demo reset or convert to real:
+1. At the platform operator page, inspect the exact subdomain using the operator
+   key. Confirm it is a marked demo. A real workspace is never eligible.
+2. Choose reset demo (fresh pending demo) or convert to real (fresh pending real).
+   Enter the administrator email and type the exact subdomain. The inspected
+   UUID must still match the registry when submitted.
+3. The service obtains exclusive per-demo advisory locks, suspends the old UUID
+   durably, verifies the complete tenant table/FK catalogue and purges the exact
+   old media namespace, including configured S3 object versions and multipart
+   uploads when supported. Shared locks protect in-flight HTTP requests (including
+   uploads) and scoped worker transactions. Database deletion is scoped to that
+   UUID under restricted control-role RLS and uses FK dependency ordering; there
+   are no `TRUNCATE` operations, global deletes or trigger/RLS bypasses.
+4. The old tenant and every tenant-owned row, setup credential, audit record,
+   browser session and queued job are hard-deleted. A fresh UUID, the same slug,
+   and one new setup token are created transactionally. Existing sessions and
+   copied tokens for the old UUID are invalid. Nothing from the demo, including
+   admin identity, is carried into the new real workspace.
+5. If a media operation, catalogue verification or SQL operation fails after
+   suspension, no replacement token is issued. The original demo is inaccessible;
+   inspect and retry the same UUID after resolving the error. Do not reactivate
+   or repurpose a partially cleaned demo. Completion is returned only after
+   verification and commit. Historical database/backups and media in a prior
+   disconnected storage service are governed by their separate retention policy.
+
+Migration 060 adds explicit demo mode. Migration 061 repairs missing
+tenant-composite references (including legacy truncated constraint-name
+collisions), validating existing data and failing closed on unsafe references.
+Back up and test the database upgrade before merging API changes; then deploy
+web and the updated Cloudflare Worker with its existing secret bindings and
+all three apex/church/Slack routes intact. Only three exact platform POST
+paths are allowed at the apex. Never run demo wipe tests on a live workspace;
+test against disposable PostgreSQL and mocked object storage.

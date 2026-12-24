@@ -65,6 +65,10 @@ class AddressService:
         return self.addressFactory.create_address_from_address_entity(self.addressDAO.get_address_by_id(id))
 
     def suggest(self, text: str):
+        from src.app.tenancy.context import current_tenant
+        tenant = current_tenant()
+        if tenant is not None and tenant.is_demo:
+            return []  # Use manually supplied demo addresses without provider requests.
         query = (text or "").strip()
         if len(query) < 3:
             return []

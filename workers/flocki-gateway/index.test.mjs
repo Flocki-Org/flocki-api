@@ -150,3 +150,20 @@ test('apex renders the trusted Flocki web app and platform page is not framed or
   assert.equal(calls.at(-1).url, 'https://flocki-admin.onrender.com/');
   assert.equal(new Headers(calls.at(-1).init.headers).get('x-flocki-tenant'), null);
 });
+
+test('demo inspect and hard reset are exact apex-only operator routes', async () => {
+  const operator = 'Bearer synthetic-operator-' + 'x'.repeat(40);
+  const opts = () => ({ method:'POST', body:'{"slug":"example"}', headers: {
+    Authorization: operator, 'Content-Type':'application/json', Origin:'https://flocki.cloud',
+    'X-Flocki-Tenant':'citychurch', Cookie:'irrelevant=1' } });
+  for (const path of ['/demo/inspect', '/demo/rotate']) {
+    const response = await worker.fetch(new Request('https://flocki.cloud/api/platform'+path,opts()),env);
+    const call = calls.at(-1);
+    assert.equal(call.url, 'https://flocki-api.onrender.com/platform'+path);
+    assert.equal(new Headers(call.init.headers).get('x-flocki-tenant'),null);
+    assert.equal(new Headers(call.init.headers).get('cookie'),null);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    assert.equal((await hit('citychurch','/api/platform'+path,opts())).status,404);
+  }
+  assert.equal((await worker.fetch(new Request('https://flocki.cloud/api/platform/demo/unknown',opts()),env)).status,404);
+});

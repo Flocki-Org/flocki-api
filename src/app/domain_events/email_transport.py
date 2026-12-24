@@ -75,7 +75,7 @@ def provider() -> Provider | None:
 
     tenant = current_tenant()
     # Unconfigured tenants must not inherit CityChurch Mailtrap credentials.
-    if tenant is None or tenant.slug != CITYCHURCH_SLUG:
+    if tenant is None or tenant.is_demo or tenant.slug != CITYCHURCH_SLUG:
         return None
     if os.getenv("FLOCKI_EMAIL_PROVIDER", "mailtrap").lower() != "mailtrap":
         return None

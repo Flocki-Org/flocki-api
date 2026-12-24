@@ -90,6 +90,10 @@ def setting(name):
 
 
 def slack(c, method, **payload):
+    from src.app.tenancy.context import current_tenant
+    tenant = current_tenant()
+    if tenant is not None and tenant.is_demo:
+        raise HTTPException(409, "External integrations are disabled in demo workspaces")
     token = Fernet(setting("KEY")).decrypt(c["token"].encode()).decode()
     try:
         url = "https://slack.com/api/"+method
@@ -789,6 +793,8 @@ def drain_outbox(stop):
     for tenant in list_active_tenants():
         if stop.is_set():
             break
+        if tenant.is_demo:
+            continue
         try:
             with tenant_context(tenant):
                 for _ in range(20):
