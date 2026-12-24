@@ -41,43 +41,50 @@ _WORSHIP_PAGE_PERMISSIONS = ("songs.view", "song_sheets.view", "song_usage.expor
 
 
 @router.get("/navigation/pinned-ministries")
-def pinned_ministries(db: Session = Depends(get_db), actor=Depends(get_current_user)):
+def pinned_ministries(db: Session = Depends(get_db), actor=Depends(get_current_user), include_all: bool = False):
     overview = global_access(db, actor, "departments.view")
     global_groups = global_access(db, actor, "groups.view")
     all_maps = global_access(db, actor, "addresses.view")
     led = study_groups(db, actor.person_id)
     scoped = led | administered_groups(db, actor.person_id) | coordinator_groups(db, actor.person_id) | managed_groups(db, actor.person_id)
     led_ministries = set(db.scalars(select(Group.department_id).where(Group.id.in_(led)))) if led else set()
-    ministries = db.scalars(select(Department).where(
-        Department.active.is_(True),
-        or_(Department.show_in_main_menu.is_(True),
-            and_(Department.ministry_key.in_((WORSHIP, "service-leading")), Department.show_in_main_menu.is_(None))),
-    ).order_by(Department.name, Department.id)).all()
+    query = select(Department).where(Department.active.is_(True))
+    if not include_all:
+        query = query.where(or_(Department.show_in_main_menu.is_(True),
+            and_(Department.ministry_key.in_((WORSHIP, "service-leading")), Department.show_in_main_menu.is_(None))))
+    ministries = db.scalars(query.order_by(Department.name, Department.id)).all()
     led_rosters = roster_ids(db, actor.person_id)
     coordinated = coordinated_ministries(db, actor.person_id)
     global_rosters = overview or global_access(db, actor, "departments.edit")
+    events_access = overview or global_access(db, actor, "events.view") or global_access(db, actor, "services.view")
+    worship_access = any(scopes_for(db, actor.person_id, permission, user_id=actor.user_id) for permission in _WORSHIP_PAGE_PERMISSIONS)
+    groups_by_ministry = {}
+    if not overview and ministries:
+        # A group may belong to its original ministry or a linked ministry.
+        # Collect permitted groups in two batched queries, never one per ministry.
+        ids = [ministry.id for ministry in ministries]
+        base = (Group.automatic.is_(False), Group.status == "active", Group.archived_at.is_(None))
+        owned = select(Group.department_id.label("ministry_id"), Group.id, Group.name).where(Group.department_id.in_(ids), *base)
+        linked = select(DepartmentGroup.department_id.label("ministry_id"), Group.id, Group.name).join(
+            Group, Group.id == DepartmentGroup.group_id
+        ).where(DepartmentGroup.department_id.in_(ids), *base)
+        if not global_groups:
+            owned = owned.where(Group.id.in_(scoped))
+            linked = linked.where(Group.id.in_(scoped))
+        for row in db.execute(owned.union(linked).order_by("name", "id")):
+            groups_by_ministry.setdefault(row.ministry_id, []).append({"id": row.id, "name": row.name})
     rows = []
     for ministry in ministries:
-        groups = []
-        if not overview:
-            linked = select(DepartmentGroup.group_id).where(DepartmentGroup.department_id == ministry.id)
-            query = select(Group.id, Group.name).where(or_(Group.department_id == ministry.id, Group.id.in_(linked)),
-                                                        Group.automatic.is_(False), Group.status == "active", Group.archived_at.is_(None))
-            if not global_groups:
-                query = query.where(Group.id.in_(scoped))
-            groups = [dict(row._mapping) for row in db.execute(query.order_by(Group.name, Group.id))]
+        groups = groups_by_ministry.get(ministry.id, [])
         roster = bool(ministry.roster_enabled and (global_rosters or ministry.id in led_rosters))
         events = bool(ministry.events_enabled is not False and (
-            overview or ministry.id in coordinated
-            or global_access(db, actor, "events.view") or global_access(db, actor, "services.view")))
+            events_access or ministry.id in coordinated))
         from src.app.ministry_tasks.service import can_view
-        tasks = bool(ministry.tasks_enabled is True and can_view(db, actor, ministry.id))
+        tasks = bool(ministry.tasks_enabled is True and (overview or can_view(db, actor, ministry.id)))
         ministry_map = bool(ministry.address_map_enabled and (all_maps or overview or ministry.id in coordinated))
         study_maps = bool(ministry.address_map_enabled and ministry.id in led_ministries)
         worship = ministry.ministry_key == WORSHIP
-        worship_pages = worship and any(
-            scopes_for(db, actor.person_id, permission, user_id=actor.user_id) for permission in _WORSHIP_PAGE_PERMISSIONS
-        )
+        worship_pages = worship and worship_access
         if overview or groups or ministry_map or study_maps or roster or events or tasks or worship_pages:
             rows.append(dict(id=ministry.id, name=ministry.name, icon=ministry.icon, ministry_type=ministry.ministry_key,
                 overview=overview, groups=groups,
