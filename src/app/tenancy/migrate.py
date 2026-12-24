@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
+import shutil
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Connection, Engine
@@ -458,14 +461,20 @@ def _migrate_local_media(connection: Connection) -> None:
                 resolved = source.resolve()
             except OSError:
                 continue
-            if not resolved.is_file():
+            # Legacy uploads were random files directly beneath the media
+            # base. Never import another tenant's directory or an external path.
+            if source.is_symlink() or resolved.parent != base or not resolved.is_file():
                 continue
-            if tenant_dir in resolved.parents or resolved.parent == tenant_dir:
+            try:
+                tenant_dir.mkdir(parents=True, exist_ok=True)
+                if tenant_dir.resolve() != tenant_dir:
+                    raise OSError("Invalid tenant storage directory")
+                target = _copy_verified_legacy_media(resolved, tenant_dir, row["id"])
+            except OSError:
+                # Keep the original pointer and file; CityChurch legacy reads
+                # remain supported. Never log private file paths.
+                logger.warning("Legacy tenant media copy deferred")
                 continue
-            tenant_dir.mkdir(parents=True, exist_ok=True)
-            target = tenant_dir / resolved.name
-            if not target.exists():
-                resolved.replace(target)
             connection.execute(
                 text("UPDATE media_items SET address = :address WHERE id = :id"),
                 {"address": str(target), "id": row["id"]},
@@ -473,6 +482,37 @@ def _migrate_local_media(connection: Connection) -> None:
         # Existing S3 objects stay readable for CityChurch until a verified copy
         # into the tenant prefix is completed. New uploads always use the prefix.
 
+
+
+def _media_digest(path: Path) -> bytes:
+    with path.open("rb") as media:
+        return hashlib.file_digest(media, "sha256").digest()
+
+
+def _copy_verified_legacy_media(source: Path, tenant_dir: Path, media_id: int) -> Path:
+    """Keep the pre-migration source intact even if the DB transaction rolls back."""
+    expected = _media_digest(source)
+    target = tenant_dir / f"legacy-{media_id}"
+    if target.exists() or target.is_symlink():
+        if not target.is_symlink() and target.is_file() and _media_digest(target) == expected:
+            return target
+        # A different existing file is not ours; never overwrite it.
+        target = tenant_dir / f"legacy-{media_id}-{uuid4().hex}"
+    created = False
+    try:
+        with target.open("xb") as output:
+            created = True
+            with source.open("rb") as input_file:
+                shutil.copyfileobj(input_file, output)
+            output.flush()
+            os.fsync(output.fileno())
+        if _media_digest(target) != expected or _media_digest(source) != expected:
+            raise OSError("Legacy media copy did not verify")
+    except OSError:
+        if created:
+            target.unlink(missing_ok=True)
+        raise
+    return target
 
 def _constraint_exists(connection: Connection, schema: str, table: str, name: str) -> bool:
     return bool(connection.scalar(text(
