@@ -134,3 +134,46 @@ def test_runtime_role_cannot_bypass_rls(pg_engine):
             "SELECT relforcerowsecurity FROM pg_class WHERE relname = 'users'"
         ))
         assert forced is True
+
+
+def test_bound_request_role_and_tenant_survive_commit_and_pool_reuse(pg_engine):
+    from src.app.tenancy.classification import CONTROL_ROLE
+    from src.app.tenancy.session import bind_control_session, bind_request_session
+
+    with tenant_context(TenantContext(UUID(CITYCHURCH_ID), "citychurch", "active")):
+        with Session(pg_engine) as db:
+            bind_request_session(db)
+            for _ in range(2):
+                assert db.scalar(text("SELECT current_user")) == RUNTIME_ROLE
+                assert db.scalar(text("SELECT current_setting(:s, true)"), {"s": TENANT_SETTING}) == CITYCHURCH_ID
+                assert db.scalar(text("SELECT count(*) FROM users WHERE tenant_id != :t"), {"t": CITYCHURCH_ID}) == 0
+                db.commit()
+        with Session(pg_engine) as control:
+            bind_control_session(control)
+            assert control.scalar(text("SELECT current_user")) == CONTROL_ROLE
+            assert control.scalar(text("SELECT count(*) FROM users")) == 0
+            assert control.scalar(text("SELECT count(*) FROM tenants")) >= 2
+
+
+def test_set_null_foreign_key_preserves_tenant(pg_engine):
+    from src.app.tenancy.session import bind_request_session
+    from src.app.users.models.database.models import AccountLink
+    from datetime import datetime, timedelta
+
+    with tenant_context(TenantContext(UUID(CITYCHURCH_ID), "citychurch", "active")):
+        with Session(pg_engine) as db:
+            bind_request_session(db)
+            target = User(email="target-fk@example.org")
+            issuer = User(email="issuer-fk@example.org")
+            db.add_all([target, issuer])
+            db.flush()
+            link = AccountLink(user_id=target.id, issued_by_user_id=issuer.id, kind="invite",
+                               token_hash="a"*64, expires_at=datetime.now() + timedelta(days=1))
+            db.add(link)
+            db.flush()
+            link_id = link.id
+            db.delete(issuer)
+            db.commit()
+            refreshed = db.get(AccountLink, link_id)
+            assert refreshed.issued_by_user_id is None
+            assert str(refreshed.tenant_id) == CITYCHURCH_ID

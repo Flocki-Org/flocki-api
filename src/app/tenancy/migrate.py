@@ -61,9 +61,11 @@ def apply_tenant_isolation(connection: Connection) -> None:
         _add_tenant_column(connection, schema, table, citychurch)
     if dialect == "postgresql":
         _postgres_constraints(connection, tables)
-        _postgres_roles_and_rls(connection, tables)
+        # Existing rows belong to CityChurch. Perform the one-time maintenance
+        # before FORCE RLS; a non-superuser owner would otherwise see no rows.
         _invalidate_legacy_credentials(connection)
         _migrate_local_media(connection)
+        _postgres_roles_and_rls(connection, tables)
     elif dialect == "sqlite":
         _sqlite_backfill(connection, tables, citychurch)
 
@@ -277,11 +279,16 @@ def _composite_foreign_keys(connection: Connection, tables: list[tuple[str, str]
             f"CREATE UNIQUE INDEX IF NOT EXISTS {parent_unique} ON {ref_qualified} ({parent_cols})"
         ))
         on_delete = delete_map.get(row["on_delete"], "NO ACTION")
+        if on_delete in {"SET NULL", "SET DEFAULT"}:
+            # PostgreSQL 15+: clearing an optional relationship must not clear
+            # the nonnullable tenant_id of the remaining row.
+            on_delete += f" ({', '.join(columns)})"
+        on_update = delete_map.get(row["on_update"], "NO ACTION")
         connection.execute(text(f"ALTER TABLE {qualified} DROP CONSTRAINT {row['name']}"))
         connection.execute(text(
             f"ALTER TABLE {qualified} ADD CONSTRAINT {new_name} "
             f"FOREIGN KEY ({child_cols}) REFERENCES {ref_qualified} ({parent_cols}) "
-            f"ON DELETE {on_delete}"
+            f"ON DELETE {on_delete} ON UPDATE {on_update}"
         ))
 
 
@@ -310,6 +317,12 @@ def _postgres_roles_and_rls(connection: Connection, tables: list[tuple[str, str]
         exists = connection.scalar(text("SELECT 1 FROM pg_roles WHERE rolname = :role"), {"role": role})
         if not exists:
             connection.execute(text(f"CREATE ROLE {role} {extras}"))
+        unsafe = connection.scalar(text(
+            "SELECT rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolcanlogin "
+            "FROM pg_roles WHERE rolname = :role"
+        ), {"role": role})
+        if unsafe:
+            raise RuntimeError(f"Unsafe database role attributes: {role}")
         connection.execute(text(f"GRANT {role} TO CURRENT_USER"))
 
     connection.execute(text(f"GRANT USAGE ON SCHEMA public TO {RUNTIME_ROLE}, {CONTROL_ROLE}"))
@@ -330,8 +343,8 @@ def _postgres_roles_and_rls(connection: Connection, tables: list[tuple[str, str]
     for schema, table in tables:
         qualified = _qualified(connection, schema, table)
         if schema == "flocki_lyrics":
-            connection.execute(text(f"GRANT USAGE ON SCHEMA flocki_lyrics TO {RUNTIME_ROLE}"))
-        connection.execute(text(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {qualified} TO {RUNTIME_ROLE}"))
+            connection.execute(text(f"GRANT USAGE ON SCHEMA flocki_lyrics TO {RUNTIME_ROLE}, {CONTROL_ROLE}"))
+        connection.execute(text(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {qualified} TO {RUNTIME_ROLE}, {CONTROL_ROLE}"))
         connection.execute(text(f"ALTER TABLE {qualified} ENABLE ROW LEVEL SECURITY"))
         connection.execute(text(f"ALTER TABLE {qualified} FORCE ROW LEVEL SECURITY"))
         policy = f"tenant_isolation_{table}"[:63]
@@ -339,7 +352,7 @@ def _postgres_roles_and_rls(connection: Connection, tables: list[tuple[str, str]
         connection.execute(text(
             f"""
             CREATE POLICY {policy} ON {qualified}
-            FOR ALL TO {RUNTIME_ROLE}
+            FOR ALL TO {RUNTIME_ROLE}, {CONTROL_ROLE}
             USING (tenant_id = NULLIF(current_setting('{TENANT_SETTING}', true), '')::uuid)
             WITH CHECK (tenant_id = NULLIF(current_setting('{TENANT_SETTING}', true), '')::uuid)
             """
@@ -392,7 +405,10 @@ def _postgres_roles_and_rls(connection: Connection, tables: list[tuple[str, str]
     ))
     for schema, name in sequences:
         qualified = _qualified(connection, schema, name)
-        connection.execute(text(f"GRANT USAGE, SELECT ON SEQUENCE {qualified} TO {RUNTIME_ROLE}"))
+        if name == "tenant_provisioning_credentials_id_seq":
+            connection.execute(text(f"GRANT USAGE, SELECT ON SEQUENCE {qualified} TO {CONTROL_ROLE}"))
+        else:
+            connection.execute(text(f"GRANT USAGE, SELECT ON SEQUENCE {qualified} TO {RUNTIME_ROLE}, {CONTROL_ROLE}"))
 
 
 def _invalidate_legacy_credentials(connection: Connection) -> None:

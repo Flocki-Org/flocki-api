@@ -175,7 +175,11 @@ def _reset_tenant_connection(dbapi_connection, connection_record):
     if engine.dialect.name != "postgresql":
         return
     from src.app.tenancy.session import reset_connection_scope
-    reset_connection_scope(dbapi_connection)
+    try:
+        reset_connection_scope(dbapi_connection)
+    except Exception:
+        # Never return a connection with uncertain tenant/role state to the pool.
+        connection_record.invalidate()
 
 
 class _TenantDeclarative:

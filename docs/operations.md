@@ -61,3 +61,54 @@ Open `htmlcov/index.html` for the browsable report. CI can read
 `coverage.xml` or `coverage.json`. On GitHub, **Actions → Publish coverage
 to Codecov → Run workflow** uploads coverage for `main` using OIDC. The
 workflow is manual and the Codecov checks are informational.
+
+## Tenant gateway and coordinated tenant rollout
+
+The existing Cloudflare `flocki-gateway` Worker and Render API must have the
+same high-entropy `FLOCKI_GATEWAY_SECRET`, stored as a Worker secret and a
+Render environment variable (never frontend configuration). See
+[the Worker](../workers/flocki-gateway/index.mjs) and
+[API gateway middleware](../src/app/tenancy/middleware.py).
+The Worker overwrites client `X-Flocki-Tenant` and `X-Flocki-Gateway-Secret`
+headers, forwards credentials only to the fixed HTTPS API origin, strips
+`/api` once, supports the old unprefixed browser-auth and website-api paths,
+and does not cache API results or follow upstream redirects. Reserved host
+labels are rejected. Valid church host labels go to the API; the authenticated
+tenant registry (not a Worker allowlist) decides whether they exist and are
+active, pending, suspended or archived. The only unauthenticated production
+health endpoint is GET /healthz. Local development requires FLOCKI_DEV_TENANT
+when not using a trusted tenant header.
+
+Before deploying:
+- Coordinate the new API, web bootstrap/same-origin API changes, and updated
+  Worker. They are one rollout: install the existing Worker credential before
+  API enforcement; keep unknown hosts disabled at the edge until registry-backed
+  API isolation is deployed. Deploy the revised Worker after verifying the
+  isolated API (existing CityChurch gateway routes are already available).
+  Expect old browser sessions/links to be invalidated. Do not merge/release
+  independent clients assuming the old direct Render origin can still work.
+- Take a verified database backup and stage migration 056–058 against a copy.
+  PostgreSQL 15+ is required (16 recommended). The migration connection must
+  own the affected objects and be permitted to create restricted roles and grant
+  membership (`flocki_runtime`, `flocki_control`). The managed DB owner's
+  actual privileges must be verified before production migration. Application
+  requests and workers switch to restricted roles transaction-locally; the
+  registry and setup use separate control scope.
+- Configure `FLOCKI_PROVISIONING_OPERATOR_SECRET` privately if issuing setup
+  tokens through POST /internal/provisioning/tokens. Restrict/rate-limit this
+  endpoint and public token exchange at the edge as appropriate. Do not put
+  operator credentials in browser code.
+- Existing Slack OAuth callback is a browser redirect; preserve the query if
+  redirecting the old admin web host to the CityChurch host. Do not treat the
+  Slack hostname as a tenant. The version-controlled Slack consumer calls the
+  private gateway `SlackIngress` service binding, preserving the existing
+  HMAC. It remains pilot-pinned (FLOCKI_SLACK_TENANT=citychurch); the API
+  intentionally rejects inbound Slack delivery and email feedback until trusted
+  workspace/relay-to-tenant resolution is implemented. Keep Slack inbound
+  consumption disabled until that is ready rather than retrying rejected jobs.
+  Do not enable it or send test queue messages as part of tenant deployment.
+
+Verify GET /healthz stays public; unauthenticated direct origin calls fail;
+CityChurch bootstrap, sign-in, and authenticated calls pass; pending setup
+works and cannot access records; unknown and reserved hosts fail; distinct
+churches cannot read or mutate each other's data (including workers and media).

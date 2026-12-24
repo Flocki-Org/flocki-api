@@ -56,10 +56,10 @@ export default {
       const ts=String(Math.floor(Date.now()/1000))
       try {
         // Never forward signed headers to a redirect target. A 3xx remains a failed delivery.
-        const res=await fetch(env.API_ORIGIN+'/integrations/slack/deliver',{
+        const res=await env.GATEWAY.fetch(new Request('https://flocki-gateway.internal/integrations/slack/deliver',{
           method:'POST',redirect:'manual',body,
           headers:{'content-type':'application/json','x-time':ts,'x-mac':await sign(env.CONSUMER_KEY,ts+':'+body)}
-        })
+        }))
         if (res.ok) m.ack()
         else m.retry({delaySeconds:Math.max(30,Number(res.headers.get('retry-after'))||0)})
       } catch {m.retry({delaySeconds:60})}

@@ -381,18 +381,14 @@ async def run(stop, engine):
                                     if stop.is_set():
                                         break
                                     async with sessions.begin() as session:
-                                        await session.connection()
-                                        if session.bind and session.bind.dialect.name == "postgresql":
-                                            from sqlalchemy import text
-                                            from src.app.tenancy.classification import TENANT_SETTING
-                                            await session.execute(
-                                                text("SELECT set_config(:setting, :value, true)"),
-                                                {"setting": TENANT_SETTING, "value": str(tenant.id)},
-                                            )
+                                        from src.app.tenancy.session import bind_request_session
+                                        await session.run_sync(bind_request_session)
                                         if not await handler(session):
                                             break
                             if not stop.is_set() and now() >= next_prune:
                                 async with sessions.begin() as session:
+                                    from src.app.tenancy.session import bind_request_session
+                                    await session.run_sync(bind_request_session)
                                     await prune(session)
                     except Exception as exc:
                         log.error("Domain dispatcher tenant %s paused (%s)", tenant.slug, type(exc).__name__)

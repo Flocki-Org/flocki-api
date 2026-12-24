@@ -28,7 +28,7 @@ from src.app.tenancy.context import require_tenant, setup_session
 from src.app.tenancy.gateway import secrets_match
 from src.app.tenancy.models import Tenant
 from src.app.tenancy.provisioning import consume, exchange_token, issue_token, require_setup_session
-from src.app.tenancy.session import bind_control_session
+from src.app.tenancy.session import bind_control_session, bind_setup_session
 from src.app.users.models.database.models import User
 from src.app.users.services.passwordUtil import PasswordUtil
 
@@ -90,7 +90,8 @@ def _password_ok(password: str) -> None:
 
 
 def _setup_session_token(authorization: str, header_session: str) -> str:
-    bearer = authorization.removeprefix("Bearer ").strip() if authorization.lower().startswith("bearer ") else ""
+    scheme, _, token = authorization.partition(" ")
+    bearer = token.strip() if scheme.casefold() == "bearer" else ""
     return bearer or header_session.strip()
 
 
@@ -133,8 +134,8 @@ def create_provisioning_token(
     authorization: str = Header(default=""),
 ):
     expected = os.getenv("FLOCKI_PROVISIONING_OPERATOR_SECRET", "")
-    provided = authorization.removeprefix("Bearer ").strip()
-    if len(expected) < 32 or not secrets_match(provided, expected):
+    scheme, _, provided = authorization.partition(" ")
+    if scheme.casefold() != "bearer" or len(expected) < 32 or not secrets_match(provided.strip(), expected):
         raise HTTPException(403, "Forbidden")
     db = SessionLocal()
     try:
@@ -189,9 +190,10 @@ def complete_setup(
     session_token = _setup_session_token(authorization, setup_session_header)
     db = SessionLocal()
     try:
-        bind_control_session(db)
+        bind_setup_session(db)
+        # Serialize activation per tenant, including requests using different setup tokens.
+        registry = db.scalar(select(Tenant).where(Tenant.id == tenant.id).with_for_update())
         credential = require_setup_session(db, session_token, str(payload.admin.email))
-        registry = db.get(Tenant, tenant.id)
         if registry is None or registry.status != "pending_setup":
             raise HTTPException(409, "Tenant is not awaiting setup")
         if db.scalar(select(Church.id).limit(1)) is not None or db.scalar(select(User.id).limit(1)) is not None:

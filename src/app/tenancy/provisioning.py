@@ -83,19 +83,22 @@ def consume(credential: ProvisioningCredential) -> None:
 
 def _matching_credential(db: Session, tenant_id, token: str, email: str) -> ProvisioningCredential | None:
     now = _now()
-    rows = db.scalars(select(ProvisioningCredential).where(
-        ProvisioningCredential.tenant_id == tenant_id,
-        ProvisioningCredential.consumed_at.is_(None),
-    ).with_for_update()).all()
-    matched = None
+    # A random unauthenticated request must not burn attempts for every token.
+    # The 256-bit token is indexed by its digest; only that credential is locked.
     digest = hash_token(token)
-    wanted = email.strip().casefold()
-    for row in rows:
-        row.attempt_count = (row.attempt_count or 0) + 1
-        row.last_attempt_at = now
-        if row.attempt_count > MAX_ATTEMPTS or row.expires_at <= now:
-            continue
-        if hmac.compare_digest(row.token_hash, digest) and row.admin_email == wanted:
-            matched = row
-    db.commit()
-    return matched
+    row = db.scalar(select(ProvisioningCredential).where(
+        ProvisioningCredential.tenant_id == tenant_id,
+        ProvisioningCredential.token_hash == digest,
+        ProvisioningCredential.consumed_at.is_(None),
+    ).with_for_update())
+    if row is None:
+        return None
+    row.attempt_count = (row.attempt_count or 0) + 1
+    row.last_attempt_at = now
+    if (row.attempt_count > MAX_ATTEMPTS or row.expires_at <= now
+            or not hmac.compare_digest(row.token_hash, digest)
+            or row.admin_email != email.strip().casefold()):
+        db.commit()
+        return None
+    # Keep the row locked until exchange_token writes the setup session and commits.
+    return row

@@ -93,23 +93,27 @@ def extract(source):
 
 
 def run_batch(stop, db_engine=engine):
-    from src.app.tenancy.classification import TENANT_SETTING
+    from src.app.tenancy.classification import RUNTIME_ROLE, TENANT_SETTING
     from src.app.tenancy.context import tenant_context
     from src.app.tenancy.workers import list_active_tenants
 
-    with db_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-        if not conn.scalar(text("SELECT pg_try_advisory_lock(:id)"), {"id": LOCK_ID}):
+    with db_engine.connect() as conn:
+        acquired = conn.scalar(text("SELECT pg_try_advisory_lock(:id)"), {"id": LOCK_ID})
+        conn.commit()
+        if not acquired:
             return
         try:
             for tenant in list_active_tenants():
                 if stop.is_set():
                     break
-                with tenant_context(tenant):
-                    conn.execute(text("SELECT set_config(:setting, :value, false)"),
+                with tenant_context(tenant), conn.begin():
+                    conn.execute(text(f"SET LOCAL ROLE {RUNTIME_ROLE}"))
+                    conn.execute(text("SELECT set_config(:setting, :value, true)"),
                                  {"setting": TENANT_SETTING, "value": str(tenant.id)})
                     _run_tenant_batch(conn, stop)
         finally:
             conn.execute(text("SELECT pg_advisory_unlock(:id)"), {"id": LOCK_ID})
+            conn.commit()
 
 
 def _run_tenant_batch(conn, stop):
@@ -121,14 +125,24 @@ def _run_tenant_batch(conn, stop):
             break
         try:
             if store == "local":
-                with open(address, "rb") as source:
+                from src.app.tenancy.media import local_path_allowed
+
+                path = local_path_allowed(address)
+                if path is None:
+                    raise ValueError("Media not in tenant storage")
+                with path.open("rb") as source:
                     lyrics = extract(source)
             elif store == "s3":
                 if s3 is None:
                     s3 = S3Utils(settings.flocki_s3_bucket_name, settings.flocki_s3_region_name,
                                  settings.flocki_s3_access_key, settings.flocki_s3_secret_access_key,
                                  config=S3_SETTINGS)
-                with closing(s3.get_file(filename)["Body"]) as source:
+                from src.app.tenancy.media import s3_object_allowed
+
+                object_name = s3_object_allowed(filename)
+                if object_name is None:
+                    raise ValueError("Media not in tenant storage")
+                with closing(s3.get_file(object_name)["Body"]) as source:
                     lyrics = extract(source)
             else:
                 lyrics = ""

@@ -8,9 +8,7 @@ from sqlalchemy import text
 from main import app
 from src.app.database import SessionLocal
 from src.app.tenancy.classification import TENANT_TABLES
-from src.app.tenancy.context import TenantContext, tenant_context
 from src.app.tenancy.models import Tenant
-from src.app.tenancy.provisioning import issue_token
 from src.app.tenancy.session import bind_control_session
 
 
@@ -32,7 +30,6 @@ def _headers(slug: str) -> dict[str, str]:
 def _cleanup(tenant_id) -> None:
     db = SessionLocal()
     try:
-        bind_control_session(db)
         if db.get_bind().dialect.name == "postgresql":
             db.execute(text("SET session_replication_role = replica"))
         inspector = db.get_bind().dialect
@@ -56,7 +53,7 @@ def _cleanup(tenant_id) -> None:
         db.close()
 
 
-def test_pending_setup_exchange_logo_and_complete(initialized_app_database):
+def test_pending_setup_exchange_logo_and_complete(initialized_app_database, monkeypatch):
     slug = "setup" + uuid4().hex[:10]
     tenant_id = uuid4()
     db = SessionLocal()
@@ -73,13 +70,31 @@ def test_pending_setup_exchange_logo_and_complete(initialized_app_database):
         assert bootstrap.json() == {"slug": slug, "status": "pending_setup", "name": slug}
         assert client.get("/church", headers=_headers(slug)).status_code == 404
 
-        with tenant_context(TenantContext(id=tenant_id, slug=slug, status="pending_setup")):
-            issue_db = SessionLocal()
-            try:
-                bind_control_session(issue_db)
-                token = issue_token(issue_db, admin_email=ADMIN_EMAIL)
-            finally:
-                issue_db.close()
+        # The operator endpoint must be reachable for pending churches, but
+        # only with its separate operator credential.
+        operator_secret = "fixture-" + "x" * 40
+        monkeypatch.setenv("FLOCKI_PROVISIONING_OPERATOR_SECRET", operator_secret)
+        no_scheme = client.post(
+            "/internal/provisioning/tokens",
+            headers={**_headers(slug), "Authorization": operator_secret},
+            json={"admin_email": ADMIN_EMAIL},
+        )
+        assert no_scheme.status_code == 403
+        issued = client.post(
+            "/internal/provisioning/tokens",
+            headers={**_headers(slug), "Authorization": f"Bearer {operator_secret}"},
+            json={"admin_email": ADMIN_EMAIL},
+        )
+        assert issued.status_code == 200
+        token = issued.json()["token"]
+
+        # Random guesses must not exhaust legitimate credentials.
+        for _ in range(9):
+            response = client.post(
+                "/tenant/setup/exchange", headers=_headers(slug),
+                json={"token": "not-the-issued-token-x", "email": ADMIN_EMAIL},
+            )
+            assert response.status_code == 403
 
         rejected = client.post(
             "/tenant/setup/exchange",

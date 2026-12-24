@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-import logging
-
 from sqlalchemy import event, text
 from sqlalchemy.orm import Session, with_loader_criteria
 
-from src.app.tenancy.classification import CONTROL_SETTING, RUNTIME_ROLE, TENANT_SETTING
+from src.app.tenancy.classification import CONTROL_ROLE, CONTROL_SETTING, RUNTIME_ROLE, TENANT_SETTING
 from src.app.tenancy.context import current_tenant_id, in_control_plane
-
-logger = logging.getLogger(__name__)
 
 _INSTALLED = False
 
@@ -34,7 +30,7 @@ def install_session_hooks() -> None:
 
     @event.listens_for(Session, "after_begin")
     def _apply_rls(session, transaction, connection):
-        _apply_connection_scope(connection)
+        _apply_connection_scope(connection, session.info.get("flocki_scope"))
 
     @event.listens_for(Session, "do_orm_execute")
     def _scope_orm(execute_state):
@@ -86,15 +82,27 @@ def install_session_hooks() -> None:
             history = getattr(obj, "_sa_instance_state").attrs.tenant_id.history
             if history.has_changes():
                 raise TenantScopeError("tenant_id cannot be changed")
-            if tenant_id is not None and obj.tenant_id != tenant_id:
+            if tenant_id is None or obj.tenant_id != tenant_id:
                 raise TenantScopeError("Cannot update a row for another tenant")
+        for obj in session.deleted:
+            if _is_tenant_mapped(type(obj)) and (tenant_id is None or obj.tenant_id != tenant_id):
+                raise TenantScopeError("Cannot delete a row for another tenant")
 
 
-def _apply_connection_scope(connection) -> None:
+def _apply_connection_scope(connection, mode=None) -> None:
     if connection.dialect.name != "postgresql":
         return
     tenant_id = current_tenant_id()
     control = "on" if in_control_plane() else ""
+    if mode is not None:
+        role, scoped_tenant = mode
+        if scoped_tenant is not None and scoped_tenant != tenant_id:
+            raise TenantScopeError("Tenant changed while database session was open")
+        # Transaction-scoped role and settings are reinstalled after every commit.
+        # A missing role or denied SET ROLE must raise; never fall back to owner.
+        connection.execute(text(f"SET LOCAL ROLE {role}"))
+        tenant_id = scoped_tenant
+        control = "on" if role == CONTROL_ROLE else ""
     connection.execute(
         text("SELECT set_config(:setting, :value, true)"),
         {"setting": TENANT_SETTING, "value": str(tenant_id) if tenant_id else ""},
@@ -105,51 +113,45 @@ def _apply_connection_scope(connection) -> None:
     )
 
 
-def bind_request_session(session: Session) -> None:
+def _bind(session: Session, role: str, tenant_id) -> None:
     install_session_hooks()
     if session.get_bind().dialect.name != "postgresql":
         return
-    bind = session.get_bind()
-    if not _runtime_role_exists(bind):
-        return
-    session.execute(text(f"SET ROLE {RUNTIME_ROLE}"))
-    _apply_connection_scope(session.connection())
+    mode = (role, tenant_id)
+    if session.info.get("flocki_scope") not in (None, mode):
+        raise TenantScopeError("Cannot rebind a database session")
+    session.info["flocki_scope"] = mode
+    # Force role/tenant initialization before any application work.
+    session.connection()
+
+
+def bind_request_session(session: Session) -> None:
+    tenant_id = current_tenant_id()
+    if tenant_id is None:
+        raise TenantScopeError("Tenant context is required")
+    _bind(session, RUNTIME_ROLE, tenant_id)
 
 
 def bind_control_session(session: Session) -> None:
-    install_session_hooks()
-    if session.get_bind().dialect.name != "postgresql":
-        return
-    session.execute(text("RESET ROLE"))
-    session.execute(
-        text("SELECT set_config(:setting, :value, true)"),
-        {"setting": CONTROL_SETTING, "value": "on"},
-    )
+    _bind(session, CONTROL_ROLE, None)
 
 
-def _runtime_role_exists(bind) -> bool:
-    try:
-        with bind.connect() as connection:
-            return bool(connection.scalar(
-                text("SELECT 1 FROM pg_roles WHERE rolname = :role"),
-                {"role": RUNTIME_ROLE},
-            ))
-    except Exception:
-        logger.exception("Could not check runtime database role")
-        return False
+def bind_setup_session(session: Session) -> None:
+    """Atomic provisioning uses control credentials and tenant-scoped RLS."""
+    tenant_id = current_tenant_id()
+    if tenant_id is None:
+        raise TenantScopeError("Tenant context is required")
+    _bind(session, CONTROL_ROLE, tenant_id)
 
 
 def reset_connection_scope(dbapi_connection) -> None:
-    try:
-        cursor = dbapi_connection.cursor()
+    if dbapi_connection is None:
+        return
+    # A RESET rolled back by pool checkin would retain the old server state.
+    # Clear persisted legacy role/settings in a separate committed transaction.
+    dbapi_connection.rollback()
+    with dbapi_connection.cursor() as cursor:
         cursor.execute("RESET ROLE")
         cursor.execute("SELECT set_config(%s, '', false)", (TENANT_SETTING,))
         cursor.execute("SELECT set_config(%s, '', false)", (CONTROL_SETTING,))
-        cursor.close()
-        dbapi_connection.rollback()
-    except Exception:
-        logger.debug("Could not reset tenant session state", exc_info=True)
-        try:
-            dbapi_connection.rollback()
-        except Exception:
-            pass
+    dbapi_connection.commit()
