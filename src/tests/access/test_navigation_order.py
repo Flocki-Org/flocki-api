@@ -57,3 +57,21 @@ def test_invalid_payload_does_not_modify_saved_order(portal, bad):
     assert client.request("PUT", PATH, headers=maya, json=ORDER).status_code == 200
     assert client.request("PUT", PATH, headers=maya, json=bad).status_code == 422
     assert client.get(PATH, headers=maya).json() == ORDER
+
+def test_personal_pins_are_account_owned_and_nested_links_round_trip(portal):
+    auth, _, _, _ = portal
+    admin, _ = sign_in(auth, "admin@example.com")
+    maya, _ = sign_in(auth, "maya@example.com")
+    client = client_for(portal)
+    payload = {"sections": [
+        {"key": "ministries", "links": ["ministry-12", "worship"]},
+        {"key": "ministry-12", "links": ["ministry-12-roster", "ministry-12-groups"], "pinned": True},
+        {"key": "worship", "links": ["songs"], "pinned": False},
+    ]}
+    response = client.request("PUT", PATH, headers=maya, json=payload)
+    assert response.status_code == 200, response.text
+    assert client.get(PATH, headers=maya).json() == payload
+    assert client.get(PATH, headers=admin).json() == {"sections": []}
+    assert client.request("PUT", PATH, headers=maya, json={"sections": [{"key": "settings", "pinned": True}]}).status_code == 422
+    assert client.get(PATH, headers=maya).json() == payload
+    assert client.delete(PATH, headers=maya).json() == {"sections": []}
