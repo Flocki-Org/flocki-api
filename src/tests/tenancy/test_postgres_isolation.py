@@ -177,3 +177,75 @@ def test_set_null_foreign_key_preserves_tenant(pg_engine):
             refreshed = db.get(AccountLink, link_id)
             assert refreshed.issued_by_user_id is None
             assert str(refreshed.tenant_id) == CITYCHURCH_ID
+
+
+def test_shared_registry_rls_repair_preserves_restricted_role_access(pg_engine):
+    from sqlalchemy.exc import DBAPIError
+    from src.app.tenancy.classification import CONTROL_ROLE
+    from src.app.tenancy.migrate import apply_shared_registry_rls
+
+    # Simulate Supabase's auto-RLS: the shared tables exist and the restricted
+    # roles already have the migration-056 grants, but no policies exist.
+    with pg_engine.begin() as connection:
+        # Older fixture tests intentionally exercise persistent SET ROLE on
+        # their own engine. Production uses SET LOCAL ROLE and pool reset.
+        connection.execute(text("RESET ROLE"))
+        connection.execute(text("ALTER TABLE public.tenants ENABLE ROW LEVEL SECURITY"))
+        connection.execute(text("ALTER TABLE public.domain_event_types ENABLE ROW LEVEL SECURITY"))
+        connection.execute(text(
+            "INSERT INTO domain_event_types (key, label, scope_kind) "
+            "VALUES ('fixture.tenant_test', 'Fixture event', 'global')"
+        ))
+    with pg_engine.begin() as connection:
+        connection.execute(text(f"SET LOCAL ROLE {CONTROL_ROLE}"))
+        assert connection.scalar(text("SELECT count(*) FROM tenants")) == 0
+    with pg_engine.begin() as connection:
+        connection.execute(text(f"SET LOCAL ROLE {RUNTIME_ROLE}"))
+        assert connection.scalar(text("SELECT count(*) FROM domain_event_types")) == 0
+
+    with pg_engine.begin() as connection:
+        # Repeat to cover the case where the live repair is already installed.
+        apply_shared_registry_rls(connection)
+        apply_shared_registry_rls(connection)
+        policies = connection.execute(text(
+            "SELECT tablename, policyname, roles::text[], cmd FROM pg_policies "
+            "WHERE schemaname = 'public' AND tablename IN ('tenants', 'domain_event_types')"
+        )).all()
+        assert {(table, name, tuple(roles), command) for table, name, roles, command in policies} == {
+            ("tenants", "flocki_tenants_runtime_select", (RUNTIME_ROLE,), "SELECT"),
+            ("tenants", "flocki_tenants_control_access", (CONTROL_ROLE,), "ALL"),
+            ("domain_event_types", "flocki_domain_event_types_runtime_select", (RUNTIME_ROLE,), "SELECT"),
+        }
+
+    with pg_engine.begin() as connection:
+        connection.execute(text(f"SET LOCAL ROLE {RUNTIME_ROLE}"))
+        assert connection.scalar(text("SELECT slug FROM tenants WHERE id = :id"), {"id": CITYCHURCH_ID}) == "citychurch"
+        assert connection.scalar(text("SELECT label FROM domain_event_types WHERE key = 'fixture.tenant_test'")) == "Fixture event"
+        with pytest.raises(DBAPIError):
+            connection.execute(text("UPDATE tenants SET status = 'archived'"))
+    with pg_engine.begin() as connection:
+        connection.execute(text(f"SET LOCAL ROLE {RUNTIME_ROLE}"))
+        with pytest.raises(DBAPIError):
+            connection.execute(text("UPDATE domain_event_types SET label = 'Forbidden'"))
+    tenant_id = uuid4()
+    with pg_engine.begin() as connection:
+        connection.execute(text(f"SET LOCAL ROLE {CONTROL_ROLE}"))
+        connection.execute(text(
+            "INSERT INTO tenants (id, slug, status, created_at, updated_at) "
+            "VALUES (:id, 'fixture-registry-test', 'pending_setup', now(), now())"
+        ), {"id": tenant_id})
+        assert connection.scalar(text("SELECT slug FROM tenants WHERE id = :id"), {"id": tenant_id}) == "fixture-registry-test"
+        connection.execute(text("UPDATE tenants SET status = 'active' WHERE id = :id"), {"id": tenant_id})
+        assert connection.scalar(text("SELECT status FROM tenants WHERE id = :id"), {"id": tenant_id}) == "active"
+        connection.execute(text("DELETE FROM tenants WHERE id = :id"), {"id": tenant_id})
+    with pg_engine.begin() as connection:
+        connection.execute(text(f"SET LOCAL ROLE {CONTROL_ROLE}"))
+        with pytest.raises(DBAPIError):
+            connection.execute(text("UPDATE domain_event_types SET label = 'Forbidden'"))
+
+    # This built-in role has broad SELECT privileges but does not bypass RLS;
+    # no public/default-grant role gains access through these policies.
+    with pg_engine.begin() as connection:
+        connection.execute(text("SET LOCAL ROLE pg_read_all_data"))
+        assert connection.scalar(text("SELECT count(*) FROM tenants")) == 0
+        assert connection.scalar(text("SELECT count(*) FROM domain_event_types")) == 0

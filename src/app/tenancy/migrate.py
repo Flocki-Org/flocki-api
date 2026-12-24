@@ -399,7 +399,6 @@ def _postgres_roles_and_rls(connection: Connection, tables: list[tuple[str, str]
         """
     ))
     connection.execute(text("REVOKE ALL ON tenant_provisioning_credentials FROM PUBLIC"))
-    connection.execute(text("GRANT SELECT ON tenants TO PUBLIC"))  # lookup happens as runtime; keep explicit grant above
     connection.execute(text("REVOKE ALL ON tenants FROM PUBLIC"))
     connection.execute(text(f"GRANT SELECT ON tenants TO {RUNTIME_ROLE}"))
     sequences = connection.execute(text(
@@ -412,6 +411,40 @@ def _postgres_roles_and_rls(connection: Connection, tables: list[tuple[str, str]
             connection.execute(text(f"GRANT USAGE, SELECT ON SEQUENCE {qualified} TO {CONTROL_ROLE}"))
         else:
             connection.execute(text(f"GRANT USAGE, SELECT ON SEQUENCE {qualified} TO {RUNTIME_ROLE}, {CONTROL_ROLE}"))
+
+
+def apply_shared_registry_rls(connection: Connection) -> None:
+    """Keep shared catalogue and registry usable when managed PostgreSQL enables RLS.
+
+    These are application-internal shared tables, not tenant data. Tenant rows
+    are resolved via the registry before entering a tenant context. The runtime
+    role can read both shared tables; only control-plane sessions may change the
+    registry. Permissions are still bounded by the existing SQL table grants.
+    """
+    if connection.dialect.name != "postgresql":
+        return
+    connection.execute(text("ALTER TABLE public.tenants ENABLE ROW LEVEL SECURITY"))
+    connection.execute(text("ALTER TABLE public.domain_event_types ENABLE ROW LEVEL SECURITY"))
+    # Managed databases can enable RLS automatically when a table is created.
+    # Recreate our named policies in the migration transaction; this also
+    # reconciles databases that received the equivalent live repair.
+    connection.execute(text("DROP POLICY IF EXISTS flocki_tenants_runtime_select ON public.tenants"))
+    connection.execute(text(
+        "CREATE POLICY flocki_tenants_runtime_select ON public.tenants "
+        "FOR SELECT TO flocki_runtime USING (true)"
+    ))
+    connection.execute(text("DROP POLICY IF EXISTS flocki_tenants_control_access ON public.tenants"))
+    connection.execute(text(
+        "CREATE POLICY flocki_tenants_control_access ON public.tenants "
+        "FOR ALL TO flocki_control USING (true) WITH CHECK (true)"
+    ))
+    connection.execute(text(
+        "DROP POLICY IF EXISTS flocki_domain_event_types_runtime_select ON public.domain_event_types"
+    ))
+    connection.execute(text(
+        "CREATE POLICY flocki_domain_event_types_runtime_select ON public.domain_event_types "
+        "FOR SELECT TO flocki_runtime USING (true)"
+    ))
 
 
 def _invalidate_legacy_credentials(connection: Connection) -> None:

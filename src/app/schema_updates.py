@@ -81,6 +81,7 @@ REVISIONS = (
     "056_tenant_isolation",
     "057_tenant_business_uniques",
     "058_tenant_model_uniques",
+    "059_shared_registry_rls",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -161,6 +162,9 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
         if "057_tenant_business_uniques" in pending or "058_tenant_model_uniques" in pending:
             from src.app.tenancy.migrate import replace_business_uniques
             replace_business_uniques(connection)
+        if "059_shared_registry_rls" in pending:
+            from src.app.tenancy.migrate import apply_shared_registry_rls
+            apply_shared_registry_rls(connection)
         if renamed and connection.dialect.name == "postgresql":
             _legacy_ministry_views(connection, renamed)
         for revision in pending:

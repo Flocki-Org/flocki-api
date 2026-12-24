@@ -1,0 +1,2 @@
+-- Python revision 059_shared_registry_rls installs restricted role policies
+-- after migration 056 has created the tenant registry and database roles.
