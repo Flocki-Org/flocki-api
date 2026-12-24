@@ -13,6 +13,7 @@ class TenantContext:
     id: UUID
     slug: str
     status: str
+    is_demo: bool = False
 
 
 _tenant: ContextVar[TenantContext | None] = ContextVar("flocki_tenant", default=None)

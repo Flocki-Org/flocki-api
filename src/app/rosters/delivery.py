@@ -105,6 +105,12 @@ async def deliver_one(session, *, at=None):
         .limit(1).with_for_update(skip_locked=True))
     if not job:
         return False
+    from src.app.tenancy.context import current_tenant
+
+    tenant = current_tenant()
+    if tenant is not None and tenant.is_demo:
+        job.delivery = "blocked"
+        return True
     prepared = await session.run_sync(prepare, job)
     if not prepared:
         job.delivery = "obsolete"

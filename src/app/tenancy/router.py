@@ -42,6 +42,7 @@ class BootstrapView(BaseModel):
     slug: str
     status: str
     name: str | None
+    is_demo: bool = False
 
 
 class IssueTokenInput(BaseModel):
@@ -121,11 +122,11 @@ def _church_name(db: Session, fallback: str) -> str:
     return fallback
 
 
-@router.get("/tenant/bootstrap", response_model=BootstrapView)
+@router.get("/tenant/bootstrap", response_model=BootstrapView, response_model_exclude_defaults=True)
 def bootstrap(db: Session = DB):
     tenant = require_tenant()
     name = tenant.slug if tenant.status == "pending_setup" else _church_name(db, tenant.slug)
-    return BootstrapView(slug=tenant.slug, status=tenant.status, name=name)
+    return BootstrapView(slug=tenant.slug, status=tenant.status, name=name, is_demo=tenant.is_demo)
 
 
 @router.post("/internal/provisioning/tokens")
@@ -249,6 +250,12 @@ def complete_setup(
                 if key:
                     link_defaults_for_ministry(db, ministry.id, key)
             bootstrap_superadmin(db, user.id, commit=False)
+            if registry.is_demo:
+                # Seed only a positively marked, empty pending workspace.
+                # No tenant activation or invitation consumption until all
+                # synthetic records have been created successfully.
+                from src.app.tenancy.demo_seed import seed_demo_data
+                seed_demo_data(db, admin_person_id=person.id, admin_user_id=user.id, church_id=church.id)
             consume(credential)
             updated = db.execute(
                 text(

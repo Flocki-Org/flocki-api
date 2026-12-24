@@ -103,6 +103,11 @@ async def send_notice(
     approved Slack route. An uncertain network result is safe to retry but may
     have been accepted by Slack before the response was lost.
     """
+    from src.app.tenancy.context import current_tenant
+
+    tenant = current_tenant()
+    if tenant is not None and tenant.is_demo:
+        raise SlackBlocked("External delivery is disabled in demo workspaces")
     if roster_links and not direct_message:
         raise SlackBlocked("Roster invitations require a direct message")
     pattern = _MEMBER if direct_message else _CHANNEL

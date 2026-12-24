@@ -8,7 +8,7 @@ from sqlalchemy.orm.interfaces import UserDefinedOption
 from sqlalchemy.types import Uuid
 
 from src.app.tenancy.classification import CONTROL_ROLE, CONTROL_SETTING, RUNTIME_ROLE, TENANT_SETTING
-from src.app.tenancy.context import current_tenant_id, in_control_plane
+from src.app.tenancy.context import current_tenant, current_tenant_id, in_control_plane
 
 _INSTALLED = False
 
@@ -141,6 +141,21 @@ def _apply_connection_scope(connection, mode=None) -> None:
              "tenant": str(tenant_id) if tenant_id else "",
              "control_setting": CONTROL_SETTING, "control": control},
         )
+        # A demo-scoped transaction (including async worker transactions)
+        # must hold the same shared lock the hard-wipe process takes exclusively.
+        # Do not allow stale workers to bind after suspension or UUID rotation.
+        context = current_tenant()
+        if role == RUNTIME_ROLE and tenant_id is not None and context is not None and context.is_demo:
+            from src.app.tenancy.demo_lock import demo_lock_key
+            if not connection.scalar(text("SELECT pg_try_advisory_xact_lock_shared(:key)"),
+                                     {"key": demo_lock_key(context.id)}):
+                raise TenantScopeError("Demo workspace is being reset")
+            available = connection.scalar(text(
+                "SELECT 1 FROM public.tenants WHERE id = :id AND slug = :slug "
+                "AND status = :status AND is_demo = true"
+            ), {"id": str(context.id), "slug": context.slug, "status": context.status})
+            if not available:
+                raise TenantScopeError("Demo workspace has changed")
     else:
         # Unbound owner sessions are for schema setup and test/seed tooling.
         connection.execute(

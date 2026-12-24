@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, EmailStr, Field
@@ -26,6 +26,7 @@ platform_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 class ProvisionTenant(BaseModel):
     slug: str = Field(min_length=1, max_length=63)
     admin_email: EmailStr
+    is_demo: bool | None = None
 
 
 class ProvisionedTenant(BaseModel):
@@ -35,6 +36,20 @@ class ProvisionedTenant(BaseModel):
     token: str
     expires_in_hours: int
     created: bool
+    is_demo: bool
+    tenant_id: str
+    cleanup_state: str | None = None
+
+
+class InspectDemo(BaseModel):
+    slug: str = Field(min_length=1, max_length=63)
+
+
+class RotateDemo(InspectDemo):
+    expected_tenant_id: UUID
+    admin_email: EmailStr
+    confirmation: str = Field(min_length=1, max_length=63)
+    keep_demo: bool
 
 
 @platform_app.middleware("http")
@@ -64,15 +79,19 @@ def provision(payload: ProvisionTenant):
             tenant = db.scalar(select(Tenant).where(Tenant.slug == slug).with_for_update())
             created = tenant is None
             if created:
-                tenant = Tenant(id=uuid4(), slug=slug, status="pending_setup")
+                tenant = Tenant(id=uuid4(), slug=slug, status="pending_setup", is_demo=bool(payload.is_demo))
                 db.add(tenant)
                 db.flush()
             elif tenant.status != "pending_setup":
                 raise HTTPException(409, "This subdomain is unavailable for setup")
+            elif payload.is_demo is not None and tenant.is_demo != payload.is_demo:
+                raise HTTPException(409, "Existing workspace mode cannot be changed here; inspect the demo workspace to reset it")
 
             # The existing issuer stores only a digest and commits the new
             # registry row and setup credential together in a single transaction.
-            with tenant_context(TenantContext(id=tenant.id, slug=slug, status="pending_setup")):
+            tenant_id = str(tenant.id)
+            is_demo = tenant.is_demo
+            with tenant_context(TenantContext(id=tenant.id, slug=slug, status="pending_setup", is_demo=is_demo)):
                 raw_token = issue_token(db, admin_email=email, created_by="platform-operator")
         except IntegrityError as exc:
             db.rollback()
@@ -85,4 +104,28 @@ def provision(payload: ProvisionTenant):
         token=raw_token,
         expires_in_hours=24,
         created=created,
+        is_demo=is_demo,
+        tenant_id=tenant_id,
     )
+
+
+@platform_app.post("/demo/inspect", dependencies=[Depends(require_operator)])
+def inspect_demo(payload: InspectDemo):
+    slug = normalize_slug(payload.slug)
+    if not slug or slug != payload.slug:
+        raise HTTPException(422, "Choose a valid lowercase church subdomain")
+    with SessionLocal() as db:
+        bind_control_session(db)
+        row = db.scalar(select(Tenant).where(Tenant.slug == slug))
+        if not row:
+            raise HTTPException(404, "Workspace not found")
+        return dict(slug=row.slug, tenant_id=str(row.id), status=row.status, is_demo=row.is_demo)
+
+
+@platform_app.post("/demo/rotate", response_model=ProvisionedTenant, dependencies=[Depends(require_operator)])
+def rotate_demo(payload: RotateDemo):
+    from src.app.tenancy.demo_purge import rotate_demo_tenant
+
+    return rotate_demo_tenant(slug=payload.slug, expected_tenant_id=payload.expected_tenant_id,
+                              admin_email=str(payload.admin_email), confirmation=payload.confirmation,
+                              keep_demo=payload.keep_demo)

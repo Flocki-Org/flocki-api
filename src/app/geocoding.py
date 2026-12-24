@@ -315,6 +315,8 @@ def _loop(session_factory):
             for tenant in list_active_tenants():
                 if _stop.is_set():
                     return
+                if tenant.is_demo:
+                    continue
                 try:
                     with tenant_context(tenant):
                         while not _stop.is_set():

@@ -294,7 +294,9 @@ def render_map(db, name, query, precision, *, venues=None, placed_only=None):
 def areas_for(people):
     areas = {}
     missing = []
-    lookup_available = bool(settings.flocki_geoapify_api_key)
+    from src.app.tenancy.context import current_tenant
+    tenant = current_tenant()
+    lookup_available = bool(settings.flocki_geoapify_api_key) and not (tenant is not None and tenant.is_demo)
     for person in people:
         home = first_home(person)
         cell = area_cell(home.latitude, home.longitude) if home else None

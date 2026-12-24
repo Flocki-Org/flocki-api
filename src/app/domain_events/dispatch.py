@@ -295,6 +295,12 @@ async def deliver_one(session, *, at=None):
     elif job.target_kind == "person":
         job.status = await session.run_sync(deliver_inbox, int(job.target_id), event, job)
     else:
+        from src.app.tenancy.context import current_tenant
+
+        tenant = current_tenant()
+        if tenant is not None and tenant.is_demo:
+            job.status = "blocked"
+            return True
         try:
             label = CATALOG[rule.event_type].label
             if job.target_kind == "email":

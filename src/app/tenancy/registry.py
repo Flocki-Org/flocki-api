@@ -15,7 +15,7 @@ def lookup_tenant(db: Session, slug: str | None) -> TenantContext | None:
     if not normalized:
         return None
     row = db.execute(
-        select(Tenant.id, Tenant.slug, Tenant.status).where(Tenant.slug == normalized)
+        select(Tenant.id, Tenant.slug, Tenant.status, Tenant.is_demo).where(Tenant.slug == normalized)
     ).one_or_none()
     return _context(row)
 
@@ -23,7 +23,7 @@ def lookup_tenant(db: Session, slug: str | None) -> TenantContext | None:
 def _context(row) -> TenantContext | None:
     if row is None:
         return None
-    return TenantContext(id=row.id if isinstance(row.id, UUID) else UUID(str(row.id)), slug=row.slug, status=row.status)
+    return TenantContext(id=row.id if isinstance(row.id, UUID) else UUID(str(row.id)), slug=row.slug, status=row.status, is_demo=row.is_demo)
 
 
 def lookup_registered_tenant(db_engine, slug: str | None) -> TenantContext | None:
@@ -44,7 +44,7 @@ def lookup_registered_tenant(db_engine, slug: str | None) -> TenantContext | Non
                 "SET LOCAL ROLE flocki_runtime; "
                 "SELECT set_config('flocki.tenant_id', '', true), "
                 "set_config('flocki.control_plane', '', true); "
-                "SELECT id, slug, status FROM public.tenants WHERE slug = :slug"
+                "SELECT id, slug, status, is_demo FROM public.tenants WHERE slug = :slug"
             ), {"slug": normalized}).one_or_none()
             return _context(row)
     from src.app.tenancy.session import bind_registry_session
@@ -56,10 +56,10 @@ def lookup_registered_tenant(db_engine, slug: str | None) -> TenantContext | Non
 
 def active_tenants(db: Session) -> list[TenantContext]:
     rows = db.execute(
-        select(Tenant.id, Tenant.slug, Tenant.status)
+        select(Tenant.id, Tenant.slug, Tenant.status, Tenant.is_demo)
         .where(Tenant.status == "active").order_by(Tenant.slug)
     ).all()
     return [
-        TenantContext(id=row.id if isinstance(row.id, UUID) else UUID(str(row.id)), slug=row.slug, status=row.status)
+        TenantContext(id=row.id if isinstance(row.id, UUID) else UUID(str(row.id)), slug=row.slug, status=row.status, is_demo=row.is_demo)
         for row in rows
     ]

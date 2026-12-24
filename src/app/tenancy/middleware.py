@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from fastapi import HTTPException
+from anyio import CancelScope
 from starlette.concurrency import run_in_threadpool
 
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -80,7 +82,11 @@ class TenantGatewayMiddleware:
         # The gateway must have authenticated, and tenant hosts cannot use it.
         # The mounted app authenticates the independent operator credential.
         if path == "/platform" or path.startswith("/platform/"):
-            if (method, path) != ("POST", "/platform/provisioning/tokens") or TENANT_HEADER in headers:
+            if (method, path) not in {
+                ("POST", "/platform/provisioning/tokens"),
+                ("POST", "/platform/demo/inspect"),
+                ("POST", "/platform/demo/rotate"),
+            } or TENANT_HEADER in headers:
                 await _send(send, 404, b'{"detail":"Not found"}')
                 return
             token = set_tenant(None)
@@ -136,12 +142,40 @@ class TenantGatewayMiddleware:
             await _send(send, 404, b'{"detail":"Tenant is unavailable"}')
             return
 
+        # Demo pages remain usable, but no Slack OAuth, linking, or test
+        # message can leave the demo workspace. Read-only status still works.
+        if tenant.is_demo and (
+            path.startswith("/integrations/slack") and (method != "GET" or path != "/integrations/slack")
+            or method == "POST" and path == "/notification-rules/templates/test"
+        ):
+            await _send(send, 409, b'{"detail":"External integrations are disabled in demo workspaces"}')
+            return
+
+        guard = None
+        if tenant.is_demo:
+            from src.app.tenancy.demo_lock import demo_request_guard
+            guard = demo_request_guard(tenant)
+            try:
+                # Keep the request-wide shared lock even across DB commits and
+                # uploads. A reset must wait/fail before removing any media.
+                with CancelScope(shield=True):
+                    await run_in_threadpool(guard.__enter__)
+            except HTTPException as exc:
+                import json
+                await _send(send, exc.status_code, json.dumps({"detail": exc.detail}).encode())
+                return
+            except Exception:
+                await _send(send, 503, b'{"detail":"Demo workspace unavailable"}')
+                return
         token = set_tenant(tenant)
         scope.setdefault("state", {})
         try:
             await self.app(scope, receive, send)
         finally:
             reset_tenant(token)
+            if guard:
+                with CancelScope(shield=True):
+                    await run_in_threadpool(guard.__exit__, None, None, None)
 
 
 async def _send(send: Send, status: int, body: bytes, content_type: bytes = b"application/json"):

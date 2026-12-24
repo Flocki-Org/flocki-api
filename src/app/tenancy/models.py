@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, ForeignKey, Integer, String, Text, false
 from sqlalchemy.types import Uuid
 
 from src.app.database import Base
@@ -18,6 +18,7 @@ class Tenant(Base):
     id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     slug = Column(String(63), nullable=False, unique=True)
     status = Column(String(20), nullable=False)
+    is_demo = Column(Boolean, nullable=False, default=False, server_default=false())
     created_at = Column(DateTime, nullable=False, default=_utcnow)
     updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
 
