@@ -216,7 +216,8 @@ def test_ministry_icon_is_an_optional_validated_setting_used_by_pins(portal):
     assert client.request("PUT", f"/departments/{mid}", headers=admin, json={"icon": "<svg>"}).status_code == 422
     cleared = client.request("PUT", f"/departments/{mid}", headers=admin, json={"icon": None})
     assert cleared.status_code == 200 and cleared.json()["icon"] is None
-    assert [m["icon"] for m in client.get("/navigation/pinned-ministries", headers=admin).json()] == [None]
+    pins = client.get("/navigation/pinned-ministries", headers=admin).json()
+    assert [(m["icon"], m["ministry_type"]) for m in pins] == [(None, "bible-study")]
 
 
 def test_worship_sidebar_defaults_on_and_respects_explicit_setting(portal):
