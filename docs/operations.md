@@ -61,3 +61,43 @@ Open `htmlcov/index.html` for the browsable report. CI can read
 `coverage.xml` or `coverage.json`. On GitHub, **Actions → Publish coverage
 to Codecov → Run workflow** uploads coverage for `main` using OIDC. The
 workflow is manual and the Codecov checks are informational.
+
+## Church-host gateway authentication
+
+Configure the same high-entropy `FLOCKI_GATEWAY_SECRET` as an encrypted
+Worker secret on `flocki-gateway` and an environment variable on the API
+service. Never store its value in the repository or pass it to browser code.
+The Worker overwrites client-supplied `X-Flocki-Tenant` and
+`X-Flocki-Gateway-Secret`, forwarding the credential only to the fixed API
+origin; the web origin and runtime configuration never receive it.
+
+See [the Worker source](../workers/flocki-gateway/index.mjs) and
+[the API middleware](../src/app/gateway.py). The Worker strips `/api` once,
+retains the first-party browser-auth routes, rejects reserved `admin` and
+`slack` hosts, does not follow upstream redirects, and disables API caching.
+Only the demo tenant is enabled until tenant isolation and registration are
+ready. A valid gateway credential is not a substitute for tenant isolation,
+session validation, or normal endpoint authorization.
+
+On Render the outermost API middleware denies all HTTP requests without
+the correct gateway secret and a valid, non-reserved tenant label. Only
+`GET /healthz` is exempt; local development without a configured secret
+continues directly. **Before merging/releasing this guard**, migrate direct
+Render frontend traffic, mobile clients, Slack delivery/OAuth callbacks,
+email feedback and any other integrations that currently call the origin
+without the gateway credential. Resolve their authenticated tenant context
+separately; do not create a blanket bypass or treat Slack/admin as church
+tenants. Keep the new secret consistent at both ends, deploy the Worker first,
+then enable the API enforcement. Verify direct origin requests are rejected,
+health remains public, and an authenticated request through the tenant host works.
+
+The Slack Worker calls the gateway's private named `SlackIngress` service
+binding; it keeps its existing consumer HMAC. The gateway must bind
+`FLOCKI_SLACK_TENANT=citychurch` for the existing demo, not derive a tenant from
+the Slack hostname. Before adding other Slack workspaces, resolve the tenant
+from a trusted workspace/installation registry instead of this pilot setting.
+Use `https://citychurch.flocki.cloud/api/notification-rules/email-feedback`
+for an existing normalized email feedback relay and keep its existing bearer
+credential. The public Slack OAuth redirect may still use its registered old
+web URL if that web app redirects the browser (preserving the callback query)
+to the CityChurch host before sign-in/session handling.

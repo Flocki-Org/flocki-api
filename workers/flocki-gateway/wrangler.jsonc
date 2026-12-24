@@ -1,0 +1,7 @@
+{
+  "name": "flocki-gateway",
+  "main": "entry.mjs",
+  "compatibility_date": "2026-12-15",
+  "vars": { "FLOCKI_SLACK_TENANT": "citychurch" },
+  "routes": [{ "pattern": "*.flocki.cloud/*", "zone_name": "flocki.cloud" }]
+}

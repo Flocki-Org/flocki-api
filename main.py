@@ -17,6 +17,7 @@ from src.app.access.service import bootstrap_superadmin
 from src.app.church.routers import church
 from src.app.church.demo_logo import install_demo_logo
 from src.app.config import settings
+from src.app.gateway import GatewayMiddleware
 from src.app.database import SessionLocal, engine, init_db, running_on_render
 from src.app.domain_events import dispatch as domain_dispatch
 from src.app.domain_events.registry import seed_catalogue
@@ -192,6 +193,13 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+)
+
+# Outermost middleware: authenticate ingress before CORS, route dependencies or DB access.
+app.add_middleware(
+    GatewayMiddleware,
+    secret=settings.flocki_gateway_secret,
+    required=running_on_render(),
 )
 
 

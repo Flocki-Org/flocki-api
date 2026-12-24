@@ -7,7 +7,7 @@ The Worker and its queue only handle inbound Slack events and buttons. Render Fr
 ## Configuration
 
 - API: configure FLOCKI_SLACK_KEY (Fernet), FLOCKI_SLACK_CLIENT_ID, FLOCKI_SLACK_CLIENT_SECRET, FLOCKI_SLACK_REDIRECT, FLOCKI_SLACK_WEB_ORIGIN and FLOCKI_SLACK_CONSUMER_KEY. Use the exact OAuth redirect registered in Slack.
-- Worker: bind the existing flocki-slack-jobs and flocki-slack-failed queues and configure SLACK_SECRET and CONSUMER_KEY. Keep the webhook hostname, TLS, firewall and rate limit. Slack uses `https://slack.flocki.cloud/flocki-slack/v1/events` (private channel `message.groups`) and `https://slack.flocki.cloud/flocki-slack/v1/actions` (interactivity).
+- Worker: bind the existing flocki-slack-jobs and flocki-slack-failed queues and configure SLACK_SECRET and CONSUMER_KEY. Keep the webhook hostname, TLS, firewall and rate limit. Bind GATEWAY to the flocki-gateway Worker’s named SlackIngress entrypoint. The service binding forwards only the signed delivery request using the gateway's secret and configured pilot tenant; it is not a public route. Slack uses `https://slack.flocki.cloud/flocki-slack/v1/events` (private channel `message.groups`) and `https://slack.flocki.cloud/flocki-slack/v1/actions` (interactivity).
 
 ## Rollout from the old queue
 

@@ -1,7 +1,7 @@
 import secrets
 from typing import Optional, Set
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     flocki_app_port: int = 8000
     # Ephemeral for local execution only; Render requires a configured signing secret.
     flocki_secret_key: str = Field(default_factory=lambda: secrets.token_urlsafe(48))
+    # Shared with the trusted church-host gateway, never a browser credential.
+    flocki_gateway_secret: Optional[SecretStr] = None
     flocki_token_expiry_minutes: int = 10
     flocki_dev_admin_password: Optional[str] = None
     flocki_media_store: str = "local"  # local or s3 (aws)
