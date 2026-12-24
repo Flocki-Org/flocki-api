@@ -5,7 +5,7 @@ import logging
 from src.app.database import SessionLocal
 from src.app.tenancy.context import tenant_context
 from src.app.tenancy.registry import active_tenants
-from src.app.tenancy.session import bind_control_session, bind_request_session
+from src.app.tenancy.session import bind_registry_session
 
 logger = logging.getLogger(__name__)
 
@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 def list_active_tenants():
     db = SessionLocal()
     try:
-        bind_control_session(db)
+        bind_registry_session(db)
         return active_tenants(db)
     finally:
         db.close()

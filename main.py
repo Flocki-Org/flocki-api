@@ -100,11 +100,11 @@ async def lifespan(app: FastAPI):
     from src.app.tenancy.classification import CITYCHURCH_SLUG
     from src.app.tenancy.context import tenant_context
     from src.app.tenancy.registry import lookup_tenant
-    from src.app.tenancy.session import bind_control_session, bind_request_session
+    from src.app.tenancy.session import bind_registry_session, bind_request_session
 
     seed_reference_data()
     with SessionLocal() as db:
-        bind_control_session(db)
+        bind_registry_session(db)
         citychurch = lookup_tenant(db, CITYCHURCH_SLUG)
     if citychurch and citychurch.status == "active":
         with tenant_context(citychurch):

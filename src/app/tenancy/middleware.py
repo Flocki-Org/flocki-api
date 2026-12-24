@@ -6,7 +6,7 @@ from starlette.concurrency import run_in_threadpool
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from src.app.database import SessionLocal, running_on_render
+from src.app.database import engine, running_on_render
 from src.app.tenancy.context import TenantContext, reset_tenant, set_tenant
 from src.app.tenancy.gateway import (
     GATEWAY_HEADER,
@@ -15,8 +15,8 @@ from src.app.tenancy.gateway import (
     development_tenant,
     request_is_healthcheck,
 )
-from src.app.tenancy.registry import lookup_tenant
-from src.app.tenancy.session import bind_control_session, install_session_hooks
+from src.app.tenancy.registry import lookup_registered_tenant
+from src.app.tenancy.session import install_session_hooks
 from src.app.tenancy.slugs import normalize_slug
 
 PENDING_ENDPOINTS = frozenset({
@@ -32,9 +32,7 @@ PUBLIC_FIXED = {
 
 
 def _lookup_registered_tenant(slug: str) -> TenantContext | None:
-    with SessionLocal() as db:
-        bind_control_session(db)
-        return lookup_tenant(db, slug)
+    return lookup_registered_tenant(engine, slug)
 
 
 class TenantGatewayMiddleware:

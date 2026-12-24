@@ -176,7 +176,7 @@ def _reset_tenant_connection(dbapi_connection, connection_record):
         return
     from src.app.tenancy.session import reset_connection_scope
     try:
-        reset_connection_scope(dbapi_connection)
+        reset_connection_scope(dbapi_connection, batch_reset=engine.dialect.driver == "psycopg2")
     except Exception:
         # Never return a connection with uncertain tenant/role state to the pool.
         connection_record.invalidate()
