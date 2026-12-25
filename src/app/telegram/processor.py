@@ -41,7 +41,9 @@ def process_pending(db: Session, limit: int = BATCH) -> int:
             row.processed_at = _now()
             db.commit()
             processed += 1
-            if reply and chat_id and config and config.token_encrypted:
+            if isinstance(reply, dict) and reply.get("callback_id") and config and config.token_encrypted:
+                _finish_callback(config, reply)
+            elif reply and chat_id and config and config.token_encrypted:
                 _reply(config, chat_id, reply)
         except Exception:
             db.rollback()
@@ -55,6 +57,9 @@ def process_pending(db: Session, limit: int = BATCH) -> int:
 
 
 def _dispatch(db: Session, config: TelegramConfig, payload: dict):
+    if payload.get("callback_query"):
+        from src.app.telegram.rosters import handle_callback
+        return handle_callback(db, config, payload.get("callback_query") or {}), None
     if payload.get("my_chat_member"):
         mapping.handle_membership(db, config, payload)
         return None, None
@@ -70,6 +75,23 @@ def _dispatch(db: Session, config: TelegramConfig, payload: dict):
     if chat_type in mapping.SUPPORTED_CHATS:
         return mapping.handle_group_message(db, config, message), chat_id
     return None, None
+
+
+def _finish_callback(config: TelegramConfig, result: dict):
+    token = decrypt_token(config.token_encrypted)
+    try:
+        client.call(token, "answerCallbackQuery", callback_query_id=result["callback_id"],
+                    text=(result.get("toast") or "")[:180])
+    except Exception:
+        log.warning("Telegram callback acknowledgement failed")
+    edit = result.get("edit")
+    if not edit:
+        return
+    try:
+        client.call(token, "editMessageText", chat_id=edit["chat_id"], message_id=edit["message_id"],
+                    text=edit["text"], parse_mode="HTML", disable_web_page_preview=True)
+    except Exception:
+        log.warning("Telegram roster message edit failed")
 
 
 def _reply(config: TelegramConfig, chat_id: int, text: str):

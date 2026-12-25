@@ -92,7 +92,8 @@ def classify_error(status_code: int, data: dict | None, *, chat_id=None, user_id
     return TelegramBlocked("Telegram rejected the request")
 
 
-async def send_message(token_encrypted: str, chat_id: int, text: str, *, thread_id=None, user_id=None):
+async def send_message(token_encrypted: str, chat_id: int, text: str, *, thread_id=None, user_id=None,
+                       reply_markup=None):
     from src.app.tenancy.context import current_tenant
 
     tenant = current_tenant()
@@ -116,6 +117,8 @@ async def send_message(token_encrypted: str, chat_id: int, text: str, *, thread_
                 }
                 if thread_id:
                     payload["message_thread_id"] = thread_id
+                if reply_markup and chunk == chunks[-1]:
+                    payload["reply_markup"] = reply_markup
                 try:
                     response = await client.post(url, json=payload)
                 except httpx.RequestError:
@@ -140,6 +143,54 @@ async def send_message(token_encrypted: str, chat_id: int, text: str, *, thread_
         log.warning("Telegram sendMessage failed (%s)", type(exc).__name__)
         raise TelegramRetry(uncertain=True) from None
     return str(last_id) if last_id is not None else None
+
+
+async def edit_message(token_encrypted: str, chat_id: int, message_id: int, text: str, *, reply_markup=None):
+    from src.app.tenancy.context import current_tenant
+
+    tenant = current_tenant()
+    if tenant is not None and tenant.is_demo:
+        raise TelegramBlocked("External delivery is disabled in demo workspaces")
+    try:
+        token = decrypt_token(token_encrypted)
+    except Exception:
+        raise TelegramBlocked("Telegram credentials are unavailable", unhealthy=True) from None
+    payload = {
+        "chat_id": chat_id,
+        "message_id": int(message_id),
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup
+    url = f"https://api.telegram.org/bot{token}/editMessageText"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(TIMEOUT), follow_redirects=False, trust_env=False) as client:
+            try:
+                response = await client.post(url, json=payload)
+            except httpx.RequestError:
+                log.warning("Telegram editMessageText failed")
+                raise TelegramRetry(uncertain=True) from None
+            try:
+                data = response.json()
+            except ValueError:
+                raise TelegramRetry() from None
+            if response.status_code == 429 or (isinstance(data, dict) and data.get("error_code") == 429):
+                raise TelegramRetry(_retry_after(data if isinstance(data, dict) else {}, response.headers))
+            if not isinstance(data, dict) or data.get("ok") is not True:
+                description = str((data or {}).get("description") or "").lower() if isinstance(data, dict) else ""
+                if "message is not modified" in description:
+                    return str(message_id)
+                raise classify_error(response.status_code, data if isinstance(data, dict) else {}, chat_id=chat_id)
+    except TimeoutError:
+        raise TelegramRetry(uncertain=True) from None
+    except (TelegramBlocked, TelegramRetry):
+        raise
+    except Exception as exc:
+        log.warning("Telegram editMessageText failed (%s)", type(exc).__name__)
+        raise TelegramRetry(uncertain=True) from None
+    return str(message_id)
 
 
 def sanitise(value) -> str:

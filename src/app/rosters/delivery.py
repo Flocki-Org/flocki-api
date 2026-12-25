@@ -103,11 +103,11 @@ def message(recipient, description, actions):
 def _finish(job, delivery, at, *, error=None, provider_message_id=None):
     job.delivery = delivery
     job.outcome = outbox.outcome_for_status(
-        "sent" if delivery in {"slack", "email"} else delivery
+        "sent" if delivery in {"slack", "email", "telegram"} else delivery
     )
     job.last_error = outbox.sanitise_error(error) if error else None
     job.updated_at = at
-    if delivery in {"slack", "email"}:
+    if delivery in {"slack", "email", "telegram"}:
         job.sent_at = at
         if provider_message_id:
             job.provider_message_id = str(provider_message_id)[:64]
@@ -141,6 +141,22 @@ async def recover_expired(session, *, at=None):
     return len(rows)
 
 
+def _telegram_claim(db, job, *, skip=False):
+    from src.app.telegram.rosters import prepare_buttons, telegram_target
+
+    if skip:
+        return None
+    target = telegram_target(db, job.person_id)
+    if not target:
+        return None
+    context = current(EventService(EventDAO(db)), job.assignment_id, job.person_id)
+    if not context:
+        return None
+    slot, person, info = context
+    config, link = target
+    return prepare_buttons(db, job, slot, info, config, link)
+
+
 async def claim_one(session, *, at=None):
     at = at or now()
     await recover_expired(session, at=at)
@@ -167,6 +183,13 @@ async def claim_one(session, *, at=None):
     reply_token = secrets.token_urlsafe(32)
     job.token_hash = token_digest(reply_token)
     try:
+        telegram = await session.run_sync(_telegram_claim, job)
+        if telegram:
+            claimed.update(send=True, transport="telegram", description=description,
+                           telegram=telegram, reply_token=reply_token, address=address,
+                           principal=principal, group_id=group_id, target=target)
+            job.destination_hash = token_digest(str(telegram["chat_id"]))
+            return claimed
         origin = dispatch.web_origin("FLOCKI_SLACK_WEB_ORIGIN")
         if origin and target:
             config, member = target
@@ -203,6 +226,13 @@ async def recheck_one(session, claimed, *, at=None):
         claimed["send"] = False
         return claimed
     description, target, address, principal, group_id = prepared
+    if claimed.get("transport") == "telegram":
+        telegram = await session.run_sync(_telegram_claim, job, skip=claimed.get("skip_telegram"))
+        if telegram:
+            claimed["telegram"] = telegram
+            job.destination_hash = token_digest(str(telegram["chat_id"]))
+            return claimed
+        claimed["transport"] = "slack" if target else "email"
     if claimed.get("transport") == "slack":
         if not target:
             if address and email_transport.provider() and dispatch.email_origin():
@@ -231,6 +261,20 @@ async def recheck_one(session, claimed, *, at=None):
 
 
 async def send_claimed(claimed):
+    if claimed.get("transport") == "telegram":
+        from src.app.telegram import transport as telegram_transport
+        payload = claimed["telegram"]
+        try:
+            return await telegram_transport.send_message(
+                payload["token"], payload["chat_id"], payload["text"],
+                user_id=payload["user_id"], reply_markup=payload["reply_markup"])
+        except telegram_transport.TelegramBlocked:
+            if claimed.get("target") or (claimed.get("address") and email_transport.provider() and dispatch.email_origin()):
+                claimed["transport"] = "slack" if claimed.get("target") and dispatch.web_origin("FLOCKI_SLACK_WEB_ORIGIN") else "email"
+                claimed["need_fallback"] = True
+                claimed["skip_telegram"] = True
+                return None
+            raise
     if claimed.get("transport") == "slack":
         try:
             message_id = await slack_transport.send_notice(
@@ -262,17 +306,25 @@ async def complete_one(session, claimed, *, at=None, error=None, provider_messag
     if not job or job.claim_token != claimed["token"]:
         return False
     if error is None:
-        _finish(job, channel or claimed.get("transport"), at, provider_message_id=provider_message_id)
+        channel = channel or claimed.get("transport")
+        _finish(job, channel, at, provider_message_id=provider_message_id)
+        if channel == "telegram":
+            from src.app.telegram.rosters import remember_message
+            await session.run_sync(remember_message, job.assignment_id, job.person_id, provider_message_id)
         return True
     if claimed.get("reserved") and not getattr(error, "uncertain", False):
         await session.run_sync(email_limits.release, claimed["reserved"])
-    if isinstance(error, email_transport.EmailBlocked):
+    from src.app.telegram.transport import TelegramBlocked, TelegramRetry
+    if isinstance(error, (email_transport.EmailBlocked, TelegramBlocked)):
         _finish(job, "blocked", at, error=error)
     elif isinstance(error, (slack_transport.SlackRetry, email_transport.EmailRetry)):
         _retry(job, at, error)
     else:
-        _retry(job, at, email_transport.EmailRetry(uncertain=True))
-        job.last_error = outbox.sanitise_error(error)
+        if isinstance(error, TelegramRetry):
+            _retry(job, at, error)
+        else:
+            _retry(job, at, email_transport.EmailRetry(uncertain=True))
+            job.last_error = outbox.sanitise_error(error)
     return True
 
 
@@ -305,6 +357,18 @@ async def deliver_due(sessions, *, at=None):
     provider_message_id = None
     try:
         provider_message_id = await send_claimed(claimed)
+        if claimed.get("need_fallback"):
+            async with sessions.begin() as session:
+                from src.app.tenancy.session import bind_request_session
+                await session.run_sync(bind_request_session)
+                claimed = await recheck_one(session, claimed, at=at)
+            if not claimed.get("send"):
+                return True
+            if claimed.get("transport") == "slack":
+                origin = dispatch.web_origin("FLOCKI_SLACK_WEB_ORIGIN")
+                config, member = claimed["target"]
+                claimed.update(config=config, member=member, origin=origin)
+            provider_message_id = await send_claimed(claimed)
         if claimed.get("need_email_reserve"):
             async with sessions.begin() as session:
                 from src.app.tenancy.session import bind_request_session
