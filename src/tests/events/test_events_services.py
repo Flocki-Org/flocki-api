@@ -1292,8 +1292,8 @@ def test_calendar_creation_and_first_service_finalisation_publish_domain_events(
     ]
 
 
-def test_final_service_notification_includes_running_order_and_sermon(events, db):
-    from src.app.domain_events import content
+def test_final_service_notification_includes_running_order_and_sermon(events, db, monkeypatch):
+    from src.app.domain_events import content, dispatch
     from src.app.domain_events.models import DomainEvent
 
     series = _sunday_service(events, db)
@@ -1311,6 +1311,9 @@ def test_final_service_notification_includes_running_order_and_sermon(events, db
                      "Faith and hope", "Romans 5:1-5", "David", "Amazing Grace", "Key: G"):
         assert expected in result
     assert "PRIVATE NOTES" not in result
+    monkeypatch.setattr(dispatch, "visible_to_recipient", lambda *_: False)
+    assert content.recipient_details(db, 1, event) == result
     occurrence.plan_status = "draft"
     db.flush()
     assert not content.details(db, event, shared=True)
+    assert content.recipient_details(db, 1, event) is None

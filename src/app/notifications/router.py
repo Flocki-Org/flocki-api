@@ -318,16 +318,17 @@ def inbox(before: int | None = Query(None, gt=0), limit: int = Query(20, ge=1, l
         label, link = result
         title = CATALOG[item.kind].label if item.kind in CATALOG else TITLES[item.kind]
         # Only format the requested page, not every unread notice counted above.
-        from src.app.domain_events.content import details
-        from src.app.domain_events.dispatch import resolve_for_recipient
+        from src.app.domain_events.content import details, recipient_details
         from src.app.domain_events.models import Delivery, DomainEvent
         event = None
         if item.kind == "domain_activity":
             delivery = db.get(Delivery, item.target_id)
             event = db.get(DomainEvent, delivery.event_id) if delivery else None
-            if event and event.event_type in CATALOG and resolve_for_recipient(db, actor, event):
-                title = CATALOG[event.event_type].label
-                label = details(db, event) or label
+            if event and event.event_type in CATALOG:
+                summary = recipient_details(db, actor.id, event)
+                if summary is not None:
+                    title = CATALOG[event.event_type].label
+                    label = summary or label
         elif item.target_type == "domain_event":
             event = db.get(DomainEvent, item.target_id)
             if event and event.event_type in CATALOG:
