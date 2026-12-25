@@ -20,6 +20,7 @@ from src.app.telegram.crypto import decrypt_token, encrypt_token, hash_secret, r
 from src.app.telegram.models import TelegramConfig, TelegramIntegration, TelegramUpdate
 from src.app.tenancy.context import TenantContext, current_tenant, tenant_context
 from src.app.tenancy.models import Tenant
+from src.app.tenancy.slugs import normalize_slug
 from src.app.tenancy.session import bind_registry_session, bind_request_session
 
 log = logging.getLogger(__name__)
@@ -37,11 +38,16 @@ def _now():
 
 
 def webhook_origin() -> str:
+    if running_on_render():
+        tenant = current_tenant()
+        if tenant is None or normalize_slug(tenant.slug) != tenant.slug:
+            raise HTTPException(400, "Tenant is required")
+        # The production host is derived exclusively from the trusted tenant.
+        # A legacy process-wide override must not send every church to the apex.
+        return f"https://{tenant.slug}.flocki.cloud/api"
     override = os.getenv("FLOCKI_TELEGRAM_WEBHOOK_ORIGIN", "").rstrip("/")
     if override:
         return override
-    if running_on_render():
-        return "https://flocki.cloud/api"
     return os.getenv("FLOCKI_DEV_API_ORIGIN", "http://127.0.0.1:8000").rstrip("/")
 
 
@@ -266,11 +272,14 @@ def verify(db: Session, actor):
     blob = config.token_encrypted
     version = config.config_version
     bot_id = config.bot_id
-    expected_url = config.webhook_url or ""
+    saved_url = config.webhook_url or ""
+    integration_id = config.integration_id
+    expected_url = webhook_url(integration_id)
     db, released = _release_if_request(db)
     try:
-        me = client.call(decrypt_token(blob), "getMe")
-        info = client.call(decrypt_token(blob), "getWebhookInfo") or {}
+        token = decrypt_token(blob)
+        me = _inspect_bot(token)
+        info = client.call(token, "getWebhookInfo") or {}
     except Exception:
         if released:
             db = _reopen_if_released(None, True)
@@ -280,11 +289,41 @@ def verify(db: Session, actor):
     try:
         _lifecycle_lock(db)
         config = _require_config(db, lock=True)
-        if config.config_version != version or config.token_encrypted != blob:
+        if (config.config_version != version or config.token_encrypted != blob
+                or config.integration_id != integration_id or config.webhook_url != saved_url):
             raise HTTPException(409, "Telegram configuration changed; try again")
         if int(me["id"]) != bot_id:
             raise HTTPException(409, "Connected bot identity changed")
-        if (info.get("url") or "") != expected_url:
+        tenant = current_tenant()
+        registry = db.get(TelegramIntegration, integration_id)
+        if (tenant is None or registry is None or registry.tenant_id != tenant.id
+                or registry.bot_id != bot_id or registry.config_version != version):
+            raise HTTPException(409, "Telegram integration ownership changed")
+        # A URL-only migration is not a reconnect: keep the bot, generation,
+        # links, callbacks, pending local updates and delivery preference intact.
+        # Telegram stores the old secret but does not return it. Rotate the
+        # hash with the new URL in this transaction, without dropping updates.
+        if saved_url != expected_url and config.webhook_registered_at:
+            # Recheck under the lifecycle lock; never replace a foreign webhook.
+            info = client.call(token, "getWebhookInfo") or {}
+            current_url = (info.get("url") or "").strip()
+            if current_url in {saved_url, expected_url, ""}:
+                secret = secrets.token_urlsafe(32)
+                try:
+                    _register_webhook(token, expected_url, secret)
+                except Exception:
+                    # Remote may have changed even on timeout. Keep saved URL
+                    # and old hash; retry Verify can safely repair either URL.
+                    config.status = "error"
+                    config.last_error = "Webhook URL migration failed; verify again"
+                    db.commit()
+                    raise HTTPException(503, "Telegram webhook migration failed; verify again") from None
+                registry.secret_hash = hash_secret(secret)
+                registry.updated_at = _now()
+                config.webhook_url = expected_url
+                config.webhook_registered_at = _now()
+                info = {"url": expected_url}
+        if (info.get("url") or "") != expected_url or config.webhook_url != expected_url:
             config.last_error = "Webhook URL does not match this church"
             config.status = "error"
             db.commit()

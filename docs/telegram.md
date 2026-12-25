@@ -20,10 +20,10 @@ Do not put the key, bot tokens, webhook secrets, or Telegram URLs that contain a
 
 Optional origins:
 
-- `FLOCKI_TELEGRAM_WEBHOOK_ORIGIN` overrides the webhook base URL.
+- `FLOCKI_TELEGRAM_WEBHOOK_ORIGIN` overrides the webhook base URL in local development only.
 - `FLOCKI_TELEGRAM_WEB_ORIGIN` is used for authenticated notice links. If it is unset, the Slack web origin is used.
 
-On Render, the default webhook origin is `https://flocki.cloud/api`. Locally it is `FLOCKI_DEV_API_ORIGIN`, or `http://127.0.0.1:8000` if that is unset.
+On Render, the webhook origin is always `https://{tenantSlug}.flocki.cloud/api`, derived from the authenticated tenant even if a legacy override is set. Locally it is `FLOCKI_DEV_API_ORIGIN`, or `http://127.0.0.1:8000` if that is unset.
 
 `render.yaml` does not currently declare `FLOCKI_TELEGRAM_KEY`. Add it as a private Render environment variable before enabling Telegram in production.
 
@@ -35,7 +35,7 @@ Management routes need a signed-in account. Connect, verify, test, enable, disab
 2. `POST /integrations/telegram/connect` with `{ "token": "<BotFather token>", "replace_webhook": false }`.
 3. If the bot already has a different webhook, the API returns `409`. The response `detail` includes `replace_required: true`. Repeat connect with `"replace_webhook": true` only after confirming that replacement.
 4. Connect registers `POST /webhooks/telegram/{integrationId}` with Telegram, stores the token encrypted, and leaves a new connection **disabled**. Rotating an already enabled bot keeps it enabled.
-5. `POST /integrations/telegram/verify` checks `getMe` and that Telegram still has this church's webhook URL. A mismatched webhook URL sets `status` to `error`.
+5. `POST /integrations/telegram/verify` checks `getMe` and that Telegram still has this church's webhook URL. Verify also migrates a previously registered, saved legacy URL to the correct tenant URL using the encrypted existing token, without changing enabled status, links, callbacks, generation, or pending updates. It rotates the secret and uses `drop_pending_updates=false`. A foreign webhook is never replaced silently. Retry Verify if migration was interrupted; do not disconnect, rotate the bot token, or reconnect just to fix its URL.
 6. `POST /integrations/telegram/enable` turns delivery and inbound processing on. Enable requires a registered webhook. The error text is `"Verify the Telegram webhook before enabling"`.
 7. `POST /people/{person_id}/integrations/telegram/invite` after Telegram is enabled. The person starts the bot with the one-time deep link. An administrator approves the pending link with `POST /people/{person_id}/integrations/telegram/approve`, or the signed-in person confirms it with `POST /people/{person_id}/integrations/telegram/confirm`. A previously verified Slack link is not proof of control of Telegram; every Telegram link needs explicit approval or self-confirmation.
 8. Map a group with `POST /integrations/telegram/groups/challenge` after Telegram is enabled. A Telegram administrator sends the `/map` command in that group.
@@ -47,18 +47,18 @@ Management routes need a signed-in account. Connect, verify, test, enable, disab
 The webhook URL contains the opaque integration id, not the bot token. Production registration uses:
 
 ```text
-https://flocki.cloud/api/webhooks/telegram/{integrationId}
+https://{tenantSlug}.flocki.cloud/api/webhooks/telegram/{integrationId}
 ```
 
-Telegram must send `X-Telegram-Bot-Api-Secret-Token`. The API compares that header with the stored hash. Incoming `X-Flocki-Tenant` and payload tenant fields are ignored. The church is resolved from the integration id.
+Telegram must send `X-Telegram-Bot-Api-Secret-Token`. The API compares that header with the stored hash. The church is resolved from the integration id, and the authenticated gateway's host-derived `X-Flocki-Tenant` must match the registry slug. Payload tenant fields are ignored.
 
 ## Gateway path
 
 The API accepts `POST /webhooks/telegram/{integrationId}` after gateway authentication. On Render, a request without a matching `X-Flocki-Gateway-Secret` returns `403`.
 
-The version-controlled Worker in `workers/flocki-gateway/index.mjs` has an apex handler for `POST /api/webhooks/telegram/{uuid}` on `flocki.cloud`. That handler strips `/api`, forwards the Telegram secret header, adds the gateway secret, and does not add a tenant header. Church-host `/api` forwarding in that same source adds `X-Flocki-Tenant`. The webhook handler ignores that tenant header, but the URL registered with Telegram is the apex path.
+The version-controlled Worker in `workers/flocki-gateway/index.mjs` handles only exact tenant-host `POST /api/webhooks/telegram/{uuid}` requests. It strips `/api`, replaces any client-supplied gateway and tenant headers, preserves the Telegram secret, excludes cookies and credentials, enforces the 256 KiB limit, and refuses upstream redirects. The wildcard church route is sufficient; the apex landing site is not a webhook endpoint.
 
-That gateway path is not deployed. This work did not change or deploy the live Cloudflare Worker. Until the Worker that contains the Telegram apex route is deployed, Telegram cannot deliver production webhooks through `https://flocki.cloud/api/webhooks/telegram/{integrationId}`. Do not point a live bot at that URL before the gateway path is deployed.
+Deploy the tested Worker on the existing wildcard route with its existing gateway secret binding intact, before deploying the API change. Verify that a credential-free POST of JSON null to the tenant URL reaches the API (JSON 422; no redirect). Then use Verify in each existing church integration to migrate its registered webhook. Do not disconnect the bot or drop pending updates.
 
 ## Migrations
 

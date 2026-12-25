@@ -8,7 +8,8 @@ from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from src.app.database import get_db
+from src.app.database import get_db, running_on_render
+from src.app.tenancy.gateway import TENANT_HEADER
 from src.app.people_flows.service import has
 from src.app.sermons.access import get_sermon_actor
 from src.app.domain_events.models import Delivery
@@ -211,6 +212,11 @@ async def receive_update(integration_id: str, request: Request):
         raise HTTPException(422, "Invalid update")
     integration = await run_in_threadpool(service.lookup_integration, integration_id)
     if integration is None:
+        raise HTTPException(404, "Not found")
+    # The integration UUID remains authoritative. In production the
+    # authenticated gateway's host-derived tenant must also match it.
+    tenant_header = request.headers.get(TENANT_HEADER)
+    if (running_on_render() or tenant_header is not None) and tenant_header != integration["tenant"].slug:
         raise HTTPException(404, "Not found")
     secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
     try:

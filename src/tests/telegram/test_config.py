@@ -272,3 +272,85 @@ def test_ingress_resolved_before_disable_does_not_run_after_reenable(db):
         }, db)
         update = db.scalar(select(TelegramUpdate))
         assert update.status == "ignored" and "message" not in update.payload
+
+
+def test_production_webhook_uses_trusted_tenant_not_apex_override(db, monkeypatch):
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("FLOCKI_TELEGRAM_WEBHOOK_ORIGIN", "https://flocki.cloud/api")
+    key = uuid4()
+    for tenant in (CITY, OTHER):
+        with tenant_context(tenant):
+            assert service.webhook_url(key) == f"https://{tenant.slug}.flocki.cloud/api/webhooks/telegram/{key}"
+    from src.app.tenancy.context import set_tenant, reset_tenant
+    token = set_tenant(None)
+    try:
+        with pytest.raises(HTTPException):
+            service.webhook_url(key)
+    finally:
+        reset_tenant(token)
+
+
+def test_verify_migrates_legacy_url_without_dropping_updates(db, monkeypatch):
+    monkeypatch.setenv("FLOCKI_TELEGRAM_WEBHOOK_ORIGIN", "https://flocki.cloud/api")
+    with tenant_context(CITY):
+        service.connect(db, ACTOR, TOKEN)
+        service.set_enabled(db, ACTOR, True)
+        config = service._config(db)
+        key, version, blob = config.integration_id, config.config_version, config.token_encrypted
+        registry = db.get(TelegramIntegration, key)
+        old_secret = db.fake.secret
+        found = dict(id=key, tenant=CITY, secret_hash=registry.secret_hash,
+                     enabled=True, config_version=version, bot_id=11)
+        service.accept_update(found, old_secret, {"update_id": 129, "message": {
+            "text": "/help", "chat": {"id": 1, "type": "private"}}}, db)
+        monkeypatch.setenv("RENDER", "true")
+        result = service.verify(db, ACTOR)
+        assert result["webhook_url"] == f"https://citychurch.flocki.cloud/api/webhooks/telegram/{key}"
+        assert result["enabled"] is True and result["config_version"] == version
+        config = service._config(db)
+        assert config.token_encrypted == blob and config.integration_id == key
+        assert db.get(TelegramIntegration, key).secret_hash == crypto.hash_secret(db.fake.secret)
+        assert db.fake.secret != old_secret
+        assert db.scalar(select(TelegramUpdate)).status == "pending"
+        payload = [p for method, p, _ in db.calls if method == "setWebhook"][-1]
+        assert payload["drop_pending_updates"] is False
+        count = len([method for method, _, _ in db.calls if method == "setWebhook"])
+        service.verify(db, ACTOR)
+        assert len([method for method, _, _ in db.calls if method == "setWebhook"]) == count
+
+
+def test_verify_does_not_overwrite_foreign_webhook(db, monkeypatch):
+    with tenant_context(CITY):
+        service.connect(db, ACTOR, TOKEN)
+        db.fake.webhook = "https://another-service.example/hook"
+        monkeypatch.setenv("RENDER", "true")
+        with pytest.raises(HTTPException) as exc:
+            service.verify(db, ACTOR)
+        assert exc.value.status_code == 409
+        assert db.fake.webhook == "https://another-service.example/hook"
+        assert sum(method == "setWebhook" for method, _, _ in db.calls) == 1
+
+
+def test_verify_retries_interrupted_url_migration(db, monkeypatch):
+    with tenant_context(CITY):
+        service.connect(db, ACTOR, TOKEN)
+        service.set_enabled(db, ACTOR, True)
+        old_url = service._config(db).webhook_url
+        monkeypatch.setenv("RENDER", "true")
+        original = client.call
+
+        def interrupted(token, method, **payload):
+            result = original(token, method, **payload)
+            if method == "setWebhook":
+                raise HTTPException(503, "Timeout")
+            return result
+
+        monkeypatch.setattr(client, "call", interrupted)
+        with pytest.raises(HTTPException) as exc:
+            service.verify(db, ACTOR)
+        assert exc.value.status_code == 503
+        assert service._config(db).webhook_url == old_url
+        assert service._config(db).status == "error"
+        monkeypatch.setattr(client, "call", original)
+        assert service.verify(db, ACTOR)["enabled"] is True
+        assert service._config(db).webhook_url.startswith("https://citychurch.flocki.cloud/api/")

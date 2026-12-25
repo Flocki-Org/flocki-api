@@ -8,7 +8,7 @@ const API_PATH = /^\/api(?:\/|$)/;
 const AUTH_PATH = /^\/browser-auth(?:\/|$)/;
 const PUBLIC_API_PATH = /^\/website-api(?:\/|$)/;
 const PLATFORM_PATHS = new Set(["/api/platform/provisioning/tokens", "/api/platform/demo/inspect", "/api/platform/demo/rotate"]);
-const TELEGRAM_WEBHOOK = /^\/api\/webhooks\/telegram\/[0-9a-f-]{36}$/i;
+const TELEGRAM_WEBHOOK = /^\/api\/webhooks\/telegram\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PRIVATE_SLACK_PATH = /^\/(?:flocki-slack\/v1(?:\/|$)|integrations\/slack\/deliver(?:\/|$))/i;
 const notEnabled = () => new Response("Not enabled on this test route", { status: 404 });
 const noStore = { "Cache-Control": "no-store" };
@@ -41,6 +41,10 @@ export default {
       return new Response("Unknown hostname", { status: 404 });
     }
 
+    if (TELEGRAM_WEBHOOK.test(incoming.pathname)) {
+      return telegramWebhook(request, incoming, env, tenant);
+    }
+
     if (incoming.pathname === "/env-config.js" &&
         ["GET", "HEAD"].includes(request.method)) {
       // The existing frontend constructs its base URL from this runtime config.
@@ -61,7 +65,7 @@ export default {
       origin.search = incoming.search;
       let decodedPath;
       try { decodedPath = decodeURIComponent(origin.pathname); } catch { return new Response("Invalid path", { status: 400 }); }
-      if (PRIVATE_SLACK_PATH.test(decodedPath) || /^\/platform(?:\/|$)/i.test(decodedPath)) return notEnabled();
+      if (PRIVATE_SLACK_PATH.test(decodedPath) || /^\/(?:platform|webhooks\/telegram)(?:\/|$)/i.test(decodedPath)) return notEnabled();
       const headers = new Headers(request.headers);
       headers.delete("host");
       headers.delete("forwarded");
@@ -100,41 +104,47 @@ export default {
   },
 };
 
+async function telegramWebhook(request, incoming, env, tenant) {
+  const noCache = { ...noStore, "X-Content-Type-Options": "nosniff" };
+  if (request.method !== "POST" || incoming.search) return notEnabled();
+  if (!env.FLOCKI_GATEWAY_SECRET) {
+    return new Response("Gateway unavailable", { status: 503, headers: noCache });
+  }
+  const reader = request.body?.getReader();
+  if (!reader) return new Response("Expected JSON", { status: 400, headers: noCache });
+  const chunks = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > 262144) {
+      await reader.cancel();
+      return new Response("Payload too large", { status: 413, headers: noCache });
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+  const headers = { "Content-Type": request.headers.get("Content-Type") || "application/json",
+    "X-Flocki-Gateway-Secret": env.FLOCKI_GATEWAY_SECRET, "X-Flocki-Tenant": tenant };
+  const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
+  if (secret) headers["X-Telegram-Bot-Api-Secret-Token"] = secret;
+  const response = await fetch(API_ORIGIN + incoming.pathname.slice(4), {
+    method: "POST", headers, body, redirect: "manual", cf: { cacheEverything: false, cacheTtl: 0 },
+  });
+  if (response.status >= 300 && response.status < 400) {
+    if (response.body) await response.body.cancel();
+    return new Response("Gateway unavailable", { status: 502, headers: noCache });
+  }
+  return new Response(response.body, { status: response.status, headers: {
+    ...noCache, "Content-Type": response.headers.get("Content-Type") || "application/json",
+  } });
+}
+
 async function apexRequest(request, incoming, env) {
   const noCache = { ...noStore, "X-Content-Type-Options": "nosniff" };
-  if (TELEGRAM_WEBHOOK.test(incoming.pathname)) {
-    if (request.method !== "POST" || incoming.search) return notEnabled();
-    if (!env.FLOCKI_GATEWAY_SECRET) {
-      return new Response("Gateway unavailable", { status: 503, headers: noCache });
-    }
-    const reader = request.body?.getReader();
-    if (!reader) return new Response("Expected JSON", { status: 400, headers: noCache });
-    const chunks = [];
-    let size = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 262144) {
-        await reader.cancel();
-        return new Response("Payload too large", { status: 413, headers: noCache });
-      }
-      chunks.push(value);
-    }
-    const body = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
-    const headers = { "Content-Type": request.headers.get("Content-Type") || "application/json",
-      "X-Flocki-Gateway-Secret": env.FLOCKI_GATEWAY_SECRET };
-    const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
-    if (secret) headers["X-Telegram-Bot-Api-Secret-Token"] = secret;
-    const response = await fetch(API_ORIGIN + incoming.pathname.slice(4), {
-      method: "POST", headers, body, redirect: "manual", cf: { cacheEverything: false, cacheTtl: 0 },
-    });
-    return new Response(response.body, { status: response.status, headers: {
-      ...noCache, "Content-Type": response.headers.get("Content-Type") || "application/json",
-    } });
-  }
   if (PLATFORM_PATHS.has(incoming.pathname)) {
     if (request.method !== "POST" || incoming.search) return notEnabled();
     if (request.headers.has("Origin") && request.headers.get("Origin") !== incoming.origin) {
