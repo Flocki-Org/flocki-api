@@ -14,9 +14,10 @@ class EmailBlocked(Exception):
 
 
 class EmailRetry(Exception):
-    def __init__(self, retry_after=None):
+    def __init__(self, retry_after=None, *, uncertain: bool = False):
         super().__init__("Email provider temporarily unavailable")
         self.retry_after = retry_after
+        self.uncertain = uncertain
 
 
 @dataclass(frozen=True)
@@ -55,7 +56,7 @@ class Mailtrap:
                 response = await client.post(self.endpoint, json=payload,
                                              headers={"Authorization": f"Bearer {self.token}"})
         except (TimeoutError, httpx.RequestError):
-            raise EmailRetry() from None
+            raise EmailRetry(uncertain=True) from None
         if response.status_code in (408, 429) or response.status_code >= 500:
             delay = response.headers.get("Retry-After", "")
             raise EmailRetry(int(delay) if re.fullmatch(r"[0-9]{1,9}", delay) else None)
@@ -67,6 +68,12 @@ class Mailtrap:
             raise EmailBlocked() from None
         if not isinstance(result, dict) or result.get("success") is not True:
             raise EmailBlocked()
+        ids = result.get("message_ids") or result.get("message_id")
+        if isinstance(ids, list) and ids:
+            return str(ids[0])[:64]
+        if isinstance(ids, str) and ids:
+            return ids[:64]
+        return None
 
 
 def provider() -> Provider | None:

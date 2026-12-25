@@ -12,6 +12,7 @@ SHARED_TABLES = frozenset({
     "domain_event_types",
     "tenants",
     "tenant_provisioning_credentials",
+    "telegram_integrations",
 })
 
 # Compatibility views over renamed ministry tables. Not separate data.
@@ -131,6 +132,12 @@ TENANT_TABLES = frozenset({
     "domain_notification_access_requests",
     "slack_state",
     "slack_delivery",
+    "telegram_config",
+    "telegram_updates",
+    "telegram_person_links",
+    "telegram_challenges",
+    "telegram_group_maps",
+    "telegram_interactions",
     "media_items",
     "external_references",
     "import_errors",

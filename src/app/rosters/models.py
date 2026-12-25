@@ -62,10 +62,19 @@ class DutyReply(Base):
     next_attempt = Column(DateTime)
     token_hash = Column(String(64), unique=True)
     destination_hash = Column(String(64))
+    outcome = Column(String(16))
+    last_error = Column(String(180))
+    correlation_id = Column(String(32))
+    provider_message_id = Column(String(64))
+    claim_token = Column(String(32))
+    lease_expires_at = Column(DateTime)
+    updated_at = Column(DateTime)
+    sent_at = Column(DateTime)
     __table_args__ = (
         CheckConstraint("response IS NULL OR response IN ('accepted', 'tentative', 'declined')",
                         name="ck_duty_reply_choice"),
         Index("ix_duty_reply_due", "delivery", "next_attempt"),
+        Index("ix_duty_reply_lease", "delivery", "lease_expires_at"),
     )
 
 

@@ -69,15 +69,25 @@ class Delivery(Base):
     id = Column(Integer, primary_key=True)
     event_id = Column(Integer, ForeignKey("domain_events.id", ondelete="CASCADE"), nullable=False)
     rule_id = Column(Integer)
-    target_kind = Column(String(12), nullable=False)
+    target_kind = Column(String(32), nullable=False)
     target_id = Column(String(64), nullable=False)
     status = Column(String(16), default="pending", nullable=False)
     access_key = Column(String(64))
     next_attempt = Column(DateTime, default=now, nullable=False)
     attempts = Column(Integer, default=0, nullable=False)
+    outcome = Column(String(16))
+    last_error = Column(String(180))
+    correlation_id = Column(String(32))
+    provider_message_id = Column(String(64))
+    telegram_destination = Column(String(64))
+    claim_token = Column(String(32))
+    lease_expires_at = Column(DateTime)
+    updated_at = Column(DateTime, default=now, onupdate=now)
+    sent_at = Column(DateTime)
     __table_args__ = (
-        UniqueConstraint("event_id", "target_kind", "target_id"),
+        UniqueConstraint("tenant_id", "event_id", "target_kind", "target_id"),
         Index("ix_domain_deliveries_due", "status", "next_attempt", "id"),
+        Index("ix_domain_deliveries_lease", "status", "lease_expires_at"),
         Index("ux_domain_deliveries_access_key", "access_key", unique=True),
     )
 
@@ -91,7 +101,7 @@ class AccessRequest(Base):
     id = Column(Integer, primary_key=True)
     event_id = Column(Integer, ForeignKey("domain_events.id", ondelete="CASCADE"), nullable=False)
     delivery_id = Column(Integer, ForeignKey("domain_notification_deliveries.id", ondelete="CASCADE"),
-                         unique=True, nullable=False)
+                         nullable=False)
     requester_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     created_at = Column(DateTime, default=now, nullable=False)
     __table_args__ = (UniqueConstraint("event_id", "requester_id"),)

@@ -12,9 +12,10 @@ class SlackBlocked(Exception):
 
 
 class SlackRetry(Exception):
-    def __init__(self, retry_after: int | None = None):
+    def __init__(self, retry_after: int | None = None, *, uncertain: bool = False):
         super().__init__("Slack delivery temporarily unavailable")
         self.retry_after = retry_after
+        self.uncertain = uncertain
 
 
 _BASE = "https://slack.com/api/"
@@ -44,7 +45,7 @@ async def _call(client: httpx.AsyncClient, endpoint: str, *, params=None, payloa
         else:
             response = await client.post(_BASE + endpoint, json=payload)
     except httpx.RequestError:
-        raise SlackRetry() from None
+        raise SlackRetry(uncertain=True) from None
     if response.status_code == 429:
         raise SlackRetry(_retry_after(response.headers.get("Retry-After")))
     if response.status_code >= 500 or response.status_code == 408:
@@ -96,7 +97,7 @@ async def send_notice(
     config: dict, channel: str, *, label: str, trusted_members: set[str] | None = None,
     direct_message: bool = False, open_link: str | None = None,
     roster_links: list[tuple[str, str]] | None = None,
-) -> None:
+) -> str | None:
     """Send catalogue notices or a personal invitation exclusively by DM.
 
     Callers must first check the rule against their current tenant, group and
@@ -163,6 +164,7 @@ async def send_notice(
                     {"type": "section", "text": {"type": "plain_text", "text": payload["text"]}},
                     {"type": "section", "text": {"type": "mrkdwn", "text": f"<{open_link}|Open in Flocki>"}},
                 ]
-            await _call(client, "chat.postMessage", payload=payload)
+            posted = await _call(client, "chat.postMessage", payload=payload)
+            return posted.get("ts") if isinstance(posted, dict) else None
     except TimeoutError:
-        raise SlackRetry() from None
+        raise SlackRetry(uncertain=True) from None

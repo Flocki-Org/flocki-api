@@ -50,6 +50,8 @@ def clear_invitations(db, slot):
     slot.replies.clear()
     db.execute(delete(Notice).where(Notice.target_type == "roster_duty", Notice.target_id == slot.id))
     slot.response = slot.response_source = slot.responded_at = None
+    from src.app.telegram.rosters import invalidate_assignment
+    invalidate_assignment(db, slot.id)
 
 
 def publish_duty(db, slot, *, rescheduled=False):
@@ -182,7 +184,7 @@ def current(service, slot_id, pid, *, lock=False):
     return slot, person, summary(db, slot, day, clock, title)
 
 
-def record(db, slot, pid, choice):
+def record(db, slot, pid, choice, *, source=None, commit=True):
     if choice != "declined":
         from .lineups import absent_people
         if absent_people(db, slot, [pid]):
@@ -192,7 +194,7 @@ def record(db, slot, pid, choice):
         reply = DutyReply(person_id=pid)
         slot.replies.append(reply)
     from .records import log
-    log(db, slot, choice.capitalize(), pid)
+    log(db, slot, choice.capitalize() if not source else f"{choice.capitalize()} · {source}", pid)
     if choice == "declined" and reply.response != "declined" and slot.purpose != "service_leader":
         from .leading import notify
         notify(db, slot, kind="roster_decline")
@@ -201,7 +203,10 @@ def record(db, slot, pid, choice):
     if slot.purpose == "service_leader":
         from src.app.rosters.leading import reconcile
         reconcile(db, slot)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return {"response": choice}
 
 

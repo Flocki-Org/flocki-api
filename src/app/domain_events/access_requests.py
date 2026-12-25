@@ -32,11 +32,30 @@ def received_event(db, actor, receipt, *, lock=False):
     if not RECEIPT_PATTERN.fullmatch(receipt) or not active_account(db, actor):
         unavailable()
     delivery = db.scalar(select(Delivery).where(
-        Delivery.access_key == receipt, Delivery.target_id == str(actor.id),
-        Delivery.target_kind.in_(RECIPIENT_KINDS), Delivery.status == "sent",
+        Delivery.access_key == receipt, Delivery.status == "sent",
+        or_(
+            (Delivery.target_id == str(actor.id)) & Delivery.target_kind.in_(RECIPIENT_KINDS),
+            (Delivery.target_id == str(actor.person_id)) & (Delivery.target_kind == "telegram_dm"),
+            Delivery.target_kind == "telegram_chat",
+        ),
     ))
     if delivery is None:
         unavailable()
+    if delivery.target_kind == "telegram_chat":
+        from src.app.telegram.delivery import person_in_group
+        if actor.person_id is None:
+            unavailable()
+        approved_groups = [int(delivery.target_id)]
+        # A shared destination may serve multiple Flocki groups. Only the
+        # groups whose deliveries were confirmed/coalesced for this event
+        # have access to this shared receipt, and membership is rechecked.
+        if delivery.telegram_destination:
+            approved_groups.extend(int(gid) for gid in db.scalars(select(Delivery.target_id).where(
+                Delivery.event_id == delivery.event_id, Delivery.target_kind == "telegram_chat",
+                Delivery.telegram_destination == delivery.telegram_destination,
+                Delivery.status.in_(("sent", "skipped")))))
+        if not any(person_in_group(db, gid, actor.person_id) for gid in set(approved_groups)):
+            unavailable()
     event = db.get(DomainEvent, delivery.event_id, with_for_update=lock)
     if event is None:
         unavailable()

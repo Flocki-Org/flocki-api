@@ -107,6 +107,8 @@ def retire(db, slot):
     for reply in slot.replies:
         reply.delivery = "cancelled"
         reply.token_hash = reply.destination_hash = None
+    from src.app.telegram.rosters import invalidate_assignment
+    invalidate_assignment(db, slot.id)
     db.execute(
         delete(Notice).where(Notice.target_type.in_(("roster_duty", "leader_review")), Notice.target_id == slot.id)
     )

@@ -85,6 +85,12 @@ REVISIONS = (
     "060_demo_tenant_mode",
     "061_repair_composite_tenant_fks",
     "062_roster_assignment_note",
+    "063_outbox_leases",
+    "064_telegram_config",
+    "065_telegram_linking",
+    "066_telegram_delivery",
+    "067_telegram_roster_callbacks",
+    "068_telegram_review_fixes",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -124,6 +130,25 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
         ):
             connection.execute(text("ALTER TABLE groups ADD COLUMN automatic BOOLEAN NOT NULL DEFAULT FALSE"))
         _sync_missing_columns(connection)
+        if "068_telegram_review_fixes" in pending:
+            # The migration owner is also subject to FORCE RLS on upgraded databases.
+            # Bind each tenant explicitly before cleaning its legacy data.
+            from src.app.tenancy.classification import TENANT_SETTING
+            if connection.dialect.name == "postgresql":
+                tenant_ids = connection.execute(text("SELECT id FROM tenants")).scalars().all()
+                for tenant_id in tenant_ids:
+                    connection.execute(text("SELECT set_config(:key, :value, true)"),
+                                       {"key": TENANT_SETTING, "value": str(tenant_id)})
+                    connection.execute(text("""UPDATE telegram_person_links SET state='pending', notify=false,
+                        approval_method=NULL, approved_at=NULL, approved_by=NULL
+                        WHERE approval_method='channel' AND state='active'"""))
+                    connection.execute(text("""UPDATE telegram_group_maps SET state='revoked' WHERE state='active'
+                        AND (tenant_id, group_id) IN (SELECT tenant_id, group_id FROM telegram_group_maps
+                        WHERE state='active' GROUP BY tenant_id, group_id HAVING count(*) > 1)"""))
+                    connection.execute(text("""UPDATE telegram_updates SET payload='{}',
+                        status=CASE WHEN status='pending' THEN 'ignored' ELSE status END,
+                        processed_at=COALESCE(processed_at, now()) WHERE config_version=0"""))
+                connection.execute(text("SELECT set_config(:key, '', true)"), {"key": TENANT_SETTING})
         _sync_missing_indexes(connection)
         if "039_notification_recipients" in pending:
             _remove_role_recipients(connection)
@@ -171,6 +196,9 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
         if "061_repair_composite_tenant_fks" in pending:
             from src.app.tenancy.migrate import repair_composite_tenant_foreign_keys
             repair_composite_tenant_foreign_keys(connection)
+        if connection.dialect.name == "postgresql" and any(r.startswith(("064_", "065_", "066_", "067_", "068_")) for r in pending):
+            from src.app.tenancy.migrate import apply_telegram_isolation
+            apply_telegram_isolation(connection)
         if renamed and connection.dialect.name == "postgresql":
             _legacy_ministry_views(connection, renamed)
         for revision in pending:

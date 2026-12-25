@@ -112,6 +112,23 @@ class TenantGatewayMiddleware:
             await _send(send, 404, b'{"detail":"Not found"}')
             return
 
+        # Telegram resolves the church from the opaque integration id, never
+        # from X-Flocki-Tenant or the update payload.
+        if method == "POST" and path.startswith("/webhooks/telegram/"):
+            integration_id = path[len("/webhooks/telegram/"):]
+            try:
+                from uuid import UUID
+                UUID(integration_id)
+            except ValueError:
+                await _send(send, 404, b'{"detail":"Not found"}')
+                return
+            token = set_tenant(None)
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                reset_tenant(token)
+            return
+
         if not running_on_render() and (method, path) in PUBLIC_FIXED and not headers.get(TENANT_HEADER) and not development_tenant():
             await _send(send, 200, PUBLIC_FIXED[(method, path)], content_type=b"text/plain; charset=utf-8")
             return
@@ -154,6 +171,7 @@ class TenantGatewayMiddleware:
         # message can leave the demo workspace. Read-only status still works.
         if tenant.is_demo and (
             path.startswith("/integrations/slack") and (method != "GET" or path != "/integrations/slack")
+            or path.startswith("/integrations/telegram") and (method != "GET" or path != "/integrations/telegram")
             or method == "POST" and path == "/notification-rules/templates/test"
         ):
             await _send(send, 409, b'{"detail":"External integrations are disabled in demo workspaces"}')

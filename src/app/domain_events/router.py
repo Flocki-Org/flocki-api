@@ -18,7 +18,7 @@ from src.app.database import get_db
 from sqlalchemy.exc import IntegrityError
 
 from src.app.domain_events import email_templates, email_transport
-from src.app.domain_events.models import EmailVersion, EmailSuppression, EmailTemplate, EventType, Rule
+from src.app.domain_events.models import Delivery, EmailVersion, EmailSuppression, EmailTemplate, EventType, Rule
 from src.app.domain_events.registry import CATALOG
 
 from src.app.domain_events.rule_input import RuleInput
@@ -38,7 +38,9 @@ Actor = Depends(get_sermon_actor)
 PERMISSION = "notifications.manage"
 ACTIVE_GROUP = (Group.status == "active", Group.archived_at.is_(None))
 PERSON_RECIPIENTS = {"person", "slack_dm", "email"}
-GROUP_RECIPIENTS = {"group", "slack_dm_group", "email_group"}
+GROUP_RECIPIENTS = {"group", "slack_dm_group", "email_group", "telegram_dm_group",
+                    "telegram_chat", "telegram_both"}
+TELEGRAM_PERSON_RECIPIENTS = {"telegram_dm"}
 
 
 @dataclass(frozen=True)
@@ -135,6 +137,34 @@ def dm_member(db, user_id, config=None):
     return member if member and not read_slack(db, "mute:"+str(user_id)).get("value") else None
 
 
+def telegram_person_targets(db, access):
+    from src.app.telegram.models import TelegramPersonLink
+    from src.app.people_flows.service import live
+
+    audience = audience_memberships().subquery()
+    membership = select(audience.c.person_id, audience.c.group_id)
+    stmt = (select(Person.id, Person.first_name, Person.last_name)
+            .join(TelegramPersonLink, TelegramPersonLink.person_id == Person.id)
+            .where(*live, TelegramPersonLink.state == "active", TelegramPersonLink.notify.is_(True)))
+    if not access.admin:
+        membership = membership.where(audience.c.group_id.in_(access.group_ids))
+        stmt = stmt.where(Person.id.in_(membership.with_only_columns(audience.c.person_id)))
+    scopes = defaultdict(set)
+    for person_id, group_id in db.execute(membership):
+        scopes[person_id].add(group_id)
+    return sorted([
+        {"id": str(pid), "label": " ".join(x for x in (first, last) if x) or f"Person {pid}",
+         "scope_ids": sorted(scopes[pid])}
+        for pid, first, last in db.execute(stmt)
+    ], key=lambda option: (option["label"].casefold(), option["id"]))
+
+
+def telegram_group_targets(db, groups):
+    from src.app.telegram.models import TelegramGroupMap
+    ids = set(db.scalars(select(TelegramGroupMap.group_id).where(TelegramGroupMap.state == "active")))
+    return [dict(id=i, label=name) for i, name in groups.items() if i in ids]
+
+
 def dm_targets(db, people):
     config = read_slack(db)
     if not config.get("install"):
@@ -222,12 +252,32 @@ def rule_contains_user(db, rule, uid):
 
 
 def target_allowed(db, target_kind, target_id, scope_id):
+    if target_kind in TELEGRAM_PERSON_RECIPIENTS:
+        from src.app.people.models.database.models import Person
+        from src.app.people_flows.service import live
+        from src.app.telegram.delivery import active_link, person_in_group
+
+        pk = identifier(target_id)
+        if pk is None or db.scalar(select(Person.id).where(Person.id == pk, *live)) is None:
+            return False
+        if active_link(db, pk) is None:
+            return False
+        if scope_id is None:
+            return True
+        return person_in_group(db, scope_id, pk)
     if target_kind in PERSON_RECIPIENTS | GROUP_RECIPIENTS:
         pk = identifier(target_id)
         if pk is None:
             return False
         if target_kind in GROUP_RECIPIENTS:
-            return (scope_id is None or scope_id == pk) and group_active(db, pk)
+            if not ((scope_id is None or scope_id == pk) and group_active(db, pk)):
+                return False
+            if target_kind in {"telegram_chat", "telegram_both"}:
+                from src.app.telegram.models import TelegramGroupMap
+                mapped = db.scalar(select(TelegramGroupMap.id).where(
+                    TelegramGroupMap.group_id == pk, TelegramGroupMap.state == "active").limit(1))
+                return mapped is not None
+            return True
         user = db.get(User, pk)
         if not active_account(db, user) or (target_kind == "slack_dm" and not dm_member(db, pk)):
             return False
@@ -316,7 +366,7 @@ def validate_rule(db, access, data, actor=None):
             and definition.accepts_filter(data.scope_id, data.scope_role_id)):
         raise HTTPException(422, "Choose a filter supported for this activity")
     if not target_allowed(db, data.target_kind, data.target_id, data.scope_id):
-        raise HTTPException(422, "Choose an available recipient or mapped Slack channel")
+        raise HTTPException(422, "Choose an available recipient or mapped channel")
     if data.target_kind.startswith("email"):
         template = db.get(EmailTemplate, data.template_id, with_for_update=True) if data.template_id else None
         if not template:
@@ -417,6 +467,8 @@ def list_rules(capability_only: bool = False, db=DB, actor=Actor):
         people=people,
         roles=[],
         direct_messages=dm_targets(db, people),
+        telegram_people=telegram_person_targets(db, access),
+        telegram_groups=telegram_group_targets(db, groups),
         channels=channel_targets(db, access, groups),
     )
 
@@ -641,3 +693,18 @@ def unsubscribe_email(data: UnsubscribeSelection, db=DB):
         raise HTTPException(422, "Choose a valid email preference")
     db.commit()
     return {"subscribed": False}
+
+
+@router.post("/deliveries/{delivery_id}/replay")
+def replay_delivery(delivery_id: int, db=DB, actor=Actor):
+    if not access_for(db, actor).admin:
+        raise HTTPException(403, "Administrator permission required")
+    from src.app.domain_events.dispatch import replay_delivery_now
+
+    row = db.get(Delivery, delivery_id)
+    if row is None:
+        raise HTTPException(404, "Delivery unavailable")
+    if not replay_delivery_now(db, delivery_id):
+        raise HTTPException(409, "Delivery cannot be replayed")
+    db.commit()
+    return {"id": delivery_id, "status": "pending"}

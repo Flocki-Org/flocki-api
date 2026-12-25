@@ -130,6 +130,9 @@ async def lifespan(app: FastAPI):
     domain_task = asyncio.create_task(domain_dispatch.run(stop_domain, domain_dispatch.make_engine(engine.url)))
     stop_slack = asyncio.Event()
     slack_task = asyncio.create_task(run_outbox(stop_slack)) if os.getenv("FLOCKI_SLACK_KEY") else None
+    from src.app.telegram.processor import run as run_telegram_updates
+    stop_telegram = asyncio.Event()
+    telegram_task = asyncio.create_task(run_telegram_updates(stop_telegram))
     geocoding.start_worker(SessionLocal)
     try:
         yield
@@ -142,6 +145,8 @@ async def lifespan(app: FastAPI):
         if slack_task:
             stop_slack.set()
             await slack_task
+        stop_telegram.set()
+        await telegram_task
 
 
 _docs = None if running_on_render() else "/docs"
@@ -184,6 +189,9 @@ app.include_router(global_search.router)
 app.include_router(notifications.router)
 from src.app.slack import router as slack_router, run_outbox
 app.include_router(slack_router)
+from src.app.telegram.router import router as telegram_router, webhook_router as telegram_webhook_router
+app.include_router(telegram_router)
+app.include_router(telegram_webhook_router)
 from src.app.domain_events.router import router as domain_notification_router
 app.include_router(domain_notification_router)
 from src.app.domain_events.access_requests import router as domain_access_requests_router

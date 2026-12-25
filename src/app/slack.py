@@ -23,6 +23,7 @@ from src.app.sermons.access import get_sermon_actor
 from src.app.people_flows.service import (User, Group, Flow, Run, Step, Person, has,
                                          eligible, label, check, visible, live)
 from src.app.events.models.database.models import EventOccurrence
+from src.app.domain_events import outbox
 from src.app.slack_rules import compare, current, signed
 
 router = APIRouter(prefix="/integrations/slack", tags=["Slack"])
@@ -31,8 +32,9 @@ Actor = Depends(get_sermon_actor)
 BASE_SCOPES = "chat:write,channels:read,groups:read,users:read,groups:history"
 EMAIL_SCOPE = "users:read.email"
 OUTBOX_POLL_SECONDS = 30
-OUTBOX_RETRY_SECONDS = 180
-OUTBOX_MAX_ATTEMPTS = 3
+OUTBOX_RETRY_SECONDS = outbox.RETRY_BASE_SECONDS
+OUTBOX_MAX_ATTEMPTS = outbox.MAX_ATTEMPTS
+OUTBOX_LEASE_SECONDS = outbox.LEASE_SECONDS
 log = logging.getLogger(__name__)
 
 
@@ -55,7 +57,18 @@ class Job(Base):
     # Nullable for existing rows and rolling deploys; legacy rows are normalised on pickup.
     next_attempt = Column(Integer)
     attempts = Column(Integer)
-    __table_args__ = (Index("ix_slack_delivery_due", "status", "next_attempt"),)
+    outcome = Column(String(16))
+    last_error = Column(String(180))
+    correlation_id = Column(String(32))
+    provider_message_id = Column(String(64))
+    claim_token = Column(String(32))
+    lease_expires_at = Column(Integer)
+    updated_at = Column(Integer)
+    sent_at = Column(Integer)
+    __table_args__ = (
+        Index("ix_slack_delivery_due", "status", "next_attempt"),
+        Index("ix_slack_delivery_lease", "status", "lease_expires_at"),
+    )
 
 
 def read(db, key="config", lock=False):
@@ -153,30 +166,36 @@ def profile_links(db, config):
     return result
 
 
-def email_matches(db, c):
-    check(c and email_matching(c), "Reconnect Slack to approve email matching", 409)
+def snapshot_email_directory(db):
     users = defaultdict(list)
-    members = defaultdict(list)
     for u in db.scalars(select(User).where(
         User.enabled.is_(True), User.password.is_not(None), User.password != "",
         or_(User.person_id.is_(None), User.person_id.in_(select(Person.id).where(*live))),
     )):
         if email := normalized_email(u.email):
-            users[email].append(u)
-    # Profile-only links confer no login, channel membership or task permissions.
+            users[email].append({"id": u.id, "label": label(u)})
     profiles = defaultdict(list)
     for person in db.scalars(select(Person).where(
         *live, ~Person.id.in_(select(User.person_id).where(User.person_id.is_not(None))),
     )):
         if email := normalized_email(person.email):
-            profiles[email].append(person)
-    for member in slack_members(db, c):
+            profiles[email].append({"id": person.id, "label": label(person)})
+    existing = [dict(row.data) for row in link_states(db)]
+    return {"users": users, "profiles": profiles, "existing": existing}
+
+
+def match_email_directory(c, local, slack_directory):
+    check(c and email_matching(c), "Reconnect Slack to approve email matching", 409)
+    users = local["users"]
+    profiles = local["profiles"]
+    members = defaultdict(list)
+    for member in slack_directory:
         email = normalized_email((member.get("profile") or {}).get("email"))
         if email and member.get("id"):
             members[email].append(member)
-    existing = [row.data for row in link_states(db)
-                if row.data.get("install") == c["install"] and
-                (row.data.get("verified") or row.data.get("expires", 0) > time.time())]
+    existing = [row for row in local["existing"]
+                if row.get("install") == c["install"] and
+                (row.get("verified") or row.get("expires", 0) > time.time())]
     occupied_users = {row.get("uid") for row in existing}
     occupied_members = {row.get("member") for row in existing}
     occupied_people = {row.get("person_id") for row in existing}
@@ -185,25 +204,29 @@ def email_matches(db, c):
         if len(profiles[email]) != 1 or len(members[email]) != 1 or email in users:
             continue
         person, member = profiles[email][0], members[email][0]
-        if person.id in occupied_people or member["id"] in occupied_members:
+        if person["id"] in occupied_people or member["id"] in occupied_members:
             continue
         proof = hmac.new(setting("KEY").encode(), json.dumps(
-            [c["install"], "person", person.id, member["id"], email]).encode(), hashlib.sha256).hexdigest()
-        matches.append(dict(person_id=person.id, member=member["id"], person=label(person),
+            [c["install"], "person", person["id"], member["id"], email]).encode(), hashlib.sha256).hexdigest()
+        matches.append(dict(person_id=person["id"], member=member["id"], person=person["label"],
                             slack_name=member.get("real_name") or member.get("name") or member["id"],
                             proof=proof))
     for email in users.keys() & members.keys():
         if len(users[email]) != 1 or len(members[email]) != 1 or email in profiles:
             continue
         user, member = users[email][0], members[email][0]
-        if user.id in occupied_users or member["id"] in occupied_members:
+        if user["id"] in occupied_users or member["id"] in occupied_members:
             continue
         proof = hmac.new(setting("KEY").encode(), json.dumps(
-            [c["install"], user.id, member["id"], email]).encode(), hashlib.sha256).hexdigest()
-        matches.append(dict(uid=user.id, member=member["id"], person=label(user),
+            [c["install"], user["id"], member["id"], email]).encode(), hashlib.sha256).hexdigest()
+        matches.append(dict(uid=user["id"], member=member["id"], person=user["label"],
                             slack_name=member.get("real_name") or member.get("name") or member["id"],
                             proof=proof))
     return sorted(matches, key=lambda m: (m["person"].casefold(), m.get("uid", 0)))
+
+
+def email_matches(db, c):
+    return match_email_directory(c, snapshot_email_directory(db), list(slack_members(db, c)))
 
 
 class EmailMatchSelection(BaseModel):
@@ -213,28 +236,40 @@ class EmailMatchSelection(BaseModel):
 @router.get("/email-matches")
 def preview_email_matches(db=DB, actor=Actor):
     admin(db, actor)
-    return email_matches(db, read(db))
+    config = read(db)
+    check(config and email_matching(config), "Reconnect Slack to approve email matching", 409)
+    local = snapshot_email_directory(db)
+    release_request_session(db)
+    return match_email_directory(config, local, list(slack_members(None, config)))
 
 
 @router.post("/email-matches")
 def apply_email_matches(data: EmailMatchSelection, db=DB, actor=Actor):
     admin(db, actor)
-    c = read(db, lock=True)
-    current = {m["proof"]: m for m in email_matches(db, c)}
-    check(len(set(data.proofs)) == len(data.proofs) and all(p in current for p in data.proofs),
-          "Matches changed. Reload and review them again.", 409)
-    for proof in data.proofs:
-        m = current[proof]
-        info = dict(member=m["member"], install=c["install"], verified=True,
-                    verified_via="email_match", verified_by=actor.id, verified_at=int(time.time()))
-        if "person_id" in m:
-            from src.app.domain_events.email_limits import digest
-            person = db.get(Person, m["person_id"])
-            put(db, f"person-link:{person.id}", dict(info, person_id=person.id, email_digest=digest(person.email)))
-        else:
-            put(db, "link:"+str(m["uid"]), dict(info, uid=m["uid"]))
-    db.commit()
-    return {"linked": len(data.proofs)}
+    c = read(db)
+    check(c and email_matching(c), "Reconnect Slack to approve email matching", 409)
+    local = snapshot_email_directory(db)
+    bind = release_request_session(db)
+    current = {m["proof"]: m for m in match_email_directory(c, local, list(slack_members(None, c)))}
+    db = reopen_request_session(bind)
+    try:
+        c = read(db, lock=True)
+        check(len(set(data.proofs)) == len(data.proofs) and all(p in current for p in data.proofs),
+              "Matches changed. Reload and review them again.", 409)
+        for proof in data.proofs:
+            m = current[proof]
+            info = dict(member=m["member"], install=c["install"], verified=True,
+                        verified_via="email_match", verified_by=actor.id, verified_at=int(time.time()))
+            if "person_id" in m:
+                from src.app.domain_events.email_limits import digest
+                person = db.get(Person, m["person_id"])
+                put(db, f"person-link:{person.id}", dict(info, person_id=person.id, email_digest=digest(person.email)))
+            else:
+                put(db, "link:"+str(m["uid"]), dict(info, uid=m["uid"]))
+        db.commit()
+        return {"linked": len(data.proofs)}
+    finally:
+        db.close()
 
 
 def links(db, c):
@@ -242,13 +277,47 @@ def links(db, c):
         State.key.like("link:%"))) if x.data.get("install")==c["install"] and x.data.get("verified")}
 
 
-def inspect_channel(db, c, owner, channel, sensitive=True, *, assignment=None):
+def inspect_channel_members(c, channel, sensitive=True):
     info = slack(c,"conversations.info",channel=channel)["channel"]
     unsafe = ("is_archived", "is_shared", "is_ext_shared", "is_org_shared", "is_pending_ext_shared", "is_im", "is_mpim")
     check(info.get("is_member") and not any(info.get(flag) for flag in unsafe)
           and (not sensitive or info.get("is_private")), "Channel unavailable or unsafe", 422)
-    actual = set(pages(c,"conversations.members","members",channel=channel))-{c["bot"]}
-    return compare(eligible(db,[owner],assignment=sensitive if assignment is None else assignment),links(db,c),actual)
+    return set(pages(c,"conversations.members","members",channel=channel))-{c["bot"]}
+
+
+def release_request_session(db):
+    """Return the request connection to the pool before Slack network I/O."""
+    if db is None or not hasattr(db, "close"):
+        return None
+    bind = db.get_bind()
+    db.commit()
+    db.close()
+    return bind
+
+
+def reopen_request_session(bind):
+    """Open a fresh tenant-scoped session after Slack I/O."""
+    from sqlalchemy.orm import Session
+    from src.app.tenancy.session import bind_request_session
+
+    db = Session(bind=bind, autoflush=False, autocommit=False)
+    bind_request_session(db)
+    return db
+
+
+def inspect_channel(db, c, owner, channel, sensitive=True, *, assignment=None):
+    allowed = eligible(db,[owner],assignment=sensitive if assignment is None else assignment)
+    mapping = links(db,c)
+    actual = inspect_channel_members(c, channel, sensitive)
+    return compare(allowed, mapping, actual)
+
+
+def inspect_channel_released(db, c, owner, channel, sensitive=True, *, assignment=None):
+    allowed = eligible(db,[owner],assignment=sensitive if assignment is None else assignment)
+    mapping = links(db,c)
+    release_request_session(db)
+    actual = inspect_channel_members(c, channel, sensitive)
+    return compare(allowed, mapping, actual)
 
 
 @router.get("")
@@ -270,14 +339,19 @@ def status(db=DB, actor=Actor):
     return result
 
 
+def fetch_directory(c):
+    return dict(channels={x["id"]:x["name"] for x in pages(c,"users.conversations","channels",
+        types="public_channel,private_channel",exclude_archived=True) if not x.get("is_shared")},
+        members={u["id"]:u.get("real_name") or u["name"] for u in slack_members(None, c)})
+
+
 @router.get("/directory")
 def directory(db=DB, actor=Actor):
     admin(db,actor)
     c = read(db)
     check(c,"Connect Slack first")
-    return dict(channels={x["id"]:x["name"] for x in pages(c,"users.conversations","channels",
-        types="public_channel,private_channel",exclude_archived=True) if not x.get("is_shared")},
-        members={u["id"]:u.get("real_name") or u["name"] for u in slack_members(db, c)})
+    release_request_session(db)
+    return fetch_directory(c)
 
 
 class Route(BaseModel):
@@ -351,7 +425,7 @@ def review_channel_mapping(data: ChannelMapping, db=DB, actor=Actor):
     config = read(db)
     check(config.get("install"), "Connect Slack first", 422)
     validate_mapping_owner(db, data.owner)
-    return inspect_channel(db, config, data.owner, data.channel, data.trusted_only, assignment=False)
+    return inspect_channel_released(db, config, data.owner, data.channel, data.trusted_only, assignment=False)
 
 
 class Config(BaseModel):
@@ -410,6 +484,8 @@ def change(op:str, data:dict, db=DB, actor=Actor):
         pending=read(db,key,True)
         check(pending.get("expires",0)>time.time() and data.get("state")==pending["state"]
               and c.get("install")==pending.get("install"), "Restart connection")
+        expected = dict(c) if c else {}
+        bind = release_request_session(db)
         try:
             res=requests.post("https://slack.com/api/oauth.v2.access",timeout=8,allow_redirects=False,
                 data=dict(client_id=setting("CLIENT_ID"),client_secret=setting("CLIENT_SECRET"),
@@ -419,25 +495,47 @@ def change(op:str, data:dict, db=DB, actor=Actor):
         check(res.get("ok") and res.get("team") and res.get("bot_user_id") and res.get("access_token"),
               "Slack authorisation failed",422)
         scopes = [scope.strip() for scope in (res.get("scope") or "").split(",") if scope.strip()]
-        if c:
-            check(c["team"] == res["team"]["id"] and c["bot"] == res["bot_user_id"],
+        if expected:
+            check(expected["team"] == res["team"]["id"] and expected["bot"] == res["bot_user_id"],
                   "Choose the Slack workspace already connected to Flocki", 409)
             check((set(BASE_SCOPES.split(",")) | {EMAIL_SCOPE}) <= set(scopes),
                   "Slack did not grant the requested permissions. Existing connection unchanged.", 422)
         token = Fernet(setting("KEY")).encrypt(res["access_token"].encode()).decode()
-        put(db,key,{})
-        put(db,"config",dict(c or dict(team=res["team"]["id"], name=res["team"]["name"],
-            bot=res["bot_user_id"], install=uuid4().hex), token=token, scopes=scopes))
-    elif op=="disconnect" and c:
-        slack(c,"auth.revoke")
-        put(db,"config",{})
-    elif op=="test" and c:
-        check(data.get("channel") in directory(db,actor)["channels"],"Unavailable channel",422)
-        slack(c,"chat.postMessage",channel=data["channel"],text="Flocki test message")
-    elif op=="review" and c:
+        db = reopen_request_session(bind)
+        try:
+            pending=read(db,key,True)
+            c=read(db,lock=True)
+            check(pending.get("expires",0)>time.time() and data.get("state")==pending["state"]
+                  and c.get("install")==pending.get("install"), "Restart connection")
+            put(db,key,{})
+            put(db,"config",dict(c or dict(team=res["team"]["id"], name=res["team"]["name"],
+                bot=res["bot_user_id"], install=uuid4().hex), token=token, scopes=scopes))
+            db.commit()
+        finally:
+            db.close()
+        return
+    if op=="disconnect" and c:
+        config = dict(c)
+        bind = release_request_session(db)
+        slack(config,"auth.revoke")
+        db = reopen_request_session(bind)
+        try:
+            put(db,"config",{})
+            db.commit()
+        finally:
+            db.close()
+        return
+    if op=="test" and c:
+        config = dict(c)
+        channel = data.get("channel")
+        release_request_session(db)
+        check(channel in fetch_directory(config)["channels"],"Unavailable channel",422)
+        slack(config,"chat.postMessage",channel=channel,text="Flocki test message")
+        return
+    if op=="review" and c:
         r=Route.model_validate(data)
-        return inspect_channel(db,c,r.owner,r.channel,r.kind=="task" and trusted_only(r.model_dump()))
-    elif op == "unlink-profile" and c:
+        return inspect_channel_released(db,c,r.owner,r.channel,r.kind=="task" and trusted_only(r.model_dump()))
+    if op == "unlink-profile" and c:
         pid = data.get("person_id")
         check(type(pid) is int and pid > 0, "Choose a linked profile", 422)
         put(db, f"person-link:{pid}", {})
@@ -448,14 +546,25 @@ def change(op:str, data:dict, db=DB, actor=Actor):
             put(db,key,{})
         else:
             member=data["member"]
-            check(member in directory(db,actor)["members"] and db.get(User,user),"Account unavailable")
-            check(not any(x.data.get("install")==c["install"] and x.data.get("member")==member and x.key!=key
-                          for x in link_states(db)),"Already linked")
-            check(not read(db,"mute:"+str(user)).get("value"),"Direct messages disabled",422)
+            user_row = db.get(User,user)
+            occupied = any(x.data.get("install")==c["install"] and x.data.get("member")==member and x.key!=key
+                           for x in link_states(db))
+            muted = read(db,"mute:"+str(user)).get("value")
+            config = dict(c)
+            bind = release_request_session(db)
+            check(member in fetch_directory(config)["members"] and user_row,"Account unavailable")
+            check(not occupied,"Already linked")
+            check(not muted,"Direct messages disabled",422)
             code=secrets.token_hex(10)
-            slack(c,"chat.postMessage",channel=member,text="Enter this code in Flocki Slack settings: "+code)
-            put(db,key,dict(uid=user,install=c["install"],member=member,expires=time.time()+600,
-                            code=hashlib.sha256(code.encode()).hexdigest()))
+            slack(config,"chat.postMessage",channel=member,text="Enter this code in Flocki Slack settings: "+code)
+            db = reopen_request_session(bind)
+            try:
+                put(db,key,dict(uid=user,install=config["install"],member=member,expires=time.time()+600,
+                                code=hashlib.sha256(code.encode()).hexdigest()))
+                db.commit()
+            finally:
+                db.close()
+            return
     elif op=="retry" and c:
         row=db.get(Job,data["id"],with_for_update=True)
         check(row and row.status in ("pending","blocked","failed") and row.installation==c["install"],"Cannot retry")
@@ -676,6 +785,223 @@ def publish(db,c,j):
     return "sent"
 
 
+def prepare_publish(db, c, j):
+    """Read current eligibility and build a send plan. No Slack I/O."""
+    from src.app.people_flows.service import person
+    data = j.data
+    from src.app.tenancy.links import tenant_link_origin
+    origin = (tenant_link_origin() or setting("WEB_ORIGIN")).rstrip("/")
+    plan = {"kind": j.kind, "job_id": j.id, "config": c, "origin": origin, "data": dict(data),
+            "ops": [], "writes": []}
+    if j.kind == "plan":
+        occ = db.get(EventOccurrence, j.target)
+        if not current(occ, data["digest"]) or read(db, "latest:"+str(j.target)).get("id") != j.id:
+            return "obsolete"
+        owner = "group:"+str(occ.worship_team_group_id)
+        if not occ.worship_team_group_id:
+            return "blocked"
+        plan.update(text=f"Service plan ready · {occ.moved_to_date or occ.original_date}",
+                    path=f"/services/{occ.series_id}/{occ.original_date}", owner=owner, target=j.target)
+    else:
+        run = db.get(Run, j.target)
+        if not run or run.version != data["version"]:
+            return "obsolete"
+        step = db.get(Step, run.step)
+        if j.kind == "step_notice":
+            return prepare_step_notice(db, c, j, run, step, origin)
+        prior = read(db, "thread:"+str(run.id))
+        plan.update(run_id=run.id, version=run.version, prior=prior, thread_key="thread:"+str(run.id))
+        if j.kind == "task" and prior and prior["install"] == c["install"] and prior["version"] != run.version:
+            for msg in prior["messages"]:
+                plan["ops"].append(("chat.update", dict(channel=msg["channel"], ts=msg["ts"], blocks=[],
+                    text="Task completed" if data.get("done") else "Task changed")))
+            plan["writes"].append(("clear_thread", plan["thread_key"]))
+        if run.status != "active":
+            return "closed" if not plan["ops"] else plan
+        owner = run.assignee or step.owner
+        if not owner:
+            return "blocked"
+        fields = c["fields"].get(str(run.flow), [])
+        text = ("Assigned to you" if owner.startswith("user:") else "Shared task")+f" · T-{run.id}"
+        if "name" in fields:
+            text += " · "+label(person(db, run.person))
+        if "instructions" in fields:
+            text += "\n"+step.instructions
+        plan.update(text=text, path="/people/my-tasks", owner=owner, fields=fields, step_name=step.name,
+                    target=j.target)
+        if j.kind == "comment":
+            from src.app.people_flows.models import CardComment
+            item = db.get(CardComment, data["comment"])
+            if (not share_available(db, run) or not item or "comments" not in fields
+                    or prior.get("version") != run.version or prior.get("install") != c["install"]):
+                return "obsolete"
+            if prior.get("job") and db.get(Job, prior["job"]).data["generation"] != c["generation"]:
+                return "obsolete"
+            plan.update(comment=item.body, posted=set(data.get("posted_replies", [])))
+    kind = "plan" if j.kind == "plan" else "task"
+    route = channel_rule(c, kind, plan["owner"])
+    relaxed = kind == "task" and route and not route["private"] and not trusted_only(route)
+    if relaxed and j.kind == "comment":
+        return "obsolete"
+    plan["audience"] = snapshot_audience(db, c, kind, plan["owner"])
+    plan["relaxed"] = relaxed
+    plan["posted_tasks"] = dict(data.get("posted_tasks", {}))
+    plan["sent_digests"] = {}
+    if j.kind == "plan":
+        for dest in plan["audience"].get("channel") or []:
+            plan["sent_digests"][dest] = read(db, f"sent:{j.target}:{dest}:{c['install']}").get("digest")
+    return plan
+
+
+def prepare_step_notice(db, c, j, run, step, origin):
+    from src.app.people_flows.service import notification_step
+    from src.app.domain_events.flow_rules import ENTER, step_rules
+
+    data = j.data
+    flow = db.get(Flow, run.flow)
+    if run.status != "active" or not flow or flow.revision != data["revision"]:
+        return "obsolete"
+    uid = data["recipient"]
+    key = f"user:{uid}"
+    if (not any(r.enabled and r.event_type == ENTER and r.target_kind == "slack_dm"
+                and r.target_id == str(uid) for r in step_rules(db, step.id))
+            or uid not in eligible(db, [key])
+            or not notification_step(db, db.get(User, uid), data["entry"])):
+        return "obsolete"
+    dest = links(db, c).get(uid)
+    if not dest or read(db, "mute:"+str(uid)).get("value"):
+        return "skipped"
+    owner = run.assignee or step.owner
+    route = next((r for r in c["routes"] if r["kind"] == "task" and r["owner"] == owner), None)
+    plan = {"kind": "step_notice", "config": c, "dest": dest, "step_name": step.name,
+            "origin": origin, "entry": data["entry"], "ops": [], "writes": []}
+    if owner and (owner.startswith("user:") or (route and route["private"])):
+        plan["audience"] = snapshot_audience(db, c, "task", owner)
+        plan["dedupe_dest"] = dest
+    return plan
+
+
+def snapshot_audience(db, c, kind, owner):
+    if not owner.startswith(("group:", "user:")):
+        return {"channels": []}
+    mapping = links(db, c)
+    allowed = eligible(db, [owner], assignment=kind == "task")
+    if owner.startswith("user:"):
+        recipients = allowed
+        dests = sorted(mapping[i] for i in recipients if i in mapping and not read(db, "mute:"+str(i)).get("value"))
+        return {"channels": dests}
+    route = channel_rule(c, kind, owner)
+    if not route:
+        return {"channels": []}
+    if not route["private"]:
+        channel = route["channel"]
+        approval = mapped_channel(c, owner, channel)
+        if not approval:
+            return {"channels": []}
+        strict = trusted_only(route) or ("channel_mappings" in c and approval["trusted_only"])
+        return {"inspect": True, "channel": channel, "strict": strict, "kind": kind,
+                "allowed": allowed, "mapping": mapping, "owner": owner}
+    recipients = allowed.intersection(route["recipients"])
+    dests = sorted(mapping[i] for i in recipients if i in mapping and not read(db, "mute:"+str(i)).get("value"))
+    return {"channels": dests}
+
+
+def resolve_audience(plan):
+    audience = plan.get("audience") or {}
+    if not audience.get("inspect"):
+        return audience.get("channels") or []
+    actual = inspect_channel_members(plan["config"], audience["channel"],
+                                     audience["kind"] == "task" and audience["strict"])
+    diff = compare(audience["allowed"], audience["mapping"], actual)
+    if audience["strict"] and diff["extra"]:
+        raise ChannelMembershipMismatch(audience["channel"])
+    check(not audience["strict"] or audience["allowed"], "Membership mismatch", 422)
+    return [audience["channel"]]
+
+
+def execute_publish(plan):
+    c = plan["config"]
+    if plan["kind"] == "step_notice":
+        if plan.get("dedupe_dest") and plan["dedupe_dest"] in resolve_audience(plan):
+            return "deduplicated"
+        slack(c, "chat.postMessage", channel=plan["dest"], text="Flocki update",
+              blocks=[heading(plan["step_name"]), section("People Flow notification"),
+                      open_link(plan["origin"], f"/notifications/flow-step/{plan['entry']}")],
+              unfurl_links=False, unfurl_media=False)
+        return "sent"
+    for method, payload in plan.get("ops") or []:
+        slack(c, method, **payload)
+    try:
+        channels = resolve_audience(plan)
+    except ChannelMembershipMismatch as exc:
+        if plan["kind"] in ("plan", "task") and plan["data"].get("membership_notice") != exc.channel:
+            slack(c, "chat.postMessage", channel=exc.channel,
+                  text="Flocki hid a message because this channel’s membership doesn’t match the Flocki group. Ask a Flocki admin to review the Slack channel mapping.",
+                  mrkdwn=False, unfurl_links=False, unfurl_media=False)
+            plan["membership_notice"] = exc.channel
+        return "blocked"
+    if not channels:
+        return "blocked"
+    if plan.get("relaxed"):
+        slack(c, "chat.postMessage", channel=channels[0],
+              text="There’s a People Flow task to review in Flocki.",
+              blocks=[section("There’s a People Flow task to review in Flocki."),
+                      open_link(plan["origin"], "/people/my-tasks")],
+              unfurl_links=False, unfurl_media=False)
+        return "sent"
+    if plan["kind"] == "comment":
+        posted = set(plan.get("posted") or [])
+        for msg in plan["prior"]["messages"]:
+            if msg["channel"] in channels and msg["channel"] not in posted:
+                slack(c, "chat.postMessage", channel=msg["channel"], thread_ts=msg["ts"],
+                      text=plan["comment"], mrkdwn=False, parse="none", unfurl_links=False, unfurl_media=False)
+                posted.add(msg["channel"])
+                plan["posted"] = posted
+        return "sent"
+    posted = plan.get("posted_tasks") or {}
+    for dest in channels:
+        if plan["kind"] == "task" and dest in posted:
+            continue
+        if plan["kind"] == "plan" and plan["sent_digests"].get(dest) == plan["data"]["digest"]:
+            continue
+        blocks = [section(plan["text"][:2900]), open_link(plan["origin"], plan["path"])]
+        if plan["kind"] == "task":
+            blocks.insert(0, heading(plan["step_name"]))
+            blocks.append(dict(type="actions", elements=[dict(type="button", action_id="complete",
+                          value=plan["job_id"], text=dict(type="plain_text", text="Task complete"))]))
+        res = slack(c, "chat.postMessage", channel=dest, blocks=blocks, text="Flocki update",
+                    unfurl_links=False, unfurl_media=False)
+        if plan["kind"] == "plan":
+            plan.setdefault("writes", []).append(("sent", dest, plan["data"]["digest"]))
+        if plan["kind"] == "task":
+            message = dict(channel=res["channel"], ts=res["ts"])
+            posted = {**posted, dest: message}
+            plan["posted_tasks"] = posted
+            plan["provider_message_id"] = res.get("ts")
+    return "sent"
+
+
+def apply_publish(db, job, plan, status):
+    if plan.get("membership_notice"):
+        job.data = {**job.data, "membership_notice": plan["membership_notice"]}
+    if plan.get("posted") is not None:
+        job.data = {**job.data, "posted_replies": sorted(plan["posted"])}
+    if plan.get("posted_tasks"):
+        job.data = {**job.data, "posted_tasks": plan["posted_tasks"]}
+        put(db, plan["thread_key"], dict(install=plan["config"]["install"], version=plan["version"],
+                                         messages=list(plan["posted_tasks"].values()), job=job.id))
+        for message in plan["posted_tasks"].values():
+            put(db, "msg:"+message["channel"]+":"+message["ts"], {"run": plan["run_id"]})
+    for write in plan.get("writes") or []:
+        if write[0] == "clear_thread":
+            put(db, write[1], {})
+        elif write[0] == "sent":
+            put(db, f"sent:{plan['target']}:{write[1]}:{plan['config']['install']}", {"digest": write[2]})
+    if plan.get("provider_message_id"):
+        job.provider_message_id = str(plan["provider_message_id"])[:64]
+    return status
+
+
 def interact(db,c,data):
     from src.app.people_flows import router as flows
     from src.app.people_flows.schemas import Move, CommentInput
@@ -742,52 +1068,196 @@ def process(db, data):
     return {"status": "processed"}
 
 
-def process_outbox_one(db, now=None):
+def _job_finish(job, status, now, *, error=None, provider_message_id=None):
+    job.status = status
+    job.outcome = outbox.outcome_for_status(status if status != "queued" else "pending")
+    if status in {"obsolete", "closed"}:
+        job.outcome = outbox.OUTCOME_CANCELLED
+    elif status in {"blocked", "failed"}:
+        job.outcome = outbox.OUTCOME_PERMANENT
+    elif status in {"skipped", "deduplicated"}:
+        job.outcome = outbox.OUTCOME_SKIPPED
+    elif status == "sent":
+        job.outcome = outbox.OUTCOME_SENT
+        job.sent_at = now
+        if provider_message_id:
+            job.provider_message_id = str(provider_message_id)[:64]
+    job.last_error = outbox.sanitise_error(error) if error else None
+    job.updated_at = now
+    job.claim_token = None
+    job.lease_expires_at = None
+
+
+def _job_retry(job, now, retry_after=None, error=None):
+    job.attempts = (job.attempts or 0) + 1
+    job.last_error = outbox.sanitise_error(error or "transient slack failure")
+    job.updated_at = now
+    job.claim_token = None
+    job.lease_expires_at = None
+    if job.attempts >= OUTBOX_MAX_ATTEMPTS:
+        _job_finish(job, "failed", now, error=job.last_error)
+        return job.status
+    job.status = "pending"
+    job.outcome = outbox.OUTCOME_TRANSIENT
+    job.next_attempt = now + outbox.retry_delay(job.attempts, retry_after)
+    return job.status
+
+
+def recover_expired_jobs(db, now):
+    rows = list(db.scalars(select(Job).where(
+        Job.status.in_(("pending", "queued")), Job.claim_token.is_not(None),
+        Job.lease_expires_at.is_not(None), Job.lease_expires_at <= now,
+    ).with_for_update(skip_locked=True)))
+    for job in rows:
+        job.claim_token = None
+        job.lease_expires_at = None
+        job.updated_at = now
+    return len(rows)
+
+
+def claim_outbox_one(db, now=None):
     now = int(time.time()) if now is None else now
+    recover_expired_jobs(db, now)
     c = read(db)
     if not c.get("enabled"):
         return None
     due = func.coalesce(Job.next_attempt, Job.created)
-    job = db.scalar(select(Job).where(Job.status.in_(("pending", "queued")), due <= now)
-                    .order_by(due, Job.created, Job.id).limit(1)
-                    .with_for_update(skip_locked=True))
+    job = db.scalar(select(Job).where(
+        Job.status.in_(("pending", "queued")), due <= now,
+        or_(Job.lease_expires_at.is_(None), Job.lease_expires_at <= now),
+    ).order_by(due, Job.created, Job.id).limit(1).with_for_update(skip_locked=True))
     if not job:
         return None
     if job.installation != c["install"] or job.data["generation"] != c["generation"]:
-        job.status = "obsolete"
-        return job.status
+        _job_finish(job, "obsolete", now, error="slack configuration changed")
+        return {"done": True, "status": job.status}
     if job.next_attempt is None and job.created + job.data.get("delay", 0) > now:
         job.next_attempt = job.created + job.data["delay"]
-        return "deferred"
+        return {"done": True, "status": "deferred"}
+    token = outbox.new_claim_token()
+    job.claim_token = token
+    job.lease_expires_at = now + OUTBOX_LEASE_SECONDS
+    job.correlation_id = job.correlation_id or outbox.new_correlation_id()
+    job.updated_at = now
+    return {"done": False, "id": job.id, "token": token, "now": now}
 
-    retry_after = None
-    try:
-        with db.begin_nested():
-            try:
-                job.status = publish(db, c, job)
-            except HTTPException as exc:
-                if exc.status_code >= 500 or exc.status_code == 429:
-                    delay = str((exc.headers or {}).get("Retry-After", ""))
-                    retry_after = max(OUTBOX_RETRY_SECONDS, int(delay)) if delay.isascii() and delay.isdecimal() and len(delay) <= 9 else OUTBOX_RETRY_SECONDS
-                else:
-                    job.status = "blocked"
-    except Exception as exc:
-        # Do not log payloads, tokens or private Slack content.
-        log.error("Slack outbox job %s failed (%s)", job.id, type(exc).__name__)
-        retry_after = OUTBOX_RETRY_SECONDS
-    if retry_after is not None:
-        job.attempts = (job.attempts or 0) + 1
-        if job.attempts >= OUTBOX_MAX_ATTEMPTS:
-            job.status = "failed"
-        else:
-            job.status = "pending"
-            job.next_attempt = now + retry_after
+
+def recheck_outbox_one(db, claimed):
+    job = db.get(Job, claimed["id"], with_for_update=True)
+    c = read(db)
+    if not job or job.claim_token != claimed["token"]:
+        return None
+    if not c.get("enabled"):
+        job.claim_token = None
+        job.lease_expires_at = None
+        return None
+    if job.installation != c["install"] or job.data["generation"] != c["generation"]:
+        _job_finish(job, "obsolete", claimed["now"], error="slack configuration changed")
+        return None
+    return job
+
+
+def complete_outbox_one(db, claimed, *, status=None, retry_after=None, error=None, provider_message_id=None):
+    job = db.get(Job, claimed["id"], with_for_update=True)
+    if not job or job.claim_token != claimed["token"]:
+        return None
+    if retry_after is not None or (error and status is None):
+        return _job_retry(job, claimed["now"], retry_after, error)
+    _job_finish(job, status, claimed["now"], error=error, provider_message_id=provider_message_id)
     return job.status
+
+
+def _session_factory(bind):
+    from sqlalchemy.orm import sessionmaker
+    return sessionmaker(bind=bind, autocommit=False, autoflush=False)
+
+
+def process_outbox_due(bind, now=None):
+    """Claim, release the session, send, then persist with the claim token."""
+    from src.app.tenancy.session import bind_request_session
+
+    sessions = _session_factory(bind)
+    with sessions.begin() as db:
+        bind_request_session(db)
+        claimed = claim_outbox_one(db, now)
+    if not claimed:
+        return None
+    if claimed.get("done"):
+        return claimed["status"]
+    with sessions.begin() as db:
+        bind_request_session(db)
+        job = recheck_outbox_one(db, claimed)
+        if job is None:
+            current = db.get(Job, claimed["id"])
+            return current.status if current else None
+        config = read(db)
+        # Snapshot identifiers only; publish still needs a session for state writes.
+        job_id = job.id
+    retry_after = None
+    error = None
+    status = None
+    uncertain = False
+    try:
+        # Recheck already committed. Open a short-lived session for Slack state
+        # reads/writes, and keep provider timeouts below the lease.
+        with sessions.begin() as db:
+            bind_request_session(db)
+            job = db.get(Job, job_id, with_for_update=True)
+            if not job or job.claim_token != claimed["token"]:
+                return None
+            config = read(db)
+            plan = prepare_publish(db, config, job)
+        if isinstance(plan, str):
+            status = plan
+        else:
+            try:
+                status = execute_publish(plan)
+            except Exception:
+                with sessions.begin() as db:
+                    bind_request_session(db)
+                    job = db.get(Job, job_id, with_for_update=True)
+                    if job and job.claim_token == claimed["token"]:
+                        apply_publish(db, job, plan, None)
+                raise
+            with sessions.begin() as db:
+                bind_request_session(db)
+                job = db.get(Job, job_id, with_for_update=True)
+                if job and job.claim_token == claimed["token"]:
+                    apply_publish(db, job, plan, status)
+    except HTTPException as exc:
+        if exc.status_code >= 500 or exc.status_code == 429:
+            delay = str((exc.headers or {}).get("Retry-After", ""))
+            retry_after = int(delay) if delay.isascii() and delay.isdecimal() and len(delay) <= 9 else OUTBOX_RETRY_SECONDS
+            error = "slack temporarily unavailable"
+            uncertain = exc.status_code >= 500
+        else:
+            status = "blocked"
+            error = "slack rejected the request"
+    except Exception as exc:
+        log.error("Slack outbox job %s failed (%s)", job_id, type(exc).__name__)
+        retry_after = OUTBOX_RETRY_SECONDS
+        error = type(exc).__name__
+        uncertain = True
+    with sessions.begin() as db:
+        bind_request_session(db)
+        if retry_after is not None:
+            if uncertain:
+                error = "provider result uncertain"
+            return complete_outbox_one(db, claimed, retry_after=retry_after, error=error)
+        return complete_outbox_one(db, claimed, status=status, error=error)
+
+
+def process_outbox_one(db, now=None):
+    """Compatibility entry for tests: run one claimed delivery on this bind."""
+    bind = db.get_bind()
+    db.commit()
+    status = process_outbox_due(bind, now)
+    db.expire_all()
+    return status
 
 
 def drain_outbox(stop):
     from src.app.tenancy.context import tenant_context
-    from src.app.tenancy.session import bind_request_session
     from src.app.tenancy.workers import list_active_tenants
 
     for tenant in list_active_tenants():
@@ -800,10 +1270,9 @@ def drain_outbox(stop):
                 for _ in range(20):
                     if stop.is_set():
                         break
-                    with SessionLocal.begin() as db:
-                        bind_request_session(db)
-                        if process_outbox_one(db) is None:
-                            break
+                    from src.app.database import engine
+                    if process_outbox_due(engine) is None:
+                        break
         except Exception as exc:
             log.error("Slack outbox tenant %s failed (%s)", tenant.slug, type(exc).__name__)
 

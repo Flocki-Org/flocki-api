@@ -27,6 +27,7 @@ def import_all_models() -> None:
     from src.app.ministry_tasks import models as ministry_task_models  # noqa: F401
     from src.app.domain_events import models as domain_event_models  # noqa: F401
     from src.app import slack  # noqa: F401
+    from src.app.telegram import models as telegram_models  # noqa: F401
     from src.app import geocoding  # noqa: F401
     from src.app.tenancy import models as tenant_models  # noqa: F401
     _attach_association_tenant_columns()
