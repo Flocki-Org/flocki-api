@@ -28,7 +28,8 @@ LEASE_SECONDS = outbox.LEASE_SECONDS
 # Dispatcher pool size is 1; keep tenant and provider work sequential.
 TENANT_CONCURRENCY = 1
 EXTERNAL_CONCURRENCY = 1
-AUDIENCES = {"email_group": "email", "group": "person", "slack_dm_group": "slack_dm"}
+AUDIENCES = {"email_group": "email", "group": "person", "slack_dm_group": "slack_dm",
+             "telegram_dm_group": "telegram_dm", "telegram_both": "telegram_dm"}
 # Delivery.target_kind encodes provider and purpose:
 # person=inbox, email=email, slack_dm=Slack DM, channel=Slack channel.
 DELIVERY_PURPOSES = {
@@ -36,7 +37,10 @@ DELIVERY_PURPOSES = {
     "email": ("email", "email"),
     "slack_dm": ("slack", "direct_message"),
     "channel": ("slack", "channel"),
+    "telegram_dm": ("telegram", "direct_message"),
+    "telegram_chat": ("telegram", "chat"),
 }
+SHARED_TARGETS = frozenset({"channel", "telegram_chat"})
 
 
 def make_engine(url):
@@ -208,7 +212,8 @@ def matching_rules(event, *, after=0):
         triggers.append((Rule.event_type == COLUMN_LEFT) & (Rule.column_id == event.left_column_id))
     return select(Rule).where(
         Rule.id > after, or_(*triggers), Rule.enabled.is_(True),
-        Rule.target_kind.in_((*AUDIENCES, "person", "email", "slack_dm", "channel")),
+        Rule.target_kind.in_((*AUDIENCES, "person", "email", "slack_dm", "channel",
+                              "telegram_dm", "telegram_chat")),
         Rule.updated_at <= event.created_at,
         or_(Rule.scope_id.is_(None), Rule.scope_id == event.scope_id),
         Rule.scope_role_id.is_(None),
@@ -225,6 +230,14 @@ def audience_targets(db, rule, *, after):
     if AUDIENCES[rule.target_kind] == "slack_dm":
         # Only queue currently linked/opted-in members; verify again at send.
         return [r["id"] for r in dm_targets(db, [{"id": str(uid)} for uid in people])], next_cursor
+    if AUDIENCES[rule.target_kind] == "telegram_dm":
+        from src.app.telegram.delivery import active_link, person_id_for_user
+        linked = []
+        for uid in people:
+            person_id = person_id_for_user(db, uid)
+            if person_id and active_link(db, person_id):
+                linked.append(str(uid))
+        return linked, next_cursor
     return [str(uid) for uid in people], next_cursor
 
 
@@ -249,6 +262,8 @@ async def fan_out_one(session):
         if kind:
             after = (event.audience_cursor or 0) if rule.id == event.audience_rule_id else 0
             targets, resume = await session.run_sync(audience_targets, rule, after=after)
+            if rule.target_kind == "telegram_both" and after == 0:
+                add_targets(rule, "telegram_chat", [rule.target_id])
             add_targets(rule, kind, targets)
             event.audience_rule_id = rule.id if resume is not None else None
             event.audience_cursor = resume
@@ -279,6 +294,8 @@ def authorized_rule(db, job, event):
     # If one overlapping rule was removed, another valid rule can still cover the recipient.
     criteria = (Rule.target_kind == job.target_kind) & (Rule.target_id == job.target_id)
     expanded = [rule_kind for rule_kind, delivery_kind in AUDIENCES.items() if delivery_kind == job.target_kind]
+    if job.target_kind == "telegram_chat":
+        expanded.append("telegram_both")
     if expanded:
         criteria = or_(criteria, Rule.target_kind.in_(expanded))
     rules = matching_rules(event).where(criteria)
@@ -293,7 +310,8 @@ def authorized_rule(db, job, event):
             (Rule.scope_id.is_(None) & Rule.scope_role_id.is_(None)), Rule.id)
     return next((rule for rule in db.scalars(rules.execution_options(yield_per=RULE_BATCH))
                  if not (rule.target_kind == "email_group" and "mute:group:" + rule.target_id in muted)
-                 and not ((rule.step_id or rule.column_id) and not rule.notify_actor and job.target_kind != "channel"
+                 and not ((rule.step_id or rule.column_id) and not rule.notify_actor
+                          and job.target_kind not in SHARED_TARGETS
                           and str(event.actor_id) == job.target_id)
                  and may_dispatch_rule(db, rule)
                  and (rule.target_kind not in AUDIENCES or rule_contains_user(db, rule, int(job.target_id)))), None)
@@ -380,6 +398,36 @@ async def claim_delivery(session, *, at=None):
             prepared.update(send=True, transport="email", provider=provider,
                             recipient=message.recipient,
                             message=with_unsubscribe(message, int(job.target_id), group_id))
+        elif job.target_kind == "telegram_dm":
+            from src.app.telegram.delivery import dm_destination, notice_text
+            destination, reason = await session.run_sync(dm_destination, int(job.target_id), event)
+            if not destination:
+                _finish(job, "blocked", at, error=reason or "telegram private link is missing")
+                return prepared
+            make_receipt(job)
+            label = CATALOG[rule.event_type].label
+            if not await session.run_sync(visible_to_recipient, int(job.target_id), event):
+                label = "You have a new notification"
+            origin = web_origin("FLOCKI_TELEGRAM_WEB_ORIGIN") or web_origin("FLOCKI_SLACK_WEB_ORIGIN")
+            open_link = (origin + access_path(job)) if origin else None
+            prepared.update(send=True, transport="telegram", destination=destination,
+                            text=notice_text(label=label, open_link=open_link, shared=False,
+                                             event_type=event.event_type))
+        elif job.target_kind == "telegram_chat":
+            from src.app.telegram.delivery import chat_destination, notice_text, shared_chat_already_sent
+            destination, reason = await session.run_sync(chat_destination, int(job.target_id), event)
+            if not destination:
+                _finish(job, "blocked", at, error=reason or "telegram group mapping is missing")
+                return prepared
+            if await session.run_sync(shared_chat_already_sent, event.id, destination["chat_id"], job.id):
+                _finish(job, "skipped", at, error="telegram destination already covered")
+                return prepared
+            make_receipt(job)
+            origin = web_origin("FLOCKI_TELEGRAM_WEB_ORIGIN") or web_origin("FLOCKI_SLACK_WEB_ORIGIN")
+            open_link = (origin + access_path(job)) if origin else None
+            prepared.update(send=True, transport="telegram", destination=destination,
+                            text=notice_text(label=CATALOG[rule.event_type].label, open_link=open_link,
+                                             shared=True, event_type=event.event_type))
         elif job.target_kind == "slack_dm":
             destination = await session.run_sync(slack_dm_destination, int(job.target_id), event)
             if not destination:
@@ -431,6 +479,22 @@ async def recheck_delivery(session, claimed, *, at=None):
                 claimed["send"] = False
             else:
                 claimed["reserved"] = recipient
+    elif job.target_kind == "telegram_dm":
+        from src.app.telegram.delivery import dm_destination
+        destination, reason = await session.run_sync(dm_destination, int(job.target_id), event)
+        if not destination:
+            _finish(job, "blocked", at, error=reason or "telegram private link is no longer eligible")
+            claimed["send"] = False
+        else:
+            claimed["destination"] = destination
+    elif job.target_kind == "telegram_chat":
+        from src.app.telegram.delivery import chat_destination
+        destination, reason = await session.run_sync(chat_destination, int(job.target_id), event)
+        if not destination:
+            _finish(job, "blocked", at, error=reason or "telegram group mapping is no longer eligible")
+            claimed["send"] = False
+        else:
+            claimed["destination"] = destination
     elif job.target_kind == "slack_dm":
         destination = await session.run_sync(slack_dm_destination, int(job.target_id), event)
         if not destination:
@@ -454,6 +518,11 @@ async def send_claimed_delivery(claimed):
 
     if claimed.get("transport") == "email":
         return await claimed["provider"].send(claimed["message"])
+    if claimed.get("transport") == "telegram":
+        from src.app.telegram.transport import send_message
+        destination = claimed["destination"]
+        return await send_message(destination["token"], destination["chat_id"], claimed["text"],
+                                  thread_id=destination.get("thread_id"), user_id=destination.get("user_id"))
     options = dict(claimed.get("options") or {})
     if claimed.get("direct_message"):
         options["direct_message"] = True
@@ -470,13 +539,24 @@ async def complete_delivery(session, claimed, *, at=None, error=None, provider_m
         outbox.count("sent")
         return True
     from src.app.domain_events.slack_transport import SlackBlocked, SlackRetry
+    from src.app.telegram.transport import TelegramBlocked, TelegramRetry
 
     if claimed.get("reserved") and not getattr(error, "uncertain", False):
         from src.app.domain_events.email_limits import release
         await session.run_sync(release, claimed["reserved"])
-    if isinstance(error, (SlackBlocked, email_transport.EmailBlocked)):
+    if isinstance(error, TelegramBlocked):
+        await session.run_sync(_apply_telegram_failure, error, claimed.get("destination") or {})
         _finish(job, "blocked", at, error=error)
         outbox.count("blocked")
+    elif isinstance(error, (SlackBlocked, email_transport.EmailBlocked)):
+        _finish(job, "blocked", at, error=error)
+        outbox.count("blocked")
+    elif isinstance(error, TelegramRetry):
+        if error.migrate_to and claimed.get("destination"):
+            from src.app.telegram.delivery import apply_chat_migration
+            await session.run_sync(apply_chat_migration, claimed["destination"]["chat_id"], error.migrate_to)
+        _retry(job, at, error)
+        outbox.count("retry")
     elif isinstance(error, (SlackRetry, email_transport.EmailRetry)):
         _retry(job, at, error)
         outbox.count("retry")
@@ -526,6 +606,18 @@ async def deliver_due(sessions, *, at=None):
     return True
 
 
+def _apply_telegram_failure(db, error, destination):
+    from src.app.telegram.delivery import mark_chat_removed, mark_unhealthy
+    from src.app.telegram.linking import handle_blocked
+
+    if getattr(error, "unhealthy", False):
+        mark_unhealthy(db, str(error))
+    if getattr(error, "blocked_user", None):
+        handle_blocked(db, int(error.blocked_user))
+    if getattr(error, "removed_chat", None):
+        mark_chat_removed(db, int(error.removed_chat))
+
+
 REPLAYABLE = {"failed", "blocked", "obsolete"}
 
 
@@ -547,6 +639,16 @@ def replay_delivery_now(db, delivery_id, *, at=None):
         return False
     if job.target_kind == "email" and (not email_transport.provider() or not email_origin()):
         return False
+    if job.target_kind == "telegram_dm":
+        from src.app.telegram.delivery import dm_destination
+        destination, _ = dm_destination(db, int(job.target_id), event)
+        if not destination:
+            return False
+    if job.target_kind == "telegram_chat":
+        from src.app.telegram.delivery import chat_destination
+        destination, _ = chat_destination(db, int(job.target_id), event)
+        if not destination:
+            return False
     job.status = "pending"
     job.outcome = outbox.OUTCOME_TRANSIENT
     job.next_attempt = at

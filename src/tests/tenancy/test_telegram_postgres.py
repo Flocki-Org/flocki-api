@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from src.app.database import Base
 from src.app.model_registry import import_all_models
 from src.app.telegram.linking import consume_challenge
+from src.app.domain_events.models import Delivery, DomainEvent
 from src.app.telegram.models import (
     TelegramChallenge,
     TelegramConfig,
@@ -125,6 +126,43 @@ def test_person_links_and_challenges_are_invisible_across_tenants(pg_engine):
         assert connection.scalar(text("SELECT COUNT(*) FROM telegram_person_links")) == 1
         connection.execute(text("SELECT set_config(:s, :v, true)"), {"s": TENANT_SETTING, "v": MIDRAND_ID})
         assert connection.scalar(text("SELECT COUNT(*) FROM telegram_person_links")) == 1
+
+
+def test_telegram_deliveries_are_invisible_across_tenants(pg_engine):
+    from src.app.domain_events.registry import seed_catalogue
+
+    city, other = _city(), _other()
+    with Session(pg_engine) as db:
+        seed_catalogue(db)
+        db.commit()
+    with tenant_context(city):
+        with Session(pg_engine) as db:
+            bind_request_session(db)
+            event = DomainEvent(event_type="person.created", entity_id=1)
+            db.add(event)
+            db.flush()
+            db.add(Delivery(event_id=event.id, target_kind="telegram_dm", target_id="1", status="pending"))
+            db.commit()
+    with tenant_context(other):
+        with Session(pg_engine) as db:
+            bind_request_session(db)
+            assert db.scalar(select(Delivery).where(Delivery.target_kind == "telegram_dm")) is None
+            event = DomainEvent(event_type="person.created", entity_id=1)
+            db.add(event)
+            db.flush()
+            db.add(Delivery(event_id=event.id, target_kind="telegram_chat", target_id="1", status="blocked",
+                            last_error="telegram group mapping is missing"))
+            db.commit()
+    with pg_engine.connect() as connection:
+        connection.execute(text(f"SET ROLE {RUNTIME_ROLE}"))
+        connection.execute(text("SELECT set_config(:s, :v, true)"), {"s": TENANT_SETTING, "v": CITYCHURCH_ID})
+        assert connection.scalar(text(
+            "SELECT COUNT(*) FROM domain_notification_deliveries WHERE target_kind = 'telegram_dm'"
+        )) == 1
+        connection.execute(text("SELECT set_config(:s, :v, true)"), {"s": TENANT_SETTING, "v": MIDRAND_ID})
+        assert connection.scalar(text(
+            "SELECT target_kind FROM domain_notification_deliveries WHERE target_kind LIKE 'telegram_%'"
+        )) == "telegram_chat"
 
 
 def test_registry_lookup_works_without_tenant_and_hides_tokens(pg_engine):

@@ -42,6 +42,8 @@ def test_management_api_requires_sign_in(initialized_app_database):
     assert client.get("/integrations/telegram/groups").status_code == 401
     assert client.post("/integrations/telegram/groups/challenge", json={"group_id": 1}).status_code == 401
     assert client.post("/integrations/telegram/groups/1/revoke").status_code == 401
+    assert client.get("/integrations/telegram/deliveries").status_code == 401
+    assert client.post("/integrations/telegram/deliveries/1/retry").status_code == 401
     status = client.get("/integrations/telegram")
     assert "token" not in status.text.lower()
 

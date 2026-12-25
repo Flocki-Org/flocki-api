@@ -69,7 +69,7 @@ class Delivery(Base):
     id = Column(Integer, primary_key=True)
     event_id = Column(Integer, ForeignKey("domain_events.id", ondelete="CASCADE"), nullable=False)
     rule_id = Column(Integer)
-    target_kind = Column(String(12), nullable=False)
+    target_kind = Column(String(32), nullable=False)
     target_id = Column(String(64), nullable=False)
     status = Column(String(16), default="pending", nullable=False)
     access_key = Column(String(64))

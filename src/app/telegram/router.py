@@ -10,7 +10,10 @@ from pydantic import BaseModel, Field
 from src.app.database import get_db
 from src.app.people_flows.service import has
 from src.app.sermons.access import get_sermon_actor
+from src.app.domain_events.models import Delivery
+from src.app.domain_events.outbox import sanitise_error
 from src.app.telegram import linking, mapping, service
+from src.app.telegram.delivery import TELEGRAM_DELIVERIES
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["Telegram"])
 webhook_router = APIRouter(tags=["Telegram"])
@@ -145,6 +148,50 @@ def group_revoke(mapping_id: int, db=DB, actor=Actor):
     _manage(db, actor)
     linking.require_enabled_tenant()
     return mapping.revoke_map(db, actor, mapping_id)
+
+
+def _delivery_view(row: Delivery) -> dict:
+    return {
+        "id": row.id,
+        "event_id": row.event_id,
+        "target_kind": row.target_kind,
+        "target_id": row.target_id,
+        "status": row.status,
+        "outcome": row.outcome,
+        "attempts": row.attempts,
+        "last_error": sanitise_error(row.last_error),
+        "provider_message_id": row.provider_message_id,
+        "sent_at": row.sent_at.isoformat() if row.sent_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+@router.get("/integrations/telegram/deliveries")
+def list_deliveries(db=DB, actor=Actor, status: str | None = None, limit: int = 50):
+    _manage(db, actor)
+    from sqlalchemy import select
+    stmt = select(Delivery).where(Delivery.target_kind.in_(TELEGRAM_DELIVERIES)).order_by(Delivery.id.desc())
+    if status:
+        stmt = stmt.where(Delivery.status == status)
+    rows = list(db.scalars(stmt.limit(max(1, min(limit, 100)))))
+    return {"items": [_delivery_view(row) for row in rows]}
+
+
+@router.post("/integrations/telegram/deliveries/{delivery_id}/retry")
+def retry_delivery(delivery_id: int, db=DB, actor=Actor):
+    _manage(db, actor)
+    linking.require_enabled_tenant()
+    from src.app.audit.daos.auditDAO import AuditDAO
+    from src.app.domain_events.dispatch import replay_delivery_now
+
+    row = db.get(Delivery, delivery_id)
+    if row is None or row.target_kind not in TELEGRAM_DELIVERIES:
+        raise HTTPException(404, "Delivery unavailable")
+    if not replay_delivery_now(db, delivery_id):
+        raise HTTPException(409, "Delivery cannot be retried")
+    AuditDAO(db).record("telegram_delivery", delivery_id, "retry", {"status": "pending"}, getattr(actor, "id", None))
+    db.commit()
+    return {"id": delivery_id, "status": "pending"}
 
 
 @webhook_router.post("/webhooks/telegram/{integration_id}")

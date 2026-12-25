@@ -8,7 +8,8 @@ class RuleInput(BaseModel):
     scope_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
     scope_role_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
     target_kind: Literal["person", "group", "channel", "slack_dm", "slack_dm_group",
-                         "email", "email_group"]
+                         "email", "email_group", "telegram_dm", "telegram_dm_group",
+                         "telegram_chat", "telegram_both"]
     template_id: Annotated[int, Field(gt=0, le=2_147_483_647)] | None = None
     target_id: Annotated[str, Field(min_length=1, max_length=32)]
     enabled: bool = True

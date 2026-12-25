@@ -24,7 +24,7 @@ OUTCOME_TRANSIENT = "transient"
 OUTCOME_SENT = "sent"
 
 _SECRET = re.compile(
-    r"(xox[baprs]-[\w-]+|Bearer\s+\S+|https://api\.telegram\.org/bot[^/\s]+)",
+    r"(xox[baprs]-[\w-]+|Bearer\s+\S+|https://api\.telegram\.org/bot[^/\s]+|\b\d{6,}:[A-Za-z0-9_-]{20,}\b)",
     re.IGNORECASE,
 )
 

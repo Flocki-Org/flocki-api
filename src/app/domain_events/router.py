@@ -37,8 +37,9 @@ DB = Depends(get_db)
 Actor = Depends(get_sermon_actor)
 PERMISSION = "notifications.manage"
 ACTIVE_GROUP = (Group.status == "active", Group.archived_at.is_(None))
-PERSON_RECIPIENTS = {"person", "slack_dm", "email"}
-GROUP_RECIPIENTS = {"group", "slack_dm_group", "email_group"}
+PERSON_RECIPIENTS = {"person", "slack_dm", "email", "telegram_dm"}
+GROUP_RECIPIENTS = {"group", "slack_dm_group", "email_group", "telegram_dm_group",
+                    "telegram_chat", "telegram_both"}
 
 
 @dataclass(frozen=True)
@@ -227,10 +228,21 @@ def target_allowed(db, target_kind, target_id, scope_id):
         if pk is None:
             return False
         if target_kind in GROUP_RECIPIENTS:
-            return (scope_id is None or scope_id == pk) and group_active(db, pk)
+            if not ((scope_id is None or scope_id == pk) and group_active(db, pk)):
+                return False
+            if target_kind in {"telegram_chat", "telegram_both"}:
+                from src.app.telegram.models import TelegramGroupMap
+                mapped = db.scalar(select(TelegramGroupMap.id).where(
+                    TelegramGroupMap.group_id == pk, TelegramGroupMap.state == "active").limit(1))
+                return mapped is not None
+            return True
         user = db.get(User, pk)
         if not active_account(db, user) or (target_kind == "slack_dm" and not dm_member(db, pk)):
             return False
+        if target_kind == "telegram_dm":
+            from src.app.telegram.delivery import active_link
+            if user.person_id is None or active_link(db, user.person_id) is None:
+                return False
         if scope_id is None:
             return True
         return db.scalar(group_members(scope_id).where(GroupMembership.person_id == user.person_id)) is not None
@@ -316,7 +328,7 @@ def validate_rule(db, access, data, actor=None):
             and definition.accepts_filter(data.scope_id, data.scope_role_id)):
         raise HTTPException(422, "Choose a filter supported for this activity")
     if not target_allowed(db, data.target_kind, data.target_id, data.scope_id):
-        raise HTTPException(422, "Choose an available recipient or mapped Slack channel")
+        raise HTTPException(422, "Choose an available recipient or mapped channel")
     if data.target_kind.startswith("email"):
         template = db.get(EmailTemplate, data.template_id, with_for_update=True) if data.template_id else None
         if not template:
