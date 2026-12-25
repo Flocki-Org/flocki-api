@@ -85,6 +85,7 @@ REVISIONS = (
     "060_demo_tenant_mode",
     "061_repair_composite_tenant_fks",
     "062_roster_assignment_note",
+    "063_outbox_leases",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"

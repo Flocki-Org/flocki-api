@@ -299,7 +299,8 @@ def test_pending_pre_migration_step_slack_delivery(sample, monkeypatch, mode):
     monkeypatch.setenv("FLOCKI_SLACK_KEY", "enabled")
     monkeypatch.setenv("FLOCKI_SLACK_WEB_ORIGIN", "https://flocki.test")
     monkeypatch.setattr(slack, "links", lambda *_: {} if mode == "unlinked" else {2: "U2"})
-    monkeypatch.setattr(slack, "inspect_channel", lambda *_: {"extra": ["U3"] if mode in {"outsiders", "relaxed"} else []})
+    monkeypatch.setattr(slack, "inspect_channel_members",
+                        lambda *_: {"U3"} if mode in {"outsiders", "relaxed"} else {"U2"})
 
     def fake_slack(config, method, **message):
         assert method == "chat.postMessage"
@@ -404,8 +405,9 @@ def test_outbox_retries_only_the_failed_task_destination(sample, monkeypatch):
     now = job.next_attempt
     assert slack.process_outbox_one(db, now) == "pending"
     db.commit()
-    assert job.next_attempt == now + 180
-    assert slack.process_outbox_one(db, now + 180) == "sent"
+    db.refresh(job)
+    assert job.next_attempt >= now + 180
+    assert slack.process_outbox_one(db, job.next_attempt) == "sent"
     db.commit()
     assert calls == ["U1", "U2", "U2"]
     thread = slack.read(db, "thread:"+str(result["card"]["id"]))

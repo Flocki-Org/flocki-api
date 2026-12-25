@@ -97,10 +97,10 @@ def drain(db):
     async def run():
         engine = dispatch.make_engine(db.get_bind().url)
         try:
+            sessions = async_sessionmaker(engine)
             for _ in range(10):
-                async with async_sessionmaker(engine).begin() as session:
-                    if not await delivery.deliver_one(session):
-                        return
+                if not await delivery.deliver_due(sessions):
+                    return
             pytest.fail("outbox did not drain")
         finally:
             await engine.dispose()

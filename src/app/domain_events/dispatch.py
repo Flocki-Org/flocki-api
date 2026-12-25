@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from src.app.domain_events import email_templates, email_transport
+from src.app.domain_events import email_templates, email_transport, outbox
 from src.app.domain_events.models import AccessRequest, Delivery, DomainEvent, Rule
 from src.app.domain_events.registry import CATALOG
 from src.app.notifications.models import Notice, now
@@ -22,8 +22,9 @@ POLL_SECONDS = 30
 EVENT_BATCH = 20
 RULE_BATCH = 50
 SEND_BATCH = 20
-MAX_ATTEMPTS = 3
-RETRY_SECONDS = 180
+MAX_ATTEMPTS = outbox.MAX_ATTEMPTS
+RETRY_SECONDS = outbox.RETRY_BASE_SECONDS
+LEASE_SECONDS = outbox.LEASE_SECONDS
 AUDIENCES = {"email_group": "email", "group": "person", "slack_dm_group": "slack_dm"}
 
 
@@ -225,7 +226,11 @@ async def fan_out_one(session):
     rows = []
 
     def add_targets(rule, kind, ids):
-        rows.extend({"event_id": event.id, "rule_id": rule.id, "target_kind": kind, "target_id": target}
+        from src.app.tenancy.context import current_tenant_id
+
+        tenant_id = current_tenant_id()
+        rows.extend({"event_id": event.id, "rule_id": rule.id, "target_kind": kind, "target_id": target,
+                     **({"tenant_id": tenant_id} if tenant_id is not None else {})}
                     for target in ids)
 
     for rule in rules:
@@ -247,9 +252,10 @@ async def fan_out_one(session):
             event.dispatched_at = now()
     if rows:
         insert = sqlite_insert if session.get_bind().dialect.name == "sqlite" else pg_insert
-        await session.execute(insert(Delivery).values(rows)
-                              .on_conflict_do_nothing(index_elements=[Delivery.event_id, Delivery.target_kind,
-                                                                      Delivery.target_id]))
+        conflict = [Delivery.event_id, Delivery.target_kind, Delivery.target_id]
+        if session.get_bind().dialect.name != "sqlite" or "tenant_id" in Delivery.__table__.c:
+            conflict = [Delivery.tenant_id, *conflict]
+        await session.execute(insert(Delivery).values(rows).on_conflict_do_nothing(index_elements=conflict))
     return True
 
 
@@ -279,73 +285,226 @@ def authorized_rule(db, job, event):
                  and (rule.target_kind not in AUDIENCES or rule_contains_user(db, rule, int(job.target_id)))), None)
 
 
-async def deliver_one(session, *, at=None):
-    from src.app.domain_events.slack_transport import SlackBlocked, SlackRetry, send_notice
+def _finish(job, status, at, *, error=None, provider_message_id=None):
+    job.status = status
+    job.outcome = outbox.outcome_for_status(status)
+    job.last_error = outbox.sanitise_error(error) if error else None
+    job.updated_at = at
+    if status == "sent":
+        job.sent_at = at
+        if provider_message_id:
+            job.provider_message_id = str(provider_message_id)[:64]
+    outbox.clear_claim(job)
 
+
+def _retry(job, at, exc):
+    job.attempts = (job.attempts or 0) + 1
+    job.last_error = outbox.sanitise_error(
+        "provider result uncertain" if getattr(exc, "uncertain", False) else exc
+    )
+    job.updated_at = at
+    if job.attempts >= MAX_ATTEMPTS:
+        _finish(job, "failed", at, error=job.last_error)
+        return
+    job.status = "pending"
+    job.outcome = outbox.OUTCOME_TRANSIENT
+    job.next_attempt = at + timedelta(seconds=outbox.retry_delay(job.attempts, getattr(exc, "retry_after", None)))
+    outbox.clear_claim(job)
+
+
+async def recover_expired_deliveries(session, *, at=None):
     at = at or now()
+    rows = list(await session.scalars(select(Delivery).where(
+        Delivery.status == "pending", Delivery.claim_token.is_not(None),
+        Delivery.lease_expires_at.is_not(None), Delivery.lease_expires_at <= at,
+    ).with_for_update(skip_locked=True)))
+    for job in rows:
+        outbox.clear_claim(job)
+        job.updated_at = at
+    return len(rows)
+
+
+async def claim_delivery(session, *, at=None):
+    """Claim one due delivery and prepare a send. Caller must commit before network I/O."""
+    at = at or now()
+    await recover_expired_deliveries(session, at=at)
     job = await session.scalar(select(Delivery).join(DomainEvent).where(
-        Delivery.status == "pending", Delivery.next_attempt <= at, DomainEvent.dispatched_at.is_not(None))
-        .order_by(Delivery.next_attempt, Delivery.id).limit(1).with_for_update(of=Delivery, skip_locked=True))
+        Delivery.status == "pending", Delivery.next_attempt <= at, DomainEvent.dispatched_at.is_not(None),
+        or_(Delivery.lease_expires_at.is_(None), Delivery.lease_expires_at <= at),
+    ).order_by(Delivery.next_attempt, Delivery.id).limit(1).with_for_update(of=Delivery, skip_locked=True))
     if not job:
-        return False
+        return None
+    token = outbox.stamp_claim(job, at)
+    event = await session.get(DomainEvent, job.event_id)
+    rule = await session.run_sync(authorized_rule, job, event)
+    prepared = {"id": job.id, "token": token, "kind": job.target_kind, "send": False}
+    if not rule or event.event_type not in CATALOG:
+        _finish(job, "obsolete", at, error="rule or event is no longer eligible")
+        return prepared
+    if job.target_kind == "person":
+        _finish(job, await session.run_sync(deliver_inbox, int(job.target_id), event, job), at)
+        return prepared
+    from src.app.tenancy.context import current_tenant
+
+    tenant = current_tenant()
+    if tenant is not None and tenant.is_demo:
+        _finish(job, "blocked", at, error="external delivery is disabled in demo workspaces")
+        return prepared
+    try:
+        label = CATALOG[rule.event_type].label
+        if job.target_kind == "email":
+            job.rule_id = rule.id
+            provider = email_transport.provider()
+            origin = email_origin()
+            if not provider or not origin:
+                raise email_transport.EmailBlocked()
+            make_receipt(job)
+            message = await session.run_sync(email_templates.prepare, rule, event, job,
+                                             origin + access_path(job))
+            from src.app.domain_events.email_limits import with_unsubscribe
+            group_id = rule.target_id if rule.target_kind == "email_group" else None
+            prepared.update(send=True, transport="email", provider=provider,
+                            recipient=message.recipient,
+                            message=with_unsubscribe(message, int(job.target_id), group_id))
+        elif job.target_kind == "slack_dm":
+            destination = await session.run_sync(slack_dm_destination, int(job.target_id), event)
+            if not destination:
+                _finish(job, "blocked", at, error="slack direct message is unavailable")
+                return prepared
+            config, member = destination
+            make_receipt(job)
+            if not await session.run_sync(visible_to_recipient, int(job.target_id), event):
+                label = "You have a new notification"
+            open_link = slack_open_link(job)
+            prepared.update(send=True, transport="slack", config=config, channel=member,
+                            label=label, direct_message=True,
+                            options={"open_link": open_link} if open_link else {})
+        else:
+            destination = await session.run_sync(slack_destination, rule.scope_id, job.target_id)
+            if not destination:
+                _finish(job, "blocked", at, error="slack channel is unavailable")
+                return prepared
+            config, trust = destination
+            prepared.update(send=True, transport="slack", config=config, channel=job.target_id,
+                            label=label, direct_message=False, options={"trusted_members": trust})
+    except email_transport.EmailBlocked as exc:
+        _finish(job, "blocked", at, error=exc)
+    return prepared
+
+
+async def recheck_delivery(session, claimed, *, at=None):
+    """Recheck cancellation, eligibility and configuration after the claim commit."""
+    at = at or now()
+    job = await session.get(Delivery, claimed["id"], with_for_update=True)
+    if not job or job.claim_token != claimed["token"] or job.status != "pending":
+        claimed["send"] = False
+        return claimed
     event = await session.get(DomainEvent, job.event_id)
     rule = await session.run_sync(authorized_rule, job, event)
     if not rule or event.event_type not in CATALOG:
-        job.status = "obsolete"
-    elif job.target_kind == "person":
-        job.status = await session.run_sync(deliver_inbox, int(job.target_id), event, job)
-    else:
-        from src.app.tenancy.context import current_tenant
-
-        tenant = current_tenant()
-        if tenant is not None and tenant.is_demo:
-            job.status = "blocked"
-            return True
-        try:
-            label = CATALOG[rule.event_type].label
-            if job.target_kind == "email":
-                job.rule_id = rule.id
-                provider = email_transport.provider()
-                origin = email_origin()
-                if not provider or not origin:
-                    raise email_transport.EmailBlocked()
-                make_receipt(job)
-                message = await session.run_sync(email_templates.prepare, rule, event, job,
-                                                 origin + access_path(job))
-                from src.app.domain_events.email_limits import reserve, with_unsubscribe
-                if not await session.run_sync(reserve, message.recipient):
-                    raise email_transport.EmailBlocked()
-                group_id = rule.target_id if rule.target_kind == "email_group" else None
-                await provider.send(with_unsubscribe(message, int(job.target_id), group_id))
-            elif job.target_kind == "slack_dm":
-                destination = await session.run_sync(slack_dm_destination, int(job.target_id), event)
-                if not destination:
-                    job.status = "blocked"
-                    return True
-                config, member = destination
-                make_receipt(job)
-                if not await session.run_sync(visible_to_recipient, int(job.target_id), event):
-                    label = "You have a new notification"
-                open_link = slack_open_link(job)
-                options = {"open_link": open_link} if open_link else {}
-                await send_notice(config, member, label=label, direct_message=True, **options)
-            else:
-                destination = await session.run_sync(slack_destination, rule.scope_id, job.target_id)
-                if not destination:
-                    job.status = "blocked"
-                    return True
-                config, trust = destination
-                await send_notice(config, job.target_id, label=label, trusted_members=trust)
-        except (SlackBlocked, email_transport.EmailBlocked):
-            job.status = "blocked"
-        except (SlackRetry, email_transport.EmailRetry) as exc:
-            job.attempts += 1
-            if job.attempts >= MAX_ATTEMPTS:
-                job.status = "failed"
-            else:
-                job.next_attempt = at + timedelta(seconds=max(RETRY_SECONDS, exc.retry_after or 0))
+        _finish(job, "obsolete", at, error="rule or event changed before send")
+        claimed["send"] = False
+        return claimed
+    if job.target_kind == "email":
+        if not email_transport.provider() or not email_origin():
+            _finish(job, "blocked", at, error="email transport is no longer configured")
+            claimed["send"] = False
         else:
-            job.status = "sent"
+            from src.app.domain_events.email_limits import reserve
+            recipient = claimed.get("recipient") or claimed["message"].recipient
+            if not await session.run_sync(reserve, recipient):
+                _finish(job, "blocked", at, error="email budget is exhausted")
+                claimed["send"] = False
+            else:
+                claimed["reserved"] = recipient
+    elif job.target_kind == "slack_dm":
+        destination = await session.run_sync(slack_dm_destination, int(job.target_id), event)
+        if not destination:
+            _finish(job, "blocked", at, error="slack direct message is no longer eligible")
+            claimed["send"] = False
+        else:
+            claimed["config"], claimed["channel"] = destination
+    elif job.target_kind == "channel":
+        destination = await session.run_sync(slack_destination, rule.scope_id, job.target_id)
+        if not destination:
+            _finish(job, "blocked", at, error="slack channel is no longer approved")
+            claimed["send"] = False
+        else:
+            claimed["config"], trust = destination
+            claimed["options"] = {"trusted_members": trust}
+    return claimed
+
+
+async def send_claimed_delivery(claimed):
+    from src.app.domain_events.slack_transport import send_notice
+
+    if claimed.get("transport") == "email":
+        return await claimed["provider"].send(claimed["message"])
+    options = dict(claimed.get("options") or {})
+    if claimed.get("direct_message"):
+        options["direct_message"] = True
+    return await send_notice(claimed["config"], claimed["channel"], label=claimed["label"], **options)
+
+
+async def complete_delivery(session, claimed, *, at=None, error=None, provider_message_id=None):
+    at = at or now()
+    job = await session.get(Delivery, claimed["id"], with_for_update=True)
+    if not job or job.claim_token != claimed["token"]:
+        return False
+    if error is None:
+        _finish(job, "sent", at, provider_message_id=provider_message_id)
+        return True
+    from src.app.domain_events.slack_transport import SlackBlocked, SlackRetry
+
+    if claimed.get("reserved") and not getattr(error, "uncertain", False):
+        from src.app.domain_events.email_limits import release
+        await session.run_sync(release, claimed["reserved"])
+    if isinstance(error, (SlackBlocked, email_transport.EmailBlocked)):
+        _finish(job, "blocked", at, error=error)
+    elif isinstance(error, (SlackRetry, email_transport.EmailRetry)):
+        _retry(job, at, error)
+    else:
+        _retry(job, at, email_transport.EmailRetry(uncertain=True))
+        job.last_error = outbox.sanitise_error(error)
+    return True
+
+
+async def deliver_one(session, *, at=None):
+    """Claim and finish one delivery. Network sends require deliver_due()."""
+    claimed = await claim_delivery(session, at=at)
+    if not claimed:
+        return False
+    if claimed.get("send"):
+        raise RuntimeError("Network delivery must release the database session before sending")
+    return True
+
+
+async def deliver_due(sessions, *, at=None):
+    async with sessions.begin() as session:
+        from src.app.tenancy.session import bind_request_session
+        await session.run_sync(bind_request_session)
+        claimed = await claim_delivery(session, at=at)
+    if not claimed:
+        return False
+    if not claimed.get("send"):
+        return True
+    async with sessions.begin() as session:
+        from src.app.tenancy.session import bind_request_session
+        await session.run_sync(bind_request_session)
+        claimed = await recheck_delivery(session, claimed, at=at)
+    if not claimed.get("send"):
+        return True
+    error = None
+    provider_message_id = None
+    try:
+        provider_message_id = await send_claimed_delivery(claimed)
+    except Exception as exc:
+        error = exc
+    async with sessions.begin() as session:
+        from src.app.tenancy.session import bind_request_session
+        await session.run_sync(bind_request_session)
+        await complete_delivery(session, claimed, at=at, error=error,
+                                provider_message_id=provider_message_id)
     return True
 
 
@@ -366,7 +525,7 @@ async def prune(session):
 
 
 async def run(stop, engine):
-    from src.app.rosters.delivery import deliver_one as deliver_invitation
+    from src.app.rosters.delivery import deliver_due as deliver_invitation
 
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     next_prune = now()
@@ -381,16 +540,20 @@ async def run(stop, engine):
                         break
                     try:
                         with tenant_context(tenant):
-                            for handler, limit in ((fan_out_one, EVENT_BATCH), (deliver_one, SEND_BATCH),
-                                                   (deliver_invitation, SEND_BATCH)):
-                                for _ in range(limit):
+                            for _ in range(EVENT_BATCH):
+                                if stop.is_set():
+                                    break
+                                async with sessions.begin() as session:
+                                    from src.app.tenancy.session import bind_request_session
+                                    await session.run_sync(bind_request_session)
+                                    if not await fan_out_one(session):
+                                        break
+                            for handler in (deliver_due, deliver_invitation):
+                                for _ in range(SEND_BATCH):
                                     if stop.is_set():
                                         break
-                                    async with sessions.begin() as session:
-                                        from src.app.tenancy.session import bind_request_session
-                                        await session.run_sync(bind_request_session)
-                                        if not await handler(session):
-                                            break
+                                    if not await handler(sessions):
+                                        break
                             if not stop.is_set() and now() >= next_prune:
                                 async with sessions.begin() as session:
                                     from src.app.tenancy.session import bind_request_session

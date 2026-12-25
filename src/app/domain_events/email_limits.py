@@ -36,6 +36,19 @@ def reserve(db, address, tester=None):
     return True
 
 
+def release(db, address, tester=None):
+    """Undo a reservation when a definite send failure did not consume it."""
+    day = now().date().isoformat()
+    keys = [day]
+    if tester:
+        keys.insert(0, f"{day}:test:{tester}")
+    for key in keys:
+        row = db.get(EmailCounter, key)
+        if row and row.count > 0:
+            row.count -= 1
+    return True
+
+
 def unsubscribe_cipher():
     import base64
     import hmac
