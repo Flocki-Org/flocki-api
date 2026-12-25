@@ -184,7 +184,7 @@ def current(service, slot_id, pid, *, lock=False):
     return slot, person, summary(db, slot, day, clock, title)
 
 
-def record(db, slot, pid, choice, *, source=None):
+def record(db, slot, pid, choice, *, source=None, commit=True):
     if choice != "declined":
         from .lineups import absent_people
         if absent_people(db, slot, [pid]):
@@ -203,7 +203,10 @@ def record(db, slot, pid, choice, *, source=None):
     if slot.purpose == "service_leader":
         from src.app.rosters.leading import reconcile
         reconcile(db, slot)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return {"response": choice}
 
 

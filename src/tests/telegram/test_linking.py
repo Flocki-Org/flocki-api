@@ -191,7 +191,7 @@ def test_start_requires_approval_before_private_data(db):
         assert approved["approval_method"] == "admin"
 
 
-def test_self_confirm_and_verified_channel_activate(db):
+def test_slack_link_does_not_prove_telegram_identity(db):
     person, other, _ = _enable(db)
     with tenant_context(CITY):
         token = _token_from_invite(linking.invite(db, ACTOR, person.id))
@@ -204,8 +204,9 @@ def test_self_confirm_and_verified_channel_activate(db):
         token = _token_from_invite(linking.invite(db, ACTOR, other.id))
         reply = linking.handle_private_message(db, service._config(db), _private(2, 777, f"/start {token}")["message"])
         db.commit()
-        assert "linked" in reply.lower()
-        assert linking.status(db, other.id)["approval_method"] == "channel"
+        assert "approve" in reply.lower()
+        assert linking.status(db, other.id)["state"] == "pending"
+        assert linking.status(db, other.id)["approval_method"] is None
 
 
 def test_token_expiry_replay_and_wrong_bot(db):
@@ -352,6 +353,7 @@ def test_ordinary_group_chat_and_channels_are_not_ingested(db):
         assert db.scalar(select(TelegramGroupMap)) is None
         texts = [item.get("text") for item in db.fake.messages]
         assert "hello everyone" not in texts
+        assert all("message" not in row.payload for row in db.scalars(select(TelegramUpdate)))
 
 
 def test_mapping_requires_admin_and_rejects_replay(db):
@@ -467,3 +469,33 @@ def test_help_and_status_do_not_search_people(db):
         db.commit()
         assert "/assignments" in help_text
         assert search is None
+
+
+def test_remap_replaces_previous_channel(db):
+    _, _, group = _enable(db)
+    db.fake.members[8] = "administrator"
+    with tenant_context(CITY):
+        first = mapping.challenge(db, ACTOR, group.id)["command"]
+    _store(db, _group(91, -100, 8, first))
+    _process(db)
+    with tenant_context(CITY):
+        second = mapping.challenge(db, ACTOR, group.id)["command"]
+    _store(db, _group(92, -200, 8, second))
+    _process(db)
+    with tenant_context(CITY):
+        rows = list(db.scalars(select(TelegramGroupMap).order_by(TelegramGroupMap.id)))
+        assert [(r.chat_id, r.state) for r in rows] == [(-100, "revoked"), (-200, "active")]
+
+
+def test_old_config_update_never_executes_after_rotation(db):
+    person, _, _ = _enable(db)
+    with tenant_context(CITY):
+        token = _token_from_invite(linking.invite(db, ACTOR, person.id))
+    _store(db, _private(94, 501, f"/start {token}"))
+    with tenant_context(CITY):
+        service.connect(db, ACTOR, TOKEN, rotate=True)
+    _process(db)
+    with tenant_context(CITY):
+        row = db.scalar(select(TelegramUpdate))
+        assert row.status == "ignored" and row.payload == {}
+        assert linking.status(db, person.id)["state"] == "unlinked"

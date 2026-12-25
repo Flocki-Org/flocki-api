@@ -118,6 +118,8 @@ def prepare_buttons(db: Session, job: DutyReply, slot, info, config: TelegramCon
         "chat_id": int(link.private_chat_id),
         "user_id": int(link.telegram_user_id),
         "token": config.token_encrypted,
+        "bot_id": config.bot_id,
+        "config_version": config.config_version,
     }
 
 
@@ -209,7 +211,7 @@ def handle_callback(db: Session, config: TelegramConfig, query: dict) -> dict:
         result["edit"] = _edit_payload(config, link, interaction, slot, info, current_response)
         return result
     try:
-        replies.record(db, slot, person.id, interaction.action, source="telegram")
+        replies.record(db, slot, person.id, interaction.action, source="telegram", commit=False)
     except HTTPException as exc:
         result["toast"] = str(exc.detail)
         return result

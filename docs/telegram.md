@@ -37,7 +37,7 @@ Management routes need a signed-in account. Connect, verify, test, enable, disab
 4. Connect registers `POST /webhooks/telegram/{integrationId}` with Telegram, stores the token encrypted, and leaves a new connection **disabled**. Rotating an already enabled bot keeps it enabled.
 5. `POST /integrations/telegram/verify` checks `getMe` and that Telegram still has this church's webhook URL. A mismatched webhook URL sets `status` to `error`.
 6. `POST /integrations/telegram/enable` turns delivery and inbound processing on. Enable requires a registered webhook. The error text is `"Verify the Telegram webhook before enabling"`.
-7. `POST /people/{person_id}/integrations/telegram/invite` after Telegram is enabled. The person starts the bot with the one-time deep link. An administrator approves the pending link with `POST /people/{person_id}/integrations/telegram/approve`, or the signed-in person confirms it with `POST /people/{person_id}/integrations/telegram/confirm`. A verified Slack person link can also activate it.
+7. `POST /people/{person_id}/integrations/telegram/invite` after Telegram is enabled. The person starts the bot with the one-time deep link. An administrator approves the pending link with `POST /people/{person_id}/integrations/telegram/approve`, or the signed-in person confirms it with `POST /people/{person_id}/integrations/telegram/confirm`. A previously verified Slack link is not proof of control of Telegram; every Telegram link needs explicit approval or self-confirmation.
 8. Map a group with `POST /integrations/telegram/groups/challenge` after Telegram is enabled. A Telegram administrator sends the `/map` command in that group.
 9. Add notification rules with `telegram_dm`, `telegram_dm_group`, `telegram_chat`, or `telegram_both`. `telegram_dm` `target_id` is a person id. A linked person with no Flocki account can receive a private notice.
 10. Roster publication and reminders use the existing invitation outbox. A linked person receives a private assignment message with Accept, Decline, and Tentative buttons.
@@ -76,7 +76,7 @@ Startup also runs `create_all`, column sync, and Telegram row-level security. Ta
 
 ## Delivery and Render sleep
 
-The API lifespan starts two in-process loops: the domain dispatcher, which also sends roster invitations, and the Telegram update processor. The dispatcher polls about every 30 seconds. The Telegram processor polls about every 2 seconds. Both stop when the process stops.
+The API lifespan starts two in-process loops: the domain dispatcher, which also sends roster invitations, and the Telegram update processor. The dispatcher polls about every 30 seconds. The Telegram processor polls the enabled integration registry about every 5 seconds, claims one update per tenant with a durable lease, and checks the bot configuration generation before processing. Ordinary chat messages are never retained. Supported commands are reduced to the fields needed, cleared after processing, and dedupe IDs expire after seven days. Both stop when the process stops.
 
 On Render Free, the web service sleeps after inactivity. While it sleeps, inbound Telegram updates are not accepted and queued Telegram, Slack, email, and roster sends pause. Telegram retries webhook delivery. After wake, pending updates and due deliveries resume. No keepalive is added. If sleep delay is unacceptable, run an always-on API process. The current `render.yaml` blueprint uses the `starter` plan.
 
@@ -90,7 +90,7 @@ Disabling keeps the encrypted token, person links, and group maps so the church 
 
 Retain durable domain events, deliveries, roster replies, and stored updates. After a disable or a later re-enable, reconcile pending jobs rather than deleting them. Reverting application code is safe only after Telegram is disabled. Do not drop Telegram tables as the first rollback step.
 
-A rejected Telegram credential on a catalogue delivery marks `telegram_config.status = error`. A webhook URL mismatch during verify does the same. Status `error` stops catalogue Telegram sends and roster callbacks until the configuration is verified or reconnected. Roster invitation sends can fall back to Slack or email when those destinations are available.
+A rejected Telegram credential on a catalogue delivery marks `telegram_config.status = error`. A webhook URL mismatch during verify does the same. Status `error` stops catalogue Telegram sends and roster callbacks until the configuration is verified or reconnected. An interrupted webhook registration leaves a reserved, disabled configuration; reconnect with the same bot token to repair it. Disconnect explicitly before switching bots. Mapping a group again replaces its previous active destination. Roster invitation sends can fall back to Slack or email when those destinations are available.
 
 ## Live verification
 

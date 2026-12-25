@@ -335,3 +335,79 @@ def test_two_tenant_destination_uses_current_config(database):
             destination, _ = delivery.dm_destination(db, 1, DomainEvent(event_type="person.created", entity_id=1))
             assert destination["chat_id"] == 501
             assert destination["token"] == "cipher"
+
+
+def test_telegram_both_authorizes_chat_without_person_id_collision(database, monkeypatch):
+    calls = []
+    async def send(token, chat_id, text, **kwargs):
+        calls.append(chat_id)
+        return "99"
+    _run(database, monkeypatch, [
+        Rule(event_type="person.created", target_kind="telegram_both", target_id="1", enabled=True, created_by=1),
+    ], send)
+    assert sorted(calls) == [-100, 501, 503]
+
+
+def test_telegram_topic_identity_and_confirmed_dedupe(database, monkeypatch):
+    calls = []
+    with Session(database) as db:
+        db.add(TelegramGroupMap(group_id=2, chat_id=-100, thread_id=7, chat_type="supergroup", state="active"))
+        db.commit()
+    async def send(token, chat_id, text, **kwargs):
+        calls.append((chat_id, kwargs.get("thread_id")))
+        return "99"
+    _run(database, monkeypatch, [
+        Rule(event_type="person.created", target_kind="telegram_chat", target_id="1", enabled=True, created_by=1),
+        Rule(event_type="person.created", target_kind="telegram_chat", target_id="2", enabled=True, created_by=1),
+    ], send)
+    assert set(calls) == {(-100, None), (-100, 7)}
+
+
+def test_rule_targets_use_person_ids(database):
+    from src.app.domain_events.router import Access, telegram_person_targets, telegram_group_targets
+    with Session(database) as db:
+        db.get(User, 1).id = 99
+        db.commit()
+        assert {r["id"] for r in telegram_person_targets(db, Access(admin=True))} == {"1", "3"}
+        assert {r["id"] for r in telegram_person_targets(db, Access(group_ids=frozenset({1})))} == {"1", "3"}
+        assert telegram_group_targets(db, {1: "Band", 2: "Choir"}) == [{"id": 1, "label": "Band"}]
+
+def test_two_groups_same_chat_deliver_once(database, monkeypatch):
+    calls = []
+    with Session(database) as db:
+        db.add(TelegramGroupMap(group_id=2, chat_id=-100, chat_type="supergroup", state="active"))
+        db.commit()
+    async def send(token, chat_id, text, **kwargs):
+        calls.append(chat_id)
+        return "99"
+    _run(database, monkeypatch, [
+        Rule(event_type="person.created", target_kind="telegram_chat", target_id="1", enabled=True, created_by=1),
+        Rule(event_type="person.created", target_kind="telegram_chat", target_id="2", enabled=True, created_by=1),
+    ], send)
+    assert calls == [-100]
+    with Session(database) as db:
+        assert sorted(db.scalars(select(Delivery.status))) == ["sent", "skipped"]
+
+
+def test_telegram_receipt_bound_to_person_or_shared_group(database):
+    from fastapi import HTTPException
+    from src.app.domain_events.access_requests import received_event
+    with Session(database) as db:
+        db.get(User, 1).id = 99
+        event = publish(db, "person.created", entity_id=1)
+        db.flush()
+        # publish returns no event object in the shared API; select the row.
+        event = db.scalar(select(DomainEvent))
+        db.add_all([
+            Delivery(event_id=event.id, target_kind="telegram_dm", target_id="1",
+                     status="sent", access_key="private-receipt-1234"),
+            Delivery(event_id=event.id, target_kind="telegram_chat", target_id="1",
+                     status="sent", access_key="shared-receipt-12345"),
+        ])
+        db.commit()
+        assert received_event(db, db.get(User, 99), "private-receipt-1234")[1].id == event.id
+        assert received_event(db, db.get(User, 99), "shared-receipt-12345")[1].id == event.id
+        for receipt in ("private-receipt-1234", "shared-receipt-12345"):
+            with pytest.raises(HTTPException) as exc:
+                received_event(db, db.get(User, 2), receipt)
+            assert exc.value.status_code == 404

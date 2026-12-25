@@ -79,6 +79,7 @@ class Delivery(Base):
     last_error = Column(String(180))
     correlation_id = Column(String(32))
     provider_message_id = Column(String(64))
+    telegram_destination = Column(String(64))
     claim_token = Column(String(32))
     lease_expires_at = Column(DateTime)
     updated_at = Column(DateTime, default=now, onupdate=now)
@@ -100,7 +101,7 @@ class AccessRequest(Base):
     id = Column(Integer, primary_key=True)
     event_id = Column(Integer, ForeignKey("domain_events.id", ondelete="CASCADE"), nullable=False)
     delivery_id = Column(Integer, ForeignKey("domain_notification_deliveries.id", ondelete="CASCADE"),
-                         unique=True, nullable=False)
+                         nullable=False)
     requester_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     created_at = Column(DateTime, default=now, nullable=False)
     __table_args__ = (UniqueConstraint("event_id", "requester_id"),)

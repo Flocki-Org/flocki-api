@@ -58,6 +58,7 @@ class TelegramUpdate(Base):
     id = Column(Integer, primary_key=True)
     integration_id = Column(Uuid(as_uuid=True), nullable=False, index=True)
     update_id = Column(BigInteger, nullable=False)
+    config_version = Column(Integer, nullable=False, default=0, server_default=text("0"))
     payload = Column(JSON, nullable=False)
     status = Column(String(16), nullable=False, default="pending")
     received_at = Column(DateTime, nullable=False, default=_utcnow)
@@ -76,6 +77,7 @@ class TelegramPersonLink(Base):
     telegram_user_id = Column(BigInteger, nullable=False)
     private_chat_id = Column(BigInteger, nullable=False)
     username = Column(String(64))
+    display_name = Column(String(128))
     state = Column(String(24), nullable=False, default="pending")
     notify = Column(Boolean, nullable=False, default=True)
     bot_id = Column(BigInteger)
@@ -135,7 +137,11 @@ class TelegramGroupMap(Base):
     created_at = Column(DateTime, nullable=False, default=_utcnow)
     updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
 
-    __table_args__ = (Index("ix_telegram_group_maps_chat", "chat_id"),)
+    __table_args__ = (
+        Index("ix_telegram_group_maps_chat", "chat_id"),
+        Index("ux_telegram_group_maps_one_active", "tenant_id", "group_id", unique=True,
+              sqlite_where=text("state = 'active'"), postgresql_where=text("state = 'active'")),
+    )
 
 
 class TelegramInteraction(Base):

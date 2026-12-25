@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+from starlette.concurrency import run_in_threadpool
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -208,12 +209,12 @@ async def receive_update(integration_id: str, request: Request):
         raise HTTPException(422, "Invalid update") from None
     if not isinstance(payload, dict):
         raise HTTPException(422, "Invalid update")
-    integration = service.lookup_integration(integration_id)
+    integration = await run_in_threadpool(service.lookup_integration, integration_id)
     if integration is None:
         raise HTTPException(404, "Not found")
     secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
     try:
-        return service.accept_update(integration, secret, payload)
+        return await run_in_threadpool(service.accept_update, integration, secret, payload)
     except HTTPException:
         raise
     except Exception as exc:

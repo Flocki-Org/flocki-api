@@ -112,7 +112,7 @@ def _command_token(text: str) -> str:
     return ""
 
 
-def handle_group_message(db: Session, config: TelegramConfig, message: dict) -> str | None:
+def handle_group_message(db: Session, config: TelegramConfig, message: dict, *, preverified=False) -> str | None:
     chat = message.get("chat") or {}
     chat_type = chat.get("type")
     if chat_type == "channel":
@@ -126,7 +126,7 @@ def handle_group_message(db: Session, config: TelegramConfig, message: dict) -> 
     sender = message.get("from") or {}
     if not sender.get("id") or sender.get("is_bot"):
         return "Only a Telegram administrator can map this group."
-    return _activate_from_challenge(db, config, message, token, int(sender["id"]))
+    return _activate_from_challenge(db, config, message, token, int(sender["id"]), preverified=preverified)
 
 
 def _refresh_title(db: Session, chat: dict):
@@ -146,11 +146,12 @@ def _refresh_title(db: Session, chat: dict):
     return changed
 
 
-def _activate_from_challenge(db: Session, config: TelegramConfig, message: dict, token: str, sender_id: int) -> str:
+def _activate_from_challenge(db: Session, config: TelegramConfig, message: dict, token: str, sender_id: int, *, preverified=False) -> str:
     chat = message.get("chat") or {}
     chat_id = int(chat["id"])
     try:
-        _verify_admin_and_bot(config, chat_id, sender_id)
+        if not preverified:
+            _verify_admin_and_bot(config, chat_id, sender_id)
         challenge = consume_challenge(db, token, purpose="map", bot_id=config.bot_id,
                                       config_version=config.config_version)
     except HTTPException as exc:
@@ -166,6 +167,13 @@ def _activate_from_challenge(db: Session, config: TelegramConfig, message: dict,
         TelegramGroupMap.state == "active",
     ))
     now = _now()
+    for previous in db.scalars(select(TelegramGroupMap).where(
+            TelegramGroupMap.group_id == challenge.group_id, TelegramGroupMap.state == "active")):
+        if existing is None or previous.id != existing.id:
+            previous.state = "revoked"
+            previous.updated_at = now
+            _audit(db, previous.id, "revoke", {"reason": "remapped"})
+    db.flush()
     mapping = existing or TelegramGroupMap(
         group_id=challenge.group_id,
         chat_id=chat_id,

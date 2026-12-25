@@ -205,3 +205,52 @@ def test_connect_logs_never_include_token(db, caplog):
     joined = " ".join(record.getMessage() for record in caplog.records)
     assert TOKEN not in joined
     assert "api.telegram.org/bot" not in joined
+
+
+def test_invalid_encryption_never_changes_webhook(db, monkeypatch):
+    monkeypatch.setenv("FLOCKI_TELEGRAM_KEY", "x" * 40)
+    with tenant_context(CITY), pytest.raises(HTTPException):
+        service.connect(db, ACTOR, TOKEN)
+    assert not any(method == "setWebhook" for method, _, _ in db.calls)
+    assert db.scalar(select(TelegramIntegration)) is None
+
+
+def test_registration_failure_keeps_reserved_bot_and_disables(db, monkeypatch):
+    original = client.call
+    def broken(token, method, **payload):
+        if method == "setWebhook":
+            original(token, method, **payload)
+            raise HTTPException(503, "Timeout")
+        return original(token, method, **payload)
+    monkeypatch.setattr(client, "call", broken)
+    with tenant_context(CITY), pytest.raises(HTTPException):
+        service.connect(db, ACTOR, TOKEN)
+    assert db.scalar(select(TelegramIntegration)).bot_id == 11
+    config = db.scalar(select(TelegramConfig))
+    assert config.status == "error" and not config.enabled
+    with tenant_context(OTHER), pytest.raises(HTTPException) as exc:
+        service.connect(db, ACTOR, TOKEN)
+    assert exc.value.status_code == 409
+    monkeypatch.setattr(client, "call", original)
+    with tenant_context(CITY):
+        assert service.connect(db, ACTOR, TOKEN)["status"] == "connected"
+
+def test_failed_disconnect_retains_disabled_ownership(db, monkeypatch):
+    with tenant_context(CITY):
+        service.connect(db, ACTOR, TOKEN)
+        service.set_enabled(db, ACTOR, True)
+    original = client.call
+    def broken(token, method, **payload):
+        if method == "deleteWebhook":
+            raise HTTPException(503, "Timeout")
+        return original(token, method, **payload)
+    monkeypatch.setattr(client, "call", broken)
+    with tenant_context(CITY), pytest.raises(HTTPException):
+        service.disconnect(db, ACTOR)
+    assert db.scalar(select(TelegramIntegration)).bot_id == 11
+    config = db.scalar(select(TelegramConfig))
+    assert not config.enabled and config.status == "error"
+    monkeypatch.setattr(client, "call", original)
+    with tenant_context(CITY):
+        assert not service.disconnect(db, ACTOR)["configured"]
+    assert db.scalar(select(TelegramIntegration)) is None

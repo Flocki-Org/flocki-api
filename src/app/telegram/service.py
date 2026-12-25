@@ -5,11 +5,12 @@ import logging
 import os
 import secrets
 import time
+from threading import Lock
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -28,6 +29,7 @@ ALLOWED_UPDATE_TYPES = frozenset(client.ALLOWED_UPDATES)
 RATE_WINDOW_SECONDS = 10
 RATE_LIMIT = 30
 _rate = {}
+_rate_lock = Lock()
 
 
 def _now():
@@ -68,12 +70,15 @@ def public_status(config: TelegramConfig | None, *, manage: bool) -> dict:
     )
 
 
-def _config(db: Session) -> TelegramConfig | None:
-    return db.scalar(select(TelegramConfig).limit(1))
+def _config(db: Session, *, lock=False) -> TelegramConfig | None:
+    query = select(TelegramConfig).limit(1)
+    if lock:
+        query = query.with_for_update()
+    return db.scalar(query)
 
 
-def _require_config(db: Session) -> TelegramConfig:
-    config = _config(db)
+def _require_config(db: Session, *, lock=False) -> TelegramConfig:
+    config = _config(db, lock=lock)
     if not config or not config.token_encrypted:
         raise HTTPException(409, "Connect Telegram first")
     return config
@@ -150,6 +155,19 @@ def _reopen_if_released(db: Session | None, released: bool) -> Session:
     return session
 
 
+def _discard_pending_updates(db):
+    db.execute(update(TelegramUpdate).where(
+        TelegramUpdate.status.in_(("pending", "processing"))
+    ).values(status="ignored", payload={}, processed_at=_now()))
+
+
+def _lifecycle_lock(db):
+    # Rare management operations only. A transaction lock serialises bot ownership
+    # and webhook changes across API processes and across tenants.
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(4671942502)"))
+
+
 def connect(db: Session, actor, token: str, *, replace_webhook=False, rotate=False):
     _reject_demo()
     token = (token or "").strip()
@@ -158,89 +176,95 @@ def connect(db: Session, actor, token: str, *, replace_webhook=False, rotate=Fal
     tenant = current_tenant()
     if tenant is None:
         raise HTTPException(400, "Tenant is required")
-    config = _config(db)
-    if rotate:
-        if not config or not config.token_encrypted:
-            raise HTTPException(409, "Connect Telegram first")
-    snapshot = None
-    if config:
-        snapshot = dict(
-            integration_id=config.integration_id,
-            bot_id=config.bot_id,
-            enabled=bool(config.enabled),
-            config_version=config.config_version,
-            created_by=config.created_by,
-        )
+    # Validate local encryption before touching an external webhook.
+    encrypted = encrypt_token(token)
+    actor_id = getattr(actor, "id", None)
     db, released = _release_if_request(db)
     try:
         me = _inspect_bot(token)
         bot_id = int(me["id"])
-        if rotate and snapshot and snapshot["bot_id"] and snapshot["bot_id"] != bot_id:
-            raise HTTPException(409, "Rotate the token for the connected bot")
         db = _reopen_if_released(db, released)
+        _lifecycle_lock(db)
+        config = _config(db, lock=True)
+        if rotate and (not config or not config.token_encrypted):
+            raise HTTPException(409, "Connect Telegram first")
+        if config and config.token_encrypted and config.bot_id != bot_id:
+            raise HTTPException(409, "Disconnect the existing bot before connecting a different bot")
         if _bot_taken(db, bot_id, tenant.id):
             raise HTTPException(409, "This Telegram bot is already connected to another church")
-        db, released_again = _release_if_request(db)
-        released = released or released_again
-        integration_id = snapshot["integration_id"] if snapshot and snapshot["integration_id"] else uuid4()
+        # Preserve the same dedupe namespace for a rotation of the same bot only.
+        integration_id = config.integration_id if config and config.bot_id == bot_id else uuid4()
         url = webhook_url(integration_id)
         _foreign_webhook(token, url, replace_webhook)
         secret = secrets.token_urlsafe(32)
-        _register_webhook(token, url, secret)
-    except Exception:
-        if released:
-            try:
-                db = _reopen_if_released(None, True)
-                db.close()
-            except Exception:
-                pass
-        raise
-    db = _reopen_if_released(db, released)
-    try:
-        config = _config(db)
-        previous_bot = config.bot_id if config else None
         now = _now()
         version = (config.config_version + 1) if config else 1
         keep_enabled = bool(rotate and config and config.enabled)
         if config is None:
-            config = TelegramConfig(integration_id=integration_id, created_by=getattr(actor, "id", None),
+            config = TelegramConfig(integration_id=integration_id, created_by=actor_id,
                                     created_at=now)
             db.add(config)
         config.integration_id = integration_id
         config.bot_id = bot_id
         config.bot_username = me.get("username")
         config.bot_display_name = me.get("first_name")
-        config.token_encrypted = encrypt_token(token)
-        config.enabled = keep_enabled
-        config.status = "connected"
-        config.verified_at = now
-        config.webhook_registered_at = now
+        config.token_encrypted = encrypted
+        config.enabled = False
+        config.status = "connecting"
+        config.webhook_registered_at = None
         config.webhook_url = url
         config.last_error = None
         config.config_version = version
-        config.updated_by = getattr(actor, "id", None)
+        config.updated_by = actor_id
         config.updated_at = now
+        _save_registry(db, tenant_id=tenant.id, integration_id=integration_id, bot_id=bot_id,
+                       secret_hash=hash_secret(secret), enabled=False, version=version)
+        from src.app.telegram.linking import invalidate_outstanding
+        invalidate_outstanding(db, reason="reconnect")
+        _discard_pending_updates(db)
+        # Durable reservation before the remote call: a crash cannot leave an
+        # unowned bot or a supposedly healthy configuration with a wrong secret.
         try:
-            _save_registry(db, tenant_id=tenant.id, integration_id=integration_id, bot_id=bot_id,
-                           secret_hash=hash_secret(secret), enabled=keep_enabled, version=version)
-            from src.app.telegram.linking import invalidate_outstanding
-            identity_changed = previous_bot is not None and previous_bot != bot_id
-            invalidate_outstanding(db, reason="bot_identity" if identity_changed else "reconnect",
-                                   drop_links=identity_changed, drop_maps=identity_changed)
             db.commit()
         except IntegrityError:
             db.rollback()
             raise HTTPException(409, "This Telegram bot is already connected to another church") from None
+        _lifecycle_lock(db)
+        config = _config(db, lock=True)
+        if not config or (config.integration_id, config.config_version, config.status) != (integration_id, version, "connecting"):
+            raise HTTPException(409, "Telegram configuration changed; try again")
+        try:
+            _register_webhook(token, url, secret)
+        except Exception:
+            config.status = "error"
+            config.last_error = "Webhook registration failed; reconnect to repair"
+            db.commit()
+            raise HTTPException(503, "Telegram webhook registration failed; reconnect to repair") from None
+        config.enabled = keep_enabled
+        config.status = "connected"
+        config.verified_at = _now()
+        config.webhook_registered_at = _now()
+        config.last_error = None
+        registry = db.get(TelegramIntegration, integration_id)
+        registry.enabled = keep_enabled
+        db.commit()
         return public_status(config, manage=True)
     finally:
-        if released:
-            db.close()
+        if db is not None:
+            if db.in_transaction():
+                db.rollback()
+            if released:
+                db.close()
 
 
 def verify(db: Session, actor):
     _reject_demo()
+    actor_id = getattr(actor, "id", None)
     config = _require_config(db)
+    if not config.webhook_registered_at:
+        raise HTTPException(409, "Reconnect to finish webhook registration")
     blob = config.token_encrypted
+    version = config.config_version
     bot_id = config.bot_id
     expected_url = config.webhook_url or ""
     db, released = _release_if_request(db)
@@ -254,7 +278,10 @@ def verify(db: Session, actor):
         raise
     db = _reopen_if_released(db, released)
     try:
-        config = _require_config(db)
+        _lifecycle_lock(db)
+        config = _require_config(db, lock=True)
+        if config.config_version != version or config.token_encrypted != blob:
+            raise HTTPException(409, "Telegram configuration changed; try again")
         if int(me["id"]) != bot_id:
             raise HTTPException(409, "Connected bot identity changed")
         if (info.get("url") or "") != expected_url:
@@ -267,7 +294,7 @@ def verify(db: Session, actor):
         config.verified_at = _now()
         config.status = "connected"
         config.last_error = None
-        config.updated_by = getattr(actor, "id", None)
+        config.updated_by = actor_id
         db.commit()
         return public_status(config, manage=True)
     finally:
@@ -293,10 +320,11 @@ def send_test(db: Session, chat_id: int):
 
 def set_enabled(db: Session, actor, enabled: bool):
     _reject_demo()
-    config = _require_config(db)
+    _lifecycle_lock(db)
+    config = _require_config(db, lock=True)
     tenant = current_tenant()
     registry = db.scalar(select(TelegramIntegration).where(TelegramIntegration.tenant_id == tenant.id))
-    if enabled and (not registry or not config.webhook_registered_at):
+    if enabled and (not registry or not config.webhook_registered_at or config.status != "connected"):
         raise HTTPException(409, "Verify the Telegram webhook before enabling")
     config.enabled = enabled
     config.updated_by = getattr(actor, "id", None)
@@ -307,59 +335,69 @@ def set_enabled(db: Session, actor, enabled: bool):
     if not enabled:
         from src.app.telegram.linking import invalidate_outstanding
         invalidate_outstanding(db, reason="disable")
+        _discard_pending_updates(db)
     db.commit()
     return public_status(config, manage=True)
 
 
 def disconnect(db: Session, actor):
     _reject_demo()
-    config = _config(db)
+    _lifecycle_lock(db)
+    config = _config(db, lock=True)
     tenant = current_tenant()
-    blob = config.token_encrypted if config else None
-    expected_url = (config.webhook_url or "") if config else ""
-    db, released = _release_if_request(db)
-    remote_error = None
-    if blob:
-        try:
-            info = client.call(decrypt_token(blob), "getWebhookInfo") or {}
-            current = (info.get("url") or "").strip()
-            if current and current == expected_url:
-                client.call(decrypt_token(blob), "deleteWebhook", drop_pending_updates=False)
-            elif current:
-                log.info("Leaving foreign Telegram webhook in place")
-        except HTTPException as exc:
-            remote_error = redact(exc.detail)
-    db = _reopen_if_released(db, released)
-    try:
-        config = _config(db)
-        if remote_error:
-            if config:
-                config.last_error = remote_error[:180]
-                db.commit()
-            raise HTTPException(503, "Telegram webhook could not be removed")
-        registry = db.scalar(select(TelegramIntegration).where(TelegramIntegration.tenant_id == tenant.id))
-        if registry:
-            db.delete(registry)
-        if config:
-            config.token_encrypted = None
-            config.enabled = False
-            config.status = "disconnected"
-            config.bot_id = None
-            config.bot_username = None
-            config.bot_display_name = None
-            config.webhook_url = None
-            config.webhook_registered_at = None
-            config.last_error = None
-            config.updated_by = getattr(actor, "id", None)
-            config.updated_at = _now()
-            config.config_version = (config.config_version or 1) + 1
-        from src.app.telegram.linking import invalidate_outstanding
-        invalidate_outstanding(db, reason="disconnect", drop_links=True, drop_maps=True)
-        db.commit()
+    if not config or not config.token_encrypted:
         return public_status(config, manage=True)
-    finally:
-        if released:
-            db.close()
+    actor_id = getattr(actor, "id", None)
+    blob, expected_url = config.token_encrypted, config.webhook_url or ""
+    registry = db.scalar(select(TelegramIntegration).where(TelegramIntegration.tenant_id == tenant.id))
+    # Pause and retain ownership before the external deletion. If the process
+    # crashes or Telegram times out, the bot is still reserved and the UI
+    # explicitly shows that it needs recovery, not a healthy connection.
+    config.enabled = False
+    config.status = "error"
+    config.last_error = "Disconnect incomplete; retry disconnect or reconnect"
+    config.webhook_registered_at = None
+    config.config_version = (config.config_version or 1) + 1
+    config.updated_by = actor_id
+    version, integration_id = config.config_version, config.integration_id
+    if registry:
+        registry.enabled = False
+        registry.config_version = version
+    from src.app.telegram.linking import invalidate_outstanding
+    invalidate_outstanding(db, reason="disconnect")
+    _discard_pending_updates(db)
+    db.commit()
+    _lifecycle_lock(db)
+    config = _config(db, lock=True)
+    if not config or (config.integration_id, config.config_version) != (integration_id, version):
+        raise HTTPException(409, "Telegram configuration changed; try again")
+    try:
+        info = client.call(decrypt_token(blob), "getWebhookInfo") or {}
+        current = (info.get("url") or "").strip()
+        if current and current == expected_url:
+            client.call(decrypt_token(blob), "deleteWebhook", drop_pending_updates=False)
+        elif current:
+            log.info("Leaving foreign Telegram webhook in place")
+    except HTTPException:
+        db.rollback()
+        raise HTTPException(503, "Telegram webhook could not be removed; retry disconnect") from None
+    registry = db.get(TelegramIntegration, integration_id)
+    if registry:
+        db.delete(registry)
+    config.token_encrypted = None
+    config.enabled = False
+    config.status = "disconnected"
+    config.bot_id = None
+    config.bot_username = None
+    config.bot_display_name = None
+    config.webhook_url = None
+    config.webhook_registered_at = None
+    config.last_error = None
+    config.updated_by = actor_id
+    config.updated_at = _now()
+    invalidate_outstanding(db, reason="disconnect", drop_links=True, drop_maps=True)
+    db.commit()
+    return public_status(config, manage=True)
 
 
 def lookup_integration(integration_id: str):
@@ -389,15 +427,19 @@ def lookup_integration(integration_id: str):
 
 
 def _rate_limited(integration_id) -> bool:
-    now = time.monotonic()
-    key = str(integration_id)
-    stamps = [stamp for stamp in _rate.get(key, []) if now - stamp < RATE_WINDOW_SECONDS]
-    if len(stamps) >= RATE_LIMIT:
+    with _rate_lock:
+        now = time.monotonic()
+        key = str(integration_id)
+        if len(_rate) > 1000:
+            for stale in [k for k, values in _rate.items() if not values or now - values[-1] >= RATE_WINDOW_SECONDS]:
+                _rate.pop(stale, None)
+        stamps = [stamp for stamp in _rate.get(key, []) if now - stamp < RATE_WINDOW_SECONDS]
+        if len(stamps) >= RATE_LIMIT:
+            _rate[key] = stamps
+            return True
+        stamps.append(now)
         _rate[key] = stamps
-        return True
-    stamps.append(now)
-    _rate[key] = stamps
-    return False
+        return False
 
 
 def validate_update(payload: dict) -> dict:
@@ -409,12 +451,66 @@ def validate_update(payload: dict) -> dict:
     return payload
 
 
+def minimal_update(payload):
+    """Keep only supported commands and action fields, not conversations."""
+    update_id = payload["update_id"]
+    def take(obj, keys):
+        return {k: obj[k] for k in keys if k in obj} if isinstance(obj, dict) else {}
+    def chat(obj):
+        return take(obj, ("id", "type", "title", "is_forum"))
+    def sender(obj):
+        return take(obj, ("id", "is_bot", "username", "first_name", "last_name"))
+    message = payload.get("message")
+    if isinstance(message, dict):
+        c = chat(message.get("chat"))
+        text_value = message.get("text")
+        command = text_value.strip().split(None, 1)[0].split("@", 1)[0].lower() if isinstance(text_value, str) and text_value.strip() else ""
+        migration = bool(message.get("migrate_to_chat_id") or message.get("migrate_from_chat_id"))
+        private = c.get("type") == "private" and command in {"/start", "/help", "/status", "/assignments", "/unlink", "/stop"}
+        group = c.get("type") in {"group", "supergroup"} and command == "/map"
+        if migration or private or group:
+            fields = take(message, ("message_id", "message_thread_id", "migrate_to_chat_id", "migrate_from_chat_id"))
+            fields.update(chat=c, **{"from": sender(message.get("from"))})
+            if private or group:
+                # Commands may carry only a bounded invitation, never arbitrary chat text.
+                if command in {"/start", "/map"}:
+                    # Preserve only a syntactically valid one-time token, not
+                    # free text following a bot command.
+                    from src.app.telegram.linking import TOKEN_ALPHABET
+                    bits = text_value.strip().split(None, 1)
+                    token = bits[1].strip() if len(bits) > 1 else ""
+                    fields["text"] = command + (" " + token if 0 < len(token) <= 64 and
+                                                all(c in TOKEN_ALPHABET for c in token) else "")
+                else:
+                    fields["text"] = command
+            return {"update_id": update_id, "message": fields}
+    callback = payload.get("callback_query")
+    if isinstance(callback, dict) and isinstance(callback.get("data"), str):
+        from src.app.telegram.linking import TOKEN_ALPHABET
+        if not (0 < len(callback["data"]) <= 64 and all(c in TOKEN_ALPHABET for c in callback["data"])):
+            return {"update_id": update_id}
+        data = take(callback, ("id", "data"))
+        data["from"] = sender(callback.get("from"))
+        msg = callback.get("message") or {}
+        data["message"] = {**take(msg, ("message_id",)), "chat": chat(msg.get("chat"))}
+        return {"update_id": update_id, "callback_query": data}
+    member = payload.get("my_chat_member")
+    if isinstance(member, dict):
+        new = member.get("new_chat_member") or {}
+        return {"update_id": update_id, "my_chat_member": {
+            "chat": chat(member.get("chat")),
+            "new_chat_member": {**take(new, ("status", "can_send_messages")), "user": sender(new.get("user"))},
+        }}
+    return {"update_id": update_id}
+
+
 def persist_update(db: Session, integration, payload: dict):
     update_id = payload.get("update_id")
     if type(update_id) is not int:
         raise HTTPException(422, "Invalid update")
     tenant = integration["tenant"]
-    allowed = any(key in payload for key in ALLOWED_UPDATE_TYPES)
+    clean = minimal_update(payload)
+    allowed = any(key in clean for key in ALLOWED_UPDATE_TYPES)
     current = _config(db)
     version_ok = bool(current and current.config_version == integration["config_version"]
                       and current.integration_id == integration["id"])
@@ -428,7 +524,9 @@ def persist_update(db: Session, integration, payload: dict):
     if existing:
         return {"ok": True, "duplicate": True}
     db.add(TelegramUpdate(tenant_id=tenant.id, integration_id=integration["id"], update_id=update_id,
-                          payload=payload, status=status))
+                          config_version=integration["config_version"],
+                          payload=clean if enabled else {"update_id": update_id}, status=status,
+                          processed_at=_now() if not enabled else None))
     try:
         db.commit()
     except IntegrityError:

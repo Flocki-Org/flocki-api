@@ -108,7 +108,7 @@ def _callback(engine, token, *, user_id=503, chat_id=503, chat_type="private", u
         },
     }
     with Session(engine) as db:
-        db.add(TelegramUpdate(integration_id=CITY.id, update_id=update_id, payload=payload, status="pending"))
+        db.add(TelegramUpdate(integration_id=CITY.id, config_version=1, update_id=update_id, payload=payload, status="pending"))
         db.commit()
         processor.process_pending(db)
 

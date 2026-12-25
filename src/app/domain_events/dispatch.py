@@ -306,6 +306,8 @@ def authorized_rule(db, job, event):
             case((Rule.target_kind == "email", 0), (Rule.target_kind == "email_group", 1), else_=2),
             (Rule.scope_id.is_(None) & Rule.scope_role_id.is_(None)), Rule.id)
     def covers(rule):
+        if job.target_kind == "telegram_chat":
+            return rule.target_kind in {"telegram_chat", "telegram_both"} and rule.target_id == job.target_id
         if rule.target_kind not in AUDIENCES:
             return True
         if AUDIENCES[rule.target_kind] == "telegram_dm":
@@ -379,6 +381,8 @@ async def claim_delivery(session, *, at=None):
     if not job:
         return None
     token = outbox.stamp_claim(job, at)
+    if job.target_kind == "telegram_chat":
+        job.telegram_destination = None
     event = await session.get(DomainEvent, job.event_id)
     rule = await session.run_sync(authorized_rule, job, event)
     prepared = {"id": job.id, "token": token, "kind": job.target_kind, "send": False}
@@ -423,18 +427,15 @@ async def claim_delivery(session, *, at=None):
             if not account_id or not await session.run_sync(visible_to_recipient, account_id, event):
                 label = "You have a new notification"
             origin = web_origin("FLOCKI_TELEGRAM_WEB_ORIGIN") or web_origin("FLOCKI_SLACK_WEB_ORIGIN")
-            open_link = (origin + access_path(job)) if origin else None
+            open_link = (origin + access_path(job)) if origin and account_id else None
             prepared.update(send=True, transport="telegram", destination=destination,
                             text=notice_text(label=label, open_link=open_link, shared=False,
                                              event_type=event.event_type))
         elif job.target_kind == "telegram_chat":
-            from src.app.telegram.delivery import chat_destination, notice_text, shared_chat_already_sent
+            from src.app.telegram.delivery import chat_destination, notice_text
             destination, reason = await session.run_sync(chat_destination, int(job.target_id), event)
             if not destination:
                 _finish(job, "blocked", at, error=reason or "telegram group mapping is missing")
-                return prepared
-            if await session.run_sync(shared_chat_already_sent, event.id, destination["chat_id"], job.id):
-                _finish(job, "skipped", at, error="telegram destination already covered")
                 return prepared
             make_receipt(job)
             origin = web_origin("FLOCKI_TELEGRAM_WEB_ORIGIN") or web_origin("FLOCKI_SLACK_WEB_ORIGIN")
@@ -502,13 +503,37 @@ async def recheck_delivery(session, claimed, *, at=None):
         else:
             claimed["destination"] = destination
     elif job.target_kind == "telegram_chat":
-        from src.app.telegram.delivery import chat_destination
+        from src.app.telegram.delivery import chat_destination, destination_key
         destination, reason = await session.run_sync(chat_destination, int(job.target_id), event)
         if not destination:
             _finish(job, "blocked", at, error=reason or "telegram group mapping is no longer eligible")
             claimed["send"] = False
         else:
-            claimed["destination"] = destination
+            # The event row serialises reservations for the same actual chat/topic.
+            # Pending rows do not mean the provider received the message.
+            await session.get(DomainEvent, job.event_id, with_for_update=True, populate_existing=True)
+            key = destination_key(destination)
+            other = await session.scalar(select(Delivery.id).where(
+                Delivery.event_id == job.event_id, Delivery.id != job.id,
+                Delivery.target_kind == "telegram_chat", Delivery.telegram_destination == key,
+                Delivery.status == "sent").limit(1))
+            if other is not None:
+                job.telegram_destination = key
+                _finish(job, "skipped", at, error="telegram destination already covered")
+                claimed["send"] = False
+            else:
+                held = await session.scalar(select(Delivery.id).where(
+                    Delivery.event_id == job.event_id, Delivery.id != job.id,
+                    Delivery.target_kind == "telegram_chat", Delivery.telegram_destination == key,
+                    Delivery.status == "pending", Delivery.lease_expires_at > at,
+                    Delivery.claim_token.is_not(None)).limit(1))
+                if held is not None:
+                    job.next_attempt = at + timedelta(seconds=5)
+                    outbox.clear_claim(job)
+                    claimed["send"] = False
+                else:
+                    job.telegram_destination = key
+                    claimed["destination"] = destination
     elif job.target_kind == "slack_dm":
         destination = await session.run_sync(slack_dm_destination, int(job.target_id), event)
         if not destination:
@@ -568,7 +593,7 @@ async def complete_delivery(session, claimed, *, at=None, error=None, provider_m
     elif isinstance(error, TelegramRetry):
         if error.migrate_to and claimed.get("destination"):
             from src.app.telegram.delivery import apply_chat_migration
-            await session.run_sync(apply_chat_migration, claimed["destination"]["chat_id"], error.migrate_to)
+            await session.run_sync(apply_chat_migration, claimed["destination"]["chat_id"], error.migrate_to, claimed["destination"])
         _retry(job, at, error)
         outbox.count("retry")
     elif isinstance(error, (SlackRetry, email_transport.EmailRetry)):
@@ -624,6 +649,10 @@ def _apply_telegram_failure(db, error, destination):
     from src.app.telegram.delivery import mark_chat_removed, mark_unhealthy
     from src.app.telegram.linking import handle_blocked
 
+    from src.app.telegram.models import TelegramConfig
+    config = db.scalar(select(TelegramConfig).limit(1))
+    if not config or (config.bot_id, config.config_version) != (destination.get("bot_id"), destination.get("config_version")):
+        return
     if getattr(error, "unhealthy", False):
         mark_unhealthy(db, str(error))
     if getattr(error, "blocked_user", None):

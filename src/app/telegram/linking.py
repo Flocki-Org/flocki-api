@@ -58,13 +58,14 @@ def _link_for_user(db: Session, telegram_user_id: int) -> TelegramPersonLink | N
 def public_link(link: TelegramPersonLink | None, *, person_id: int) -> dict:
     if link is None or link.state == "revoked":
         return dict(person_id=person_id, linked=False, state="unlinked", telegram_user_id=None,
-                    username=None, notify=None, approval_method=None, approved_at=None)
+                    username=None, display_name=None, notify=None, approval_method=None, approved_at=None)
     return dict(
         person_id=person_id,
         linked=link.state == "active",
         state=link.state,
         telegram_user_id=link.telegram_user_id,
         username=link.username,
+        display_name=link.display_name,
         notify=bool(link.notify),
         approval_method=link.approval_method,
         approved_at=link.approved_at.isoformat() if link.approved_at else None,
@@ -106,13 +107,6 @@ def invite(db: Session, actor, person_id: int) -> dict:
         "deep_link": f"https://t.me/{config.bot_username}?start={token}",
         "expires_at": (now + LINK_TTL).isoformat(),
     }
-
-
-def _slack_verified(db: Session, person_id: int) -> bool:
-    from src.app.slack import State
-
-    row = db.scalar(select(State).where(State.key == f"person-link:{person_id}"))
-    return bool(row and isinstance(row.data, dict) and row.data.get("verified"))
 
 
 def _activate(db: Session, link: TelegramPersonLink, *, method: str, actor=None):
@@ -176,7 +170,7 @@ def invalidate_outstanding(db: Session, *, reason: str, person_id: int | None = 
         TelegramChallenge.consumed_at.is_(None),
         TelegramChallenge.revoked_at.is_(None),
     )
-    interactions = select(TelegramInteraction).where(TelegramInteraction.state == "open")
+    interactions = select(TelegramInteraction).where(TelegramInteraction.state.in_(("open", "used")))
     if person_id is not None:
         challenges = challenges.where(TelegramChallenge.person_id == person_id)
         interactions = interactions.where(TelegramInteraction.person_id == person_id)
@@ -251,7 +245,8 @@ def handle_private_message(db: Session, config: TelegramConfig, message: dict) -
     user_id = int(sender["id"])
     chat_id = int(chat["id"])
     if command == "start":
-        return _start(db, config, user_id, chat_id, sender.get("username"), argument)
+        return _start(db, config, user_id, chat_id, sender.get("username"), argument,
+                      " ".join(str(sender.get(key) or "") for key in ("first_name", "last_name")).strip()[:128])
     link = _link_for_user(db, user_id)
     if command == "help":
         return ("Flocki commands: /status, /assignments, /unlink, /stop. "
@@ -265,7 +260,7 @@ def handle_private_message(db: Session, config: TelegramConfig, message: dict) -
     return None
 
 
-def _start(db: Session, config: TelegramConfig, user_id: int, chat_id: int, username: str | None, token: str) -> str:
+def _start(db: Session, config: TelegramConfig, user_id: int, chat_id: int, username: str | None, token: str, display_name: str = "") -> str:
     if not token:
         return "Open the invitation link from Flocki to connect this Telegram account."
     try:
@@ -294,6 +289,7 @@ def _start(db: Session, config: TelegramConfig, user_id: int, chat_id: int, user
     link.telegram_user_id = user_id
     link.private_chat_id = chat_id
     link.username = username
+    link.display_name = display_name or None
     link.state = "pending"
     link.notify = False
     link.bot_id = config.bot_id
@@ -303,9 +299,6 @@ def _start(db: Session, config: TelegramConfig, user_id: int, chat_id: int, user
     link.approval_method = None
     link.updated_at = now
     _audit(db, person_id, "pending", {"telegram_user_id": user_id})
-    if _slack_verified(db, person_id):
-        _activate(db, link, method="channel")
-        return "Telegram is linked. You can use /status or /assignments."
     return ("Telegram received this invitation. An administrator must approve the link, "
             "or you can confirm it while signed in to Flocki.")
 

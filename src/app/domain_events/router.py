@@ -137,6 +137,34 @@ def dm_member(db, user_id, config=None):
     return member if member and not read_slack(db, "mute:"+str(user_id)).get("value") else None
 
 
+def telegram_person_targets(db, access):
+    from src.app.telegram.models import TelegramPersonLink
+    from src.app.people_flows.service import live
+
+    audience = audience_memberships().subquery()
+    membership = select(audience.c.person_id, audience.c.group_id)
+    stmt = (select(Person.id, Person.first_name, Person.last_name)
+            .join(TelegramPersonLink, TelegramPersonLink.person_id == Person.id)
+            .where(*live, TelegramPersonLink.state == "active", TelegramPersonLink.notify.is_(True)))
+    if not access.admin:
+        membership = membership.where(audience.c.group_id.in_(access.group_ids))
+        stmt = stmt.where(Person.id.in_(membership.with_only_columns(audience.c.person_id)))
+    scopes = defaultdict(set)
+    for person_id, group_id in db.execute(membership):
+        scopes[person_id].add(group_id)
+    return sorted([
+        {"id": str(pid), "label": " ".join(x for x in (first, last) if x) or f"Person {pid}",
+         "scope_ids": sorted(scopes[pid])}
+        for pid, first, last in db.execute(stmt)
+    ], key=lambda option: (option["label"].casefold(), option["id"]))
+
+
+def telegram_group_targets(db, groups):
+    from src.app.telegram.models import TelegramGroupMap
+    ids = set(db.scalars(select(TelegramGroupMap.group_id).where(TelegramGroupMap.state == "active")))
+    return [dict(id=i, label=name) for i, name in groups.items() if i in ids]
+
+
 def dm_targets(db, people):
     config = read_slack(db)
     if not config.get("install"):
@@ -439,6 +467,8 @@ def list_rules(capability_only: bool = False, db=DB, actor=Actor):
         people=people,
         roles=[],
         direct_messages=dm_targets(db, people),
+        telegram_people=telegram_person_targets(db, access),
+        telegram_groups=telegram_group_targets(db, groups),
         channels=channel_targets(db, access, groups),
     )
 

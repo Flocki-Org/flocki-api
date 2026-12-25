@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from sqlalchemy import select
+from hashlib import sha256
 from sqlalchemy.orm import Session
 
 from src.app.domain_events.models import Delivery
@@ -21,7 +22,7 @@ MINIMAL = "You have a new notification"
 def config_ready(db: Session) -> TelegramConfig | None:
     config = db.scalar(select(TelegramConfig).limit(1))
     if (not config or not config.enabled or not config.token_encrypted
-            or config.status in {"disconnected", "error"}):
+            or config.status != "connected"):
         return None
     return config
 
@@ -108,6 +109,8 @@ def dm_destination(db: Session, person_id: int, event) -> tuple[dict | None, str
     config = config_ready(db)
     return {
         "token": config.token_encrypted,
+        "bot_id": config.bot_id,
+        "config_version": config.config_version,
         "chat_id": int(link.private_chat_id),
         "user_id": int(link.telegram_user_id),
         "person_id": person_id,
@@ -131,6 +134,8 @@ def chat_destination(db: Session, group_id: int, event) -> tuple[dict | None, st
     config = config_ready(db)
     return {
         "token": config.token_encrypted,
+        "bot_id": config.bot_id,
+        "config_version": config.config_version,
         "chat_id": int(mapping.chat_id),
         "user_id": None,
         "person_id": None,
@@ -140,18 +145,8 @@ def chat_destination(db: Session, group_id: int, event) -> tuple[dict | None, st
     }, None
 
 
-def shared_chat_already_sent(db: Session, event_id: int, chat_id: int, delivery_id: int) -> bool:
-    rows = db.scalars(select(Delivery).where(
-        Delivery.event_id == event_id,
-        Delivery.target_kind == "telegram_chat",
-        Delivery.id != delivery_id,
-        Delivery.status.in_(("pending", "sent")),
-    ))
-    for row in rows:
-        destination, _ = chat_destination(db, int(row.target_id), type("Event", (), {"event_type": "", "entity_id": 0})())
-        if destination and destination["chat_id"] == chat_id:
-            return True
-    return False
+def destination_key(destination):
+    return sha256(f'{destination.get("bot_id")}:{destination["chat_id"]}:{destination.get("thread_id") or 0}'.encode()).hexdigest()
 
 
 def notice_text(*, label: str, open_link: str | None, shared: bool, event_type: str) -> str:
@@ -172,9 +167,13 @@ def mark_unhealthy(db: Session, error: str):
     config.last_error = (error or "Telegram credentials were rejected")[:180]
 
 
-def apply_chat_migration(db: Session, chat_id: int, new_chat_id: int):
+def apply_chat_migration(db: Session, chat_id: int, new_chat_id: int, destination=None):
     from src.app.telegram.service import _now
 
+    if destination is not None:
+        config = db.scalar(select(TelegramConfig).limit(1))
+        if not config or (config.bot_id, config.config_version) != (destination.get("bot_id"), destination.get("config_version")):
+            return
     for mapping in db.scalars(select(TelegramGroupMap).where(TelegramGroupMap.chat_id == int(chat_id))):
         mapping.chat_id = int(new_chat_id)
         mapping.updated_at = _now()

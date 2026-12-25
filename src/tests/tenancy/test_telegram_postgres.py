@@ -320,3 +320,92 @@ def test_concurrent_challenge_consumption_allows_only_one_winner(pg_engine):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _: attempt(), range(2)))
     assert sorted(results) == ["lost", "won"]
+
+
+def test_concurrent_bot_ownership_is_reserved_before_webhook(pg_engine, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Lock
+    from types import SimpleNamespace
+    from cryptography.fernet import Fernet
+    from fastapi import HTTPException
+    from src.app.telegram import client, service
+
+    monkeypatch.setenv("FLOCKI_TELEGRAM_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("FLOCKI_DEV_API_ORIGIN", "https://flocki.test")
+    with pg_engine.begin() as conn:
+        conn.execute(text("DELETE FROM telegram_config"))
+        conn.execute(text("DELETE FROM telegram_integrations"))
+    barrier = Barrier(2)
+    guard = Lock()
+    remote = {"url": "", "sets": 0}
+    def fake(token, method, **payload):
+        if method == "getMe":
+            barrier.wait(timeout=10)
+            return {"id": 998811, "is_bot": True, "username": "testbot"}
+        with guard:
+            if method == "getWebhookInfo":
+                return {"url": remote["url"]}
+            if method == "setWebhook":
+                remote["url"] = payload["url"]
+                remote["sets"] += 1
+                return True
+        raise AssertionError(method)
+    monkeypatch.setattr(client, "call", fake)
+    def connect(tenant):
+        with tenant_context(tenant), Session(pg_engine) as db:
+            bind_request_session(db)
+            try:
+                return service.connect(db, SimpleNamespace(id=1), "998811:fixturexxxxxxxxxxxxxxxxxxxxxxxx")
+            except HTTPException as exc:
+                return exc.status_code
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(connect, (_city(), _other())))
+    assert 409 in outcomes
+    assert len([result for result in outcomes if isinstance(result, dict)]) == 1
+    assert remote["sets"] == 1
+    with pg_engine.connect() as conn:
+        registry = conn.execute(text("SELECT id, bot_id FROM telegram_integrations")).one()
+        assert registry.bot_id == 998811
+        assert remote["url"].endswith(str(registry.id))
+
+
+def test_mapping_preflight_claim_releases_database_and_is_not_reprocessed(pg_engine, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from src.app.telegram import mapping, processor
+    city = _city()
+    with tenant_context(city), Session(pg_engine) as db:
+        bind_request_session(db)
+        db.execute(text("DELETE FROM telegram_updates"))
+        db.execute(text("DELETE FROM telegram_config"))
+        db.add(TelegramConfig(integration_id=city.id, bot_id=11, token_encrypted="cipher",
+                              enabled=True, status="connected", config_version=2))
+        db.add(TelegramUpdate(integration_id=city.id, config_version=2, update_id=202,
+                              payload={"message": {"text": "/map token", "chat": {"id": -100, "type": "group"},
+                                                   "from": {"id": 5}}}, status="pending"))
+        db.commit()
+    entered, release = Event(), Event()
+    calls = []
+    def verify(*args):
+        calls.append(args)
+        entered.set()
+        assert release.wait(10)
+    monkeypatch.setattr(mapping, "_verify_admin_and_bot", verify)
+    monkeypatch.setattr(processor, "_reply", lambda *_: None)
+    def process():
+        with tenant_context(city), Session(pg_engine) as db:
+            bind_request_session(db)
+            return processor.process_pending(db)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(process)
+        assert entered.wait(10)
+        try:
+            assert pool.submit(process).result(timeout=5) == 0
+        finally:
+            release.set()
+        assert first.result(timeout=10) == 1
+    assert len(calls) == 1
+    with tenant_context(city), Session(pg_engine) as db:
+        bind_request_session(db)
+        row = db.scalar(select(TelegramUpdate))
+        assert row.status == "processed" and row.payload == {}
