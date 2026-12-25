@@ -112,8 +112,9 @@ class TenantGatewayMiddleware:
             await _send(send, 404, b'{"detail":"Not found"}')
             return
 
-        # Telegram resolves the church from the opaque integration id, never
-        # from X-Flocki-Tenant or the update payload.
+        # Telegram resolves the church from the opaque integration id. The
+        # router also checks the authenticated gateway's host-derived slug
+        # against that registry row; payload tenant fields are never trusted.
         if method == "POST" and path.startswith("/webhooks/telegram/"):
             integration_id = path[len("/webhooks/telegram/"):]
             try:

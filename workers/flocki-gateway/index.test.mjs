@@ -167,3 +167,46 @@ test('demo inspect and hard reset are exact apex-only operator routes', async ()
   }
   assert.equal((await worker.fetch(new Request('https://flocki.cloud/api/platform/demo/unknown',opts()),env)).status,404);
 });
+
+test('Telegram webhook is tenant-specific and preserves only authenticated forwarding headers', async () => {
+  const path = '/api/webhooks/telegram/12345678-1234-1234-1234-123456789abc';
+  const opts = () => ({ method: 'POST', body: '{"update_id":42}', headers: {
+    'Content-Type': 'application/json', 'X-Flocki-Tenant': 'spoofed',
+    'X-Flocki-Gateway-Secret': 'wrong', 'X-Telegram-Bot-Api-Secret-Token': 'fixture',
+    'Cookie': 'private=1', 'Authorization': 'Bearer client-token',
+  }});
+  for (const tenant of ['citychurch', 'midrandchapel']) {
+    const result = await hit(tenant, path, opts());
+    const { url, init } = calls.at(-1), headers = new Headers(init.headers);
+    assert.equal(url, 'https://flocki-api.onrender.com' + path.slice(4));
+    assert.equal(headers.get('x-flocki-tenant'), tenant);
+    assert.equal(headers.get('x-flocki-gateway-secret'), env.FLOCKI_GATEWAY_SECRET);
+    assert.equal(headers.get('x-telegram-bot-api-secret-token'), 'fixture');
+    assert.equal(headers.get('cookie'), null);
+    assert.equal(headers.get('authorization'), null);
+    assert.equal(init.redirect, 'manual');
+    assert.equal(await new Response(init.body).text(), '{"update_id":42}');
+    assert.equal(result.headers.get('set-cookie'), null);
+    assert.equal(result.headers.get('cache-control'), 'no-store');
+  }
+  const before = calls.length;
+  assert.equal((await hit('citychurch', path + '?foo=bar', opts())).status, 404);
+  assert.equal((await hit('citychurch', path + '/', opts())).status, 404);
+  assert.equal((await hit('citychurch', path)).status, 404);
+  assert.equal((await hit('citychurch', path, opts(), {})).status, 503);
+  assert.equal((await hit('admin', path, opts())).status, 404);
+  assert.equal((await worker.fetch(new Request('https://flocki.cloud' + path, opts()), env)).status, 404);
+  assert.equal((await hit('citychurch', path, {method:'POST',body:'x'.repeat(262145)})).status, 413);
+  assert.equal(calls.length, before);
+});
+
+test('Telegram refuses upstream redirects rather than forwarding the webhook secret', async () => {
+  const prior = globalThis.fetch;
+  const path = '/api/webhooks/telegram/12345678-1234-1234-1234-123456789abc';
+  globalThis.fetch = async () => new Response(null, {status: 307, headers: {Location: 'https://elsewhere.example'}});
+  try {
+    const result = await hit('citychurch', path, {method:'POST',body:'{}'});
+    assert.equal(result.status, 502);
+    assert.equal(result.headers.get('location'), null);
+  } finally { globalThis.fetch = prior; }
+});
