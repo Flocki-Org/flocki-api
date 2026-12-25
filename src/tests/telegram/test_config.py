@@ -254,3 +254,21 @@ def test_failed_disconnect_retains_disabled_ownership(db, monkeypatch):
     with tenant_context(CITY):
         assert not service.disconnect(db, ACTOR)["configured"]
     assert db.scalar(select(TelegramIntegration)) is None
+
+def test_ingress_resolved_before_disable_does_not_run_after_reenable(db):
+    with tenant_context(CITY):
+        service.connect(db, ACTOR, TOKEN)
+        service.set_enabled(db, ACTOR, True)
+        row = db.scalar(select(TelegramIntegration))
+        before_pause = {
+            "id": row.id, "tenant": CITY, "secret_hash": row.secret_hash,
+            "enabled": True, "config_version": row.config_version, "bot_id": row.bot_id,
+        }
+        service.set_enabled(db, ACTOR, False)
+        service.set_enabled(db, ACTOR, True)
+        service.accept_update(before_pause, db.fake.secret, {
+            "update_id": 84, "message": {"chat": {"type": "private", "id": 5},
+                                         "from": {"id": 5}, "text": "/status"},
+        }, db)
+        update = db.scalar(select(TelegramUpdate))
+        assert update.status == "ignored" and "message" not in update.payload

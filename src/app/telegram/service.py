@@ -326,11 +326,16 @@ def set_enabled(db: Session, actor, enabled: bool):
     registry = db.scalar(select(TelegramIntegration).where(TelegramIntegration.tenant_id == tenant.id))
     if enabled and (not registry or not config.webhook_registered_at or config.status != "connected"):
         raise HTTPException(409, "Verify the Telegram webhook before enabling")
+    # Fence ingress that resolved the registry before a pause, even if it
+    # arrives after the integration has already been re-enabled.
+    if not enabled and config.enabled:
+        config.config_version += 1
     config.enabled = enabled
     config.updated_by = getattr(actor, "id", None)
     config.updated_at = _now()
     if registry:
         registry.enabled = enabled
+        registry.config_version = config.config_version
         registry.updated_at = _now()
     if not enabled:
         from src.app.telegram.linking import invalidate_outstanding
@@ -511,7 +516,7 @@ def persist_update(db: Session, integration, payload: dict):
     tenant = integration["tenant"]
     clean = minimal_update(payload)
     allowed = any(key in clean for key in ALLOWED_UPDATE_TYPES)
-    current = _config(db)
+    current = _config(db, lock=True)
     version_ok = bool(current and current.config_version == integration["config_version"]
                       and current.integration_id == integration["id"])
     enabled = bool(integration["enabled"] and current and current.enabled and version_ok
