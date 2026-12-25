@@ -377,3 +377,36 @@ def test_email_team_opt_out_only_removes_that_route(client_and_session, monkeypa
         db.commit()
         event.created_at = now()
         assert authorized_rule(db, job, event).target_kind == "email"
+
+
+def test_admin_replay_cannot_resend_a_successful_delivery(client_and_session, monkeypatch):
+    from src.app.domain_events.models import Delivery, DomainEvent
+    from src.app.notifications.models import now
+
+    client, session = client_and_session
+    monkeypatch.setattr("src.app.domain_events.dispatch.slack_destination", lambda *_: ({"enabled": True}, None))
+    monkeypatch.setattr("src.app.domain_events.router.may_dispatch_rule", lambda *_: True)
+    with next(session()) as db:
+        stamp = now()
+        event = DomainEvent(event_type="person.created", entity_id=1, created_at=stamp, dispatched_at=stamp)
+        db.add(event)
+        db.flush()
+        sent = Delivery(event_id=event.id, target_kind="person", target_id="1", status="sent")
+        failed = Delivery(event_id=event.id, target_kind="channel", target_id="C_WELCOME", status="failed")
+        db.add_all([
+            Rule(event_type="person.created", target_kind="person", target_id="1", enabled=True, created_by=1,
+                 updated_at=stamp),
+            Rule(event_type="person.created", target_kind="channel", target_id="C_WELCOME", enabled=True, created_by=1,
+                 updated_at=stamp),
+            sent, failed,
+        ])
+        db.commit()
+        sent_id, failed_id = sent.id, failed.id
+    assert client.post(f"{PATH}/deliveries/{sent_id}/replay", headers=ADMIN).status_code == 409
+    assert client.post(f"{PATH}/deliveries/{failed_id}/replay", headers=LEADER).status_code == 403
+    replayed = client.post(f"{PATH}/deliveries/{failed_id}/replay", headers=ADMIN)
+    assert replayed.status_code == 200
+    assert replayed.json() == {"id": failed_id, "status": "pending"}
+    with next(session()) as db:
+        assert db.get(Delivery, sent_id).status == "sent"
+        assert db.get(Delivery, failed_id).status == "pending"

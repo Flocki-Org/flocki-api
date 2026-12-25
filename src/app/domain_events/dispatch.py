@@ -25,7 +25,18 @@ SEND_BATCH = 20
 MAX_ATTEMPTS = outbox.MAX_ATTEMPTS
 RETRY_SECONDS = outbox.RETRY_BASE_SECONDS
 LEASE_SECONDS = outbox.LEASE_SECONDS
+# Dispatcher pool size is 1; keep tenant and provider work sequential.
+TENANT_CONCURRENCY = 1
+EXTERNAL_CONCURRENCY = 1
 AUDIENCES = {"email_group": "email", "group": "person", "slack_dm_group": "slack_dm"}
+# Delivery.target_kind encodes provider and purpose:
+# person=inbox, email=email, slack_dm=Slack DM, channel=Slack channel.
+DELIVERY_PURPOSES = {
+    "person": ("inbox", "inbox"),
+    "email": ("email", "email"),
+    "slack_dm": ("slack", "direct_message"),
+    "channel": ("slack", "channel"),
+}
 
 
 def make_engine(url):
@@ -244,6 +255,8 @@ async def fan_out_one(session):
             if resume is None:
                 event.rule_cursor = rule.id
             # Bound each transaction to at most one page of group recipients.
+            # Cursors and inserts commit together, so a crash resumes without
+            # dropping a page. Unique keys make a repeated page a no-op.
             break
         add_targets(rule, rule.target_kind, [rule.target_id])
         event.rule_cursor = rule.id
@@ -256,6 +269,7 @@ async def fan_out_one(session):
         if session.get_bind().dialect.name != "sqlite" or "tenant_id" in Delivery.__table__.c:
             conflict = [Delivery.tenant_id, *conflict]
         await session.execute(insert(Delivery).values(rows).on_conflict_do_nothing(index_elements=conflict))
+        outbox.count("fan_out", len(rows))
     return True
 
 
@@ -453,6 +467,7 @@ async def complete_delivery(session, claimed, *, at=None, error=None, provider_m
         return False
     if error is None:
         _finish(job, "sent", at, provider_message_id=provider_message_id)
+        outbox.count("sent")
         return True
     from src.app.domain_events.slack_transport import SlackBlocked, SlackRetry
 
@@ -461,11 +476,14 @@ async def complete_delivery(session, claimed, *, at=None, error=None, provider_m
         await session.run_sync(release, claimed["reserved"])
     if isinstance(error, (SlackBlocked, email_transport.EmailBlocked)):
         _finish(job, "blocked", at, error=error)
+        outbox.count("blocked")
     elif isinstance(error, (SlackRetry, email_transport.EmailRetry)):
         _retry(job, at, error)
+        outbox.count("retry")
     else:
         _retry(job, at, email_transport.EmailRetry(uncertain=True))
         job.last_error = outbox.sanitise_error(error)
+        outbox.count("uncertain")
     return True
 
 
@@ -508,7 +526,43 @@ async def deliver_due(sessions, *, at=None):
     return True
 
 
+REPLAYABLE = {"failed", "blocked", "obsolete"}
+
+
+def replay_delivery_now(db, delivery_id, *, at=None):
+    """Requeue one unsuccessful delivery. Successful sends stay sent."""
+    at = at or now()
+    job = db.get(Delivery, delivery_id, with_for_update=True)
+    if not job or job.status not in REPLAYABLE:
+        return False
+    event = db.get(DomainEvent, job.event_id)
+    if not event or event.event_type not in CATALOG or event.dispatched_at is None:
+        return False
+    rule = authorized_rule(db, job, event)
+    if not rule:
+        return False
+    if job.target_kind == "channel" and not slack_destination(db, rule.scope_id, job.target_id):
+        return False
+    if job.target_kind == "slack_dm" and not slack_dm_destination(db, int(job.target_id), event):
+        return False
+    if job.target_kind == "email" and (not email_transport.provider() or not email_origin()):
+        return False
+    job.status = "pending"
+    job.outcome = outbox.OUTCOME_TRANSIENT
+    job.next_attempt = at
+    job.last_error = None
+    job.updated_at = at
+    outbox.clear_claim(job)
+    outbox.count("replay")
+    return True
+
+
+async def replay_delivery(session, delivery_id, *, at=None):
+    return await session.run_sync(replay_delivery_now, delivery_id, at=at)
+
+
 async def prune(session):
+    """Drop inbox pointers after 30 days. Keep events and deliveries for dedupe and audit."""
     ids = list(await session.scalars(select(DomainEvent.id).where(
         DomainEvent.dispatched_at < now() - timedelta(days=30),
         ~exists().where(Delivery.event_id == DomainEvent.id, Delivery.status == "pending"))
@@ -519,9 +573,7 @@ async def prune(session):
             select(Delivery.id).where(Delivery.event_id.in_(ids)))))
         await session.execute(delete(Notice).where(Notice.target_type == "domain_access_request", Notice.target_id.in_(
             select(AccessRequest.id).where(AccessRequest.event_id.in_(ids)))))
-        await session.execute(delete(AccessRequest).where(AccessRequest.event_id.in_(ids)))
-        await session.execute(delete(Delivery).where(Delivery.event_id.in_(ids)))
-        await session.execute(delete(DomainEvent).where(DomainEvent.id.in_(ids)))
+        outbox.count("prune", len(ids))
 
 
 async def run(stop, engine):
@@ -535,7 +587,8 @@ async def run(stop, engine):
                 from src.app.tenancy.context import tenant_context
                 from src.app.tenancy.workers import list_active_tenants
 
-                for tenant in await asyncio.to_thread(list_active_tenants):
+                tenants = outbox.rotate_tenants(await asyncio.to_thread(list_active_tenants))
+                for tenant in tenants:
                     if stop.is_set():
                         break
                     try:
@@ -566,6 +619,8 @@ async def run(stop, engine):
             except Exception as exc:
                 # Don't log payloads, credentials or private event details.
                 log.error("Domain notification dispatcher paused until next poll (%s)", type(exc).__name__)
+            else:
+                log.info("Domain dispatcher counters %s", outbox.snapshot())
             try:
                 await asyncio.wait_for(stop.wait(), POLL_SECONDS)
             except TimeoutError:

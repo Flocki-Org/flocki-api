@@ -381,3 +381,161 @@ def test_flow_transition_shares_delivery_keys_across_step_and_general_rules(data
         await engine.dispose()
 
     asyncio.run(verify())
+
+
+def test_crash_between_fanout_pages_resumes_without_duplicates(database, monkeypatch):
+    from src.app.domain_events import router
+
+    members = [1, 2, 3, 4, 5]
+
+    def eligible(db, rule, *, after, limit):
+        return [u for u in members if u > after][:limit]
+
+    monkeypatch.setattr(router, "may_dispatch_rule", lambda *_: True)
+    monkeypatch.setattr(router, "recipient_user_ids", eligible)
+    monkeypatch.setattr(dispatch, "RULE_BATCH", 2)
+
+    async def verify():
+        engine = dispatch.make_engine(database.url)
+        sessions = async_sessionmaker(engine)
+        with Session(database) as db:
+            db.add(Rule(event_type="person.created", target_kind="group", target_id="7", enabled=True))
+            db.flush()
+            publish(db, "person.created", entity_id=1)
+            db.commit()
+        async with sessions.begin() as db:
+            assert await dispatch.fan_out_one(db)
+        async with sessions() as db:
+            event = await db.scalar(select(DomainEvent))
+            rows = list(await db.scalars(select(Delivery).order_by(Delivery.target_id)))
+            assert event.dispatched_at is None
+            assert [row.target_id for row in rows] == ["1", "2"]
+            assert await dispatch.claim_delivery(db) is None
+        # Crash after the first page. Resume from the stored cursor.
+        for _ in range(6):
+            async with sessions.begin() as db:
+                if not await dispatch.fan_out_one(db):
+                    break
+        async with sessions() as db:
+            event = await db.scalar(select(DomainEvent))
+            rows = list(await db.scalars(select(Delivery).order_by(Delivery.target_id)))
+            assert event.dispatched_at is not None
+            assert [row.target_id for row in rows] == ["1", "2", "3", "4", "5"]
+        await engine.dispose()
+
+    asyncio.run(verify())
+
+
+def test_two_purposes_to_the_same_destination_stay_distinct(database, monkeypatch):
+    from src.app.domain_events import router
+
+    monkeypatch.setattr(router, "may_dispatch_rule", lambda *_: True)
+
+    async def verify():
+        engine = dispatch.make_engine(database.url)
+        sessions = async_sessionmaker(engine)
+        with Session(database) as db:
+            db.add_all([
+                Rule(event_type="person.created", target_kind="person", target_id="1", enabled=True),
+                Rule(event_type="person.created", target_kind="slack_dm", target_id="1", enabled=True),
+                Rule(event_type="person.created", target_kind="email", target_id="1", enabled=True),
+            ])
+            db.flush()
+            publish(db, "person.created", entity_id=1)
+            db.commit()
+        async with sessions.begin() as db:
+            assert await dispatch.fan_out_one(db)
+        async with sessions() as db:
+            rows = list(await db.scalars(select(Delivery).order_by(Delivery.target_kind)))
+            assert {(row.target_kind, row.target_id) for row in rows} == {
+                ("email", "1"), ("person", "1"), ("slack_dm", "1"),
+            }
+            purposes = {dispatch.DELIVERY_PURPOSES[row.target_kind] for row in rows}
+            assert purposes == {("email", "email"), ("inbox", "inbox"), ("slack", "direct_message")}
+        await engine.dispose()
+
+    asyncio.run(verify())
+
+
+def test_replay_refuses_sent_deliveries_and_revoked_destinations(database, monkeypatch):
+    from src.app.domain_events import router
+
+    monkeypatch.setattr(router, "may_dispatch_rule", lambda *_: True)
+    monkeypatch.setattr(dispatch, "slack_destination", lambda *_: ({"enabled": True}, None))
+
+    async def verify():
+        engine = dispatch.make_engine(database.url)
+        sessions = async_sessionmaker(engine)
+        stamp = now()
+        with Session(database) as db:
+            db.add(Rule(event_type="person.created", target_kind="channel", target_id="C123", enabled=True,
+                        updated_at=stamp-timedelta(seconds=1)))
+            db.flush()
+            event = DomainEvent(event_type="person.created", entity_id=1, created_at=stamp, dispatched_at=stamp)
+            db.add(event)
+            db.flush()
+            sent = Delivery(event_id=event.id, target_kind="channel", target_id="C123", status="sent")
+            failed = Delivery(event_id=event.id, target_kind="channel", target_id="C999", status="failed")
+            db.add_all([sent, failed])
+            db.commit()
+            sent_id, failed_id = sent.id, failed.id
+        async with sessions.begin() as db:
+            assert not await dispatch.replay_delivery(db, sent_id)
+            row = await db.get(Delivery, sent_id)
+            assert row.status == "sent"
+        monkeypatch.setattr(dispatch, "slack_destination", lambda *_: None)
+        async with sessions.begin() as db:
+            assert not await dispatch.replay_delivery(db, failed_id)
+            row = await db.get(Delivery, failed_id)
+            assert row.status == "failed"
+        monkeypatch.setattr(dispatch, "slack_destination", lambda *_: ({"enabled": True}, None))
+        monkeypatch.setattr(router, "may_dispatch_rule", lambda *_: True)
+        with Session(database) as db:
+            db.add(Rule(event_type="person.created", target_kind="channel", target_id="C999", enabled=True,
+                        updated_at=stamp-timedelta(seconds=1)))
+            db.commit()
+        async with sessions.begin() as db:
+            assert await dispatch.replay_delivery(db, failed_id)
+            row = await db.get(Delivery, failed_id)
+            assert row.status == "pending"
+        await engine.dispose()
+
+    asyncio.run(verify())
+
+
+def test_prune_keeps_events_and_deliveries(database):
+    stamp = now() - timedelta(days=31)
+
+    async def verify():
+        engine = dispatch.make_engine(database.url)
+        sessions = async_sessionmaker(engine)
+        with Session(database) as db:
+            event = DomainEvent(event_type="person.created", entity_id=1, created_at=stamp, dispatched_at=stamp)
+            db.add(event)
+            db.flush()
+            delivery = Delivery(event_id=event.id, target_kind="person", target_id="1", status="sent")
+            db.add(delivery)
+            db.flush()
+            db.add(Notice(user_id=1, section="activity", kind="domain_activity",
+                          target_id=delivery.id, target_type="domain_delivery"))
+            db.commit()
+            event_id, delivery_id = event.id, delivery.id
+        async with sessions.begin() as db:
+            await dispatch.prune(db)
+        async with sessions() as db:
+            assert await db.get(DomainEvent, event_id) is not None
+            assert await db.get(Delivery, delivery_id) is not None
+            assert await db.scalar(select(Notice)) is None
+        await engine.dispose()
+
+    asyncio.run(verify())
+
+
+def test_processor_limits_and_standalone_entrypoint():
+    from src.app.domain_events import worker
+
+    assert dispatch.TENANT_CONCURRENCY == 1
+    assert dispatch.EXTERNAL_CONCURRENCY == 1
+    assert callable(worker.run)
+    assert "python -m src.app.domain_events.worker" in worker.__doc__
+    assert "sleep" in worker.__doc__.lower()

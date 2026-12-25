@@ -6,13 +6,14 @@ from cryptography.fernet import Fernet
 from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
 from src.app import slack
 
 
 @pytest.fixture
 def setup(monkeypatch):
-    engine = create_engine("sqlite://")
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     for table in (slack.Person.__table__, slack.User.__table__, slack.State.__table__):
         table.create(engine)
     monkeypatch.setenv("FLOCKI_SLACK_KEY", Fernet.generate_key().decode())
@@ -22,9 +23,18 @@ def setup(monkeypatch):
     slack_users = []
     monkeypatch.setattr(slack, "has", lambda _db, actor, perm: actor.admin and perm == "integrations.manage")
     monkeypatch.setattr(slack, "pages", lambda *_a, **_kw: iter(slack_users))
-    with Session(engine) as db:
+    db = Session(engine)
+    try:
         yield db, SimpleNamespace(id=99, admin=True), slack_users
-    engine.dispose()
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def reopen(db):
+    bind = db.get_bind()
+    db.close()
+    return Session(bind=bind)
 
 
 def local(db, uid, email, **options):
@@ -66,10 +76,12 @@ def test_email_preview_excludes_conflicts_and_only_commits_selected_pairs(setup)
                   member("UI", "invited@example.com"), member("UA", "archive@example.com"),
                   {**member("UX", "wrong-workspace@example.com"), "team_id": "TOTHER"}])
     preview = slack.preview_email_matches(db, admin)
+    db = reopen(db)
     assert [m["uid"] for m in preview] == [1, 2]
     assert "@example.com" not in str(preview)
     assert slack.links(db, slack.read(db)) == {}
     assert slack.apply_email_matches(slack.EmailMatchSelection(proofs=[preview[0]["proof"]]), db, admin) == {"linked": 1}
+    db = reopen(db)
     assert slack.links(db, slack.read(db)) == {1: "U1"}
     assert slack.read(db, "link:1")["verified_by"] == admin.id
     assert slack.read(db, "link:8")["member"] == "UP"
@@ -83,12 +95,14 @@ def test_email_apply_rechecks_all_pairs_and_permissions(setup):
     db.commit()
     users.extend([member("U1", "one@example.com"), member("U2", "two@example.com")])
     choices = slack.EmailMatchSelection(proofs=[m["proof"] for m in slack.preview_email_matches(db, admin)])
+    db = reopen(db)
     with pytest.raises(HTTPException) as denied:
         slack.apply_email_matches(choices, db, SimpleNamespace(id=100, admin=False))
     assert denied.value.status_code == 403
     users[1]["profile"]["email"] = "new@example.com"
     with pytest.raises(HTTPException) as conflict:
         slack.apply_email_matches(choices, db, admin)
+    db = reopen(db)
     assert conflict.value.status_code == 409
     assert slack.links(db, slack.read(db)) == {}
     install(db, email=False)
@@ -121,10 +135,12 @@ def test_reconnect_keeps_existing_links_and_rejects_the_wrong_workspace(setup, m
     if changed:
         with pytest.raises(HTTPException):
             slack.change("authorize", payload, db, actor)
+        db = reopen(db)
         assert slack.read(db)["token"] == "old"
         assert not slack.email_matching(slack.read(db))
     else:
         slack.change("authorize", payload, db, actor)
+        db = reopen(db)
         c = slack.read(db)
         assert slack.email_matching(c)
         assert Fernet(slack.setting("KEY")).decrypt(c["token"].encode()) == b"authorized-token"
@@ -143,10 +159,13 @@ def test_unique_profile_only_match_is_reviewed_and_does_not_grant_account_access
     db.commit()
     users.extend([member("U12", "PROFILE@example.org"), member("U13", "shared@example.org")])
     match, = slack.preview_email_matches(db, admin)
+    db = reopen(db)
     assert match["person_id"] == 12 and "uid" not in match
     slack.apply_email_matches(slack.EmailMatchSelection(proofs=[match["proof"]]), db, admin)
+    db = reopen(db)
     assert slack.links(db, slack.read(db)) == {}
     assert slack.read(db, "person-link:12")["member"] == "U12"
     assert slack.preview_email_matches(db, admin) == []
+    db = reopen(db)
     slack.change("unlink-profile", {"person_id": 12}, db, admin)
     assert slack.read(db, "person-link:12") == {}

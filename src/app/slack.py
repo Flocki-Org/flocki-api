@@ -166,30 +166,36 @@ def profile_links(db, config):
     return result
 
 
-def email_matches(db, c):
-    check(c and email_matching(c), "Reconnect Slack to approve email matching", 409)
+def snapshot_email_directory(db):
     users = defaultdict(list)
-    members = defaultdict(list)
     for u in db.scalars(select(User).where(
         User.enabled.is_(True), User.password.is_not(None), User.password != "",
         or_(User.person_id.is_(None), User.person_id.in_(select(Person.id).where(*live))),
     )):
         if email := normalized_email(u.email):
-            users[email].append(u)
-    # Profile-only links confer no login, channel membership or task permissions.
+            users[email].append({"id": u.id, "label": label(u)})
     profiles = defaultdict(list)
     for person in db.scalars(select(Person).where(
         *live, ~Person.id.in_(select(User.person_id).where(User.person_id.is_not(None))),
     )):
         if email := normalized_email(person.email):
-            profiles[email].append(person)
-    for member in slack_members(db, c):
+            profiles[email].append({"id": person.id, "label": label(person)})
+    existing = [dict(row.data) for row in link_states(db)]
+    return {"users": users, "profiles": profiles, "existing": existing}
+
+
+def match_email_directory(c, local, slack_directory):
+    check(c and email_matching(c), "Reconnect Slack to approve email matching", 409)
+    users = local["users"]
+    profiles = local["profiles"]
+    members = defaultdict(list)
+    for member in slack_directory:
         email = normalized_email((member.get("profile") or {}).get("email"))
         if email and member.get("id"):
             members[email].append(member)
-    existing = [row.data for row in link_states(db)
-                if row.data.get("install") == c["install"] and
-                (row.data.get("verified") or row.data.get("expires", 0) > time.time())]
+    existing = [row for row in local["existing"]
+                if row.get("install") == c["install"] and
+                (row.get("verified") or row.get("expires", 0) > time.time())]
     occupied_users = {row.get("uid") for row in existing}
     occupied_members = {row.get("member") for row in existing}
     occupied_people = {row.get("person_id") for row in existing}
@@ -198,25 +204,29 @@ def email_matches(db, c):
         if len(profiles[email]) != 1 or len(members[email]) != 1 or email in users:
             continue
         person, member = profiles[email][0], members[email][0]
-        if person.id in occupied_people or member["id"] in occupied_members:
+        if person["id"] in occupied_people or member["id"] in occupied_members:
             continue
         proof = hmac.new(setting("KEY").encode(), json.dumps(
-            [c["install"], "person", person.id, member["id"], email]).encode(), hashlib.sha256).hexdigest()
-        matches.append(dict(person_id=person.id, member=member["id"], person=label(person),
+            [c["install"], "person", person["id"], member["id"], email]).encode(), hashlib.sha256).hexdigest()
+        matches.append(dict(person_id=person["id"], member=member["id"], person=person["label"],
                             slack_name=member.get("real_name") or member.get("name") or member["id"],
                             proof=proof))
     for email in users.keys() & members.keys():
         if len(users[email]) != 1 or len(members[email]) != 1 or email in profiles:
             continue
         user, member = users[email][0], members[email][0]
-        if user.id in occupied_users or member["id"] in occupied_members:
+        if user["id"] in occupied_users or member["id"] in occupied_members:
             continue
         proof = hmac.new(setting("KEY").encode(), json.dumps(
-            [c["install"], user.id, member["id"], email]).encode(), hashlib.sha256).hexdigest()
-        matches.append(dict(uid=user.id, member=member["id"], person=label(user),
+            [c["install"], user["id"], member["id"], email]).encode(), hashlib.sha256).hexdigest()
+        matches.append(dict(uid=user["id"], member=member["id"], person=user["label"],
                             slack_name=member.get("real_name") or member.get("name") or member["id"],
                             proof=proof))
     return sorted(matches, key=lambda m: (m["person"].casefold(), m.get("uid", 0)))
+
+
+def email_matches(db, c):
+    return match_email_directory(c, snapshot_email_directory(db), list(slack_members(db, c)))
 
 
 class EmailMatchSelection(BaseModel):
@@ -226,28 +236,40 @@ class EmailMatchSelection(BaseModel):
 @router.get("/email-matches")
 def preview_email_matches(db=DB, actor=Actor):
     admin(db, actor)
-    return email_matches(db, read(db))
+    config = read(db)
+    check(config and email_matching(config), "Reconnect Slack to approve email matching", 409)
+    local = snapshot_email_directory(db)
+    release_request_session(db)
+    return match_email_directory(config, local, list(slack_members(None, config)))
 
 
 @router.post("/email-matches")
 def apply_email_matches(data: EmailMatchSelection, db=DB, actor=Actor):
     admin(db, actor)
-    c = read(db, lock=True)
-    current = {m["proof"]: m for m in email_matches(db, c)}
-    check(len(set(data.proofs)) == len(data.proofs) and all(p in current for p in data.proofs),
-          "Matches changed. Reload and review them again.", 409)
-    for proof in data.proofs:
-        m = current[proof]
-        info = dict(member=m["member"], install=c["install"], verified=True,
-                    verified_via="email_match", verified_by=actor.id, verified_at=int(time.time()))
-        if "person_id" in m:
-            from src.app.domain_events.email_limits import digest
-            person = db.get(Person, m["person_id"])
-            put(db, f"person-link:{person.id}", dict(info, person_id=person.id, email_digest=digest(person.email)))
-        else:
-            put(db, "link:"+str(m["uid"]), dict(info, uid=m["uid"]))
-    db.commit()
-    return {"linked": len(data.proofs)}
+    c = read(db)
+    check(c and email_matching(c), "Reconnect Slack to approve email matching", 409)
+    local = snapshot_email_directory(db)
+    bind = release_request_session(db)
+    current = {m["proof"]: m for m in match_email_directory(c, local, list(slack_members(None, c)))}
+    db = reopen_request_session(bind)
+    try:
+        c = read(db, lock=True)
+        check(len(set(data.proofs)) == len(data.proofs) and all(p in current for p in data.proofs),
+              "Matches changed. Reload and review them again.", 409)
+        for proof in data.proofs:
+            m = current[proof]
+            info = dict(member=m["member"], install=c["install"], verified=True,
+                        verified_via="email_match", verified_by=actor.id, verified_at=int(time.time()))
+            if "person_id" in m:
+                from src.app.domain_events.email_limits import digest
+                person = db.get(Person, m["person_id"])
+                put(db, f"person-link:{person.id}", dict(info, person_id=person.id, email_digest=digest(person.email)))
+            else:
+                put(db, "link:"+str(m["uid"]), dict(info, uid=m["uid"]))
+        db.commit()
+        return {"linked": len(data.proofs)}
+    finally:
+        db.close()
 
 
 def links(db, c):
@@ -263,9 +285,39 @@ def inspect_channel_members(c, channel, sensitive=True):
     return set(pages(c,"conversations.members","members",channel=channel))-{c["bot"]}
 
 
+def release_request_session(db):
+    """Return the request connection to the pool before Slack network I/O."""
+    if db is None or not hasattr(db, "close"):
+        return None
+    bind = db.get_bind()
+    db.commit()
+    db.close()
+    return bind
+
+
+def reopen_request_session(bind):
+    """Open a fresh tenant-scoped session after Slack I/O."""
+    from sqlalchemy.orm import Session
+    from src.app.tenancy.session import bind_request_session
+
+    db = Session(bind=bind, autoflush=False, autocommit=False)
+    bind_request_session(db)
+    return db
+
+
 def inspect_channel(db, c, owner, channel, sensitive=True, *, assignment=None):
+    allowed = eligible(db,[owner],assignment=sensitive if assignment is None else assignment)
+    mapping = links(db,c)
     actual = inspect_channel_members(c, channel, sensitive)
-    return compare(eligible(db,[owner],assignment=sensitive if assignment is None else assignment),links(db,c),actual)
+    return compare(allowed, mapping, actual)
+
+
+def inspect_channel_released(db, c, owner, channel, sensitive=True, *, assignment=None):
+    allowed = eligible(db,[owner],assignment=sensitive if assignment is None else assignment)
+    mapping = links(db,c)
+    release_request_session(db)
+    actual = inspect_channel_members(c, channel, sensitive)
+    return compare(allowed, mapping, actual)
 
 
 @router.get("")
@@ -287,14 +339,19 @@ def status(db=DB, actor=Actor):
     return result
 
 
+def fetch_directory(c):
+    return dict(channels={x["id"]:x["name"] for x in pages(c,"users.conversations","channels",
+        types="public_channel,private_channel",exclude_archived=True) if not x.get("is_shared")},
+        members={u["id"]:u.get("real_name") or u["name"] for u in slack_members(None, c)})
+
+
 @router.get("/directory")
 def directory(db=DB, actor=Actor):
     admin(db,actor)
     c = read(db)
     check(c,"Connect Slack first")
-    return dict(channels={x["id"]:x["name"] for x in pages(c,"users.conversations","channels",
-        types="public_channel,private_channel",exclude_archived=True) if not x.get("is_shared")},
-        members={u["id"]:u.get("real_name") or u["name"] for u in slack_members(db, c)})
+    release_request_session(db)
+    return fetch_directory(c)
 
 
 class Route(BaseModel):
@@ -368,7 +425,7 @@ def review_channel_mapping(data: ChannelMapping, db=DB, actor=Actor):
     config = read(db)
     check(config.get("install"), "Connect Slack first", 422)
     validate_mapping_owner(db, data.owner)
-    return inspect_channel(db, config, data.owner, data.channel, data.trusted_only, assignment=False)
+    return inspect_channel_released(db, config, data.owner, data.channel, data.trusted_only, assignment=False)
 
 
 class Config(BaseModel):
@@ -427,6 +484,8 @@ def change(op:str, data:dict, db=DB, actor=Actor):
         pending=read(db,key,True)
         check(pending.get("expires",0)>time.time() and data.get("state")==pending["state"]
               and c.get("install")==pending.get("install"), "Restart connection")
+        expected = dict(c) if c else {}
+        bind = release_request_session(db)
         try:
             res=requests.post("https://slack.com/api/oauth.v2.access",timeout=8,allow_redirects=False,
                 data=dict(client_id=setting("CLIENT_ID"),client_secret=setting("CLIENT_SECRET"),
@@ -436,25 +495,47 @@ def change(op:str, data:dict, db=DB, actor=Actor):
         check(res.get("ok") and res.get("team") and res.get("bot_user_id") and res.get("access_token"),
               "Slack authorisation failed",422)
         scopes = [scope.strip() for scope in (res.get("scope") or "").split(",") if scope.strip()]
-        if c:
-            check(c["team"] == res["team"]["id"] and c["bot"] == res["bot_user_id"],
+        if expected:
+            check(expected["team"] == res["team"]["id"] and expected["bot"] == res["bot_user_id"],
                   "Choose the Slack workspace already connected to Flocki", 409)
             check((set(BASE_SCOPES.split(",")) | {EMAIL_SCOPE}) <= set(scopes),
                   "Slack did not grant the requested permissions. Existing connection unchanged.", 422)
         token = Fernet(setting("KEY")).encrypt(res["access_token"].encode()).decode()
-        put(db,key,{})
-        put(db,"config",dict(c or dict(team=res["team"]["id"], name=res["team"]["name"],
-            bot=res["bot_user_id"], install=uuid4().hex), token=token, scopes=scopes))
-    elif op=="disconnect" and c:
-        slack(c,"auth.revoke")
-        put(db,"config",{})
-    elif op=="test" and c:
-        check(data.get("channel") in directory(db,actor)["channels"],"Unavailable channel",422)
-        slack(c,"chat.postMessage",channel=data["channel"],text="Flocki test message")
-    elif op=="review" and c:
+        db = reopen_request_session(bind)
+        try:
+            pending=read(db,key,True)
+            c=read(db,lock=True)
+            check(pending.get("expires",0)>time.time() and data.get("state")==pending["state"]
+                  and c.get("install")==pending.get("install"), "Restart connection")
+            put(db,key,{})
+            put(db,"config",dict(c or dict(team=res["team"]["id"], name=res["team"]["name"],
+                bot=res["bot_user_id"], install=uuid4().hex), token=token, scopes=scopes))
+            db.commit()
+        finally:
+            db.close()
+        return
+    if op=="disconnect" and c:
+        config = dict(c)
+        bind = release_request_session(db)
+        slack(config,"auth.revoke")
+        db = reopen_request_session(bind)
+        try:
+            put(db,"config",{})
+            db.commit()
+        finally:
+            db.close()
+        return
+    if op=="test" and c:
+        config = dict(c)
+        channel = data.get("channel")
+        release_request_session(db)
+        check(channel in fetch_directory(config)["channels"],"Unavailable channel",422)
+        slack(config,"chat.postMessage",channel=channel,text="Flocki test message")
+        return
+    if op=="review" and c:
         r=Route.model_validate(data)
-        return inspect_channel(db,c,r.owner,r.channel,r.kind=="task" and trusted_only(r.model_dump()))
-    elif op == "unlink-profile" and c:
+        return inspect_channel_released(db,c,r.owner,r.channel,r.kind=="task" and trusted_only(r.model_dump()))
+    if op == "unlink-profile" and c:
         pid = data.get("person_id")
         check(type(pid) is int and pid > 0, "Choose a linked profile", 422)
         put(db, f"person-link:{pid}", {})
@@ -465,14 +546,25 @@ def change(op:str, data:dict, db=DB, actor=Actor):
             put(db,key,{})
         else:
             member=data["member"]
-            check(member in directory(db,actor)["members"] and db.get(User,user),"Account unavailable")
-            check(not any(x.data.get("install")==c["install"] and x.data.get("member")==member and x.key!=key
-                          for x in link_states(db)),"Already linked")
-            check(not read(db,"mute:"+str(user)).get("value"),"Direct messages disabled",422)
+            user_row = db.get(User,user)
+            occupied = any(x.data.get("install")==c["install"] and x.data.get("member")==member and x.key!=key
+                           for x in link_states(db))
+            muted = read(db,"mute:"+str(user)).get("value")
+            config = dict(c)
+            bind = release_request_session(db)
+            check(member in fetch_directory(config)["members"] and user_row,"Account unavailable")
+            check(not occupied,"Already linked")
+            check(not muted,"Direct messages disabled",422)
             code=secrets.token_hex(10)
-            slack(c,"chat.postMessage",channel=member,text="Enter this code in Flocki Slack settings: "+code)
-            put(db,key,dict(uid=user,install=c["install"],member=member,expires=time.time()+600,
-                            code=hashlib.sha256(code.encode()).hexdigest()))
+            slack(config,"chat.postMessage",channel=member,text="Enter this code in Flocki Slack settings: "+code)
+            db = reopen_request_session(bind)
+            try:
+                put(db,key,dict(uid=user,install=config["install"],member=member,expires=time.time()+600,
+                                code=hashlib.sha256(code.encode()).hexdigest()))
+                db.commit()
+            finally:
+                db.close()
+            return
     elif op=="retry" and c:
         row=db.get(Job,data["id"],with_for_update=True)
         check(row and row.status in ("pending","blocked","failed") and row.installation==c["install"],"Cannot retry")

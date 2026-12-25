@@ -3,8 +3,12 @@ from __future__ import annotations
 
 import random
 import re
+from collections import Counter
 from datetime import timedelta
 from secrets import token_hex
+
+COUNTERS = Counter()
+_TENANT_CURSOR = 0
 
 LEASE_SECONDS = 120
 MAX_ATTEMPTS = 8
@@ -90,3 +94,27 @@ def stamp_claim(row, at, *, token=None):
 
 def claimable(expires_at, at):
     return expires_at is None or expires_at <= at
+
+
+def count(name, amount=1):
+    COUNTERS[name] += amount
+    return COUNTERS[name]
+
+
+def snapshot():
+    return dict(COUNTERS)
+
+
+def reset_counters():
+    COUNTERS.clear()
+
+
+def rotate_tenants(tenants):
+    """Round-robin the tenant list so one church cannot always run first."""
+    global _TENANT_CURSOR
+    rows = list(tenants)
+    if not rows:
+        return []
+    start = _TENANT_CURSOR % len(rows)
+    _TENANT_CURSOR += 1
+    return rows[start:] + rows[:start]

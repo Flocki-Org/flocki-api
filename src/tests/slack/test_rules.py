@@ -180,3 +180,53 @@ def test_mapping_save_is_separate_from_legacy_trigger_config(monkeypatch):
     with pytest.raises(HTTPException) as error:
         slack.save_channel_mappings(slack.ChannelMappingsInput(mappings=[mapping, mapping]), db=db, actor=None)
     assert error.value.status_code == 422
+
+
+def test_channel_inspection_releases_the_session_before_slack(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from src.app import slack
+
+    engine = create_engine("sqlite://")
+    order = []
+    original = slack.release_request_session
+
+    def release(db):
+        order.append("release")
+        return original(db)
+
+    monkeypatch.setattr(slack, "release_request_session", release)
+    monkeypatch.setattr(slack, "links", lambda *_: {1: "U1"})
+    monkeypatch.setattr(slack, "eligible", lambda *args, **kwargs: {1})
+    monkeypatch.setattr(slack, "inspect_channel_members",
+                        lambda *args, **kwargs: order.append("slack") or {"U1"})
+    with Session(engine) as db:
+        result = slack.inspect_channel_released(db, {"bot": "UBOT"}, "group:4", "C1")
+    assert order == ["release", "slack"]
+    assert result == {"missing": [], "extra": [], "unlinked": []}
+    engine.dispose()
+
+
+def test_directory_releases_the_session_before_slack(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from src.app import slack
+
+    engine = create_engine("sqlite://")
+    slack.State.__table__.create(engine)
+    order = []
+    original = slack.release_request_session
+
+    def release(db):
+        order.append("release")
+        return original(db)
+
+    monkeypatch.setattr(slack, "admin", lambda *_: None)
+    monkeypatch.setattr(slack, "release_request_session", release)
+    monkeypatch.setattr(slack, "fetch_directory", lambda *_: order.append("slack") or {"channels": {}, "members": {}})
+    with Session(engine) as db:
+        slack.put(db, "config", {"install": "one", "token": "mock"})
+        db.commit()
+        assert slack.directory(db, actor=None) == {"channels": {}, "members": {}}
+    assert order == ["release", "slack"]
+    engine.dispose()

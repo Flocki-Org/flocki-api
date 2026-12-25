@@ -40,3 +40,17 @@ def test_claim_helpers_stamp_and_clear_leases():
     assert outbox.outcome_for_status("obsolete") == "cancelled"
     assert outbox.outcome_for_status("blocked") == "permanent"
     assert outbox.outcome_for_status("pending") == "transient"
+
+
+def test_tenant_rotation_and_structured_counters():
+    outbox._TENANT_CURSOR = 0
+    outbox.reset_counters()
+    first = outbox.rotate_tenants(["a", "b", "c"])
+    second = outbox.rotate_tenants(["a", "b", "c"])
+    third = outbox.rotate_tenants(["a", "b", "c"])
+    assert first != second != third
+    assert set(first) == set(second) == {"a", "b", "c"}
+    assert outbox.count("fan_out", 2) == 2
+    assert outbox.snapshot()["fan_out"] == 2
+    outbox.reset_counters()
+    assert outbox.snapshot() == {}

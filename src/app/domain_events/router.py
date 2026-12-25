@@ -18,7 +18,7 @@ from src.app.database import get_db
 from sqlalchemy.exc import IntegrityError
 
 from src.app.domain_events import email_templates, email_transport
-from src.app.domain_events.models import EmailVersion, EmailSuppression, EmailTemplate, EventType, Rule
+from src.app.domain_events.models import Delivery, EmailVersion, EmailSuppression, EmailTemplate, EventType, Rule
 from src.app.domain_events.registry import CATALOG
 
 from src.app.domain_events.rule_input import RuleInput
@@ -641,3 +641,18 @@ def unsubscribe_email(data: UnsubscribeSelection, db=DB):
         raise HTTPException(422, "Choose a valid email preference")
     db.commit()
     return {"subscribed": False}
+
+
+@router.post("/deliveries/{delivery_id}/replay")
+def replay_delivery(delivery_id: int, db=DB, actor=Actor):
+    if not access_for(db, actor).admin:
+        raise HTTPException(403, "Administrator permission required")
+    from src.app.domain_events.dispatch import replay_delivery_now
+
+    row = db.get(Delivery, delivery_id)
+    if row is None:
+        raise HTTPException(404, "Delivery unavailable")
+    if not replay_delivery_now(db, delivery_id):
+        raise HTTPException(409, "Delivery cannot be replayed")
+    db.commit()
+    return {"id": delivery_id, "status": "pending"}
