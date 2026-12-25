@@ -644,6 +644,15 @@ def open_link(origin, path):
     return dict(type="section", text=dict(type="mrkdwn", text="<"+origin+path+"|Open in Flocki>"))
 
 
+def legacy_step_notice_summary(config, run, detail):
+    # These pre-cutover jobs notify, rather than assign, the recipient.
+    # Task instructions remain in the permission-checked Flocki view.
+    from src.app.domain_events.content import bounded, date_label, field
+    fields = config.get("fields", {}).get(str(run.flow), [])
+    return bounded([field("Person", detail["person"]) if "name" in fields else "",
+                    field("Flow", detail["flow"]), field("Due", date_label(detail["due"]))])
+
+
 def publish_step_notice(db, c, j, run, step, origin):
     # Drain pre-migration jobs only. New DMs use the domain dispatcher.
     from src.app.people_flows.service import notification_step
@@ -671,10 +680,8 @@ def publish_step_notice(db, c, j, run, step, origin):
         if dest in audience(db, c, "task", owner):
             return "deduplicated"
 
-    from src.app.domain_events.content import bounded, field
     detail = notification_step(db, db.get(User, uid), data["entry"])
-    summary = bounded([field("Person", detail["person"]), field("Flow", detail["flow"]),
-                       field("Instructions", detail["instructions"], 800), field("Due", detail["due"])])
+    summary = legacy_step_notice_summary(c, run, detail)
     slack(c, "chat.postMessage", channel=dest, text="People Flow notification",
           blocks=[heading(step.name), section(summary or "People Flow notification"),
                   open_link(origin, f"/notifications/flow-step/{data['entry']}")],
@@ -880,10 +887,8 @@ def prepare_step_notice(db, c, j, run, step, origin):
         return "skipped"
     owner = run.assignee or step.owner
     route = next((r for r in c["routes"] if r["kind"] == "task" and r["owner"] == owner), None)
-    from src.app.domain_events.content import bounded, field
     detail = notification_step(db, db.get(User, uid), data["entry"])
-    summary = bounded([field("Person", detail["person"]), field("Flow", detail["flow"]),
-                       field("Instructions", detail["instructions"], 800), field("Due", detail["due"])])
+    summary = legacy_step_notice_summary(c, run, detail)
     plan = {"kind": "step_notice", "config": c, "dest": dest, "step_name": step.name, "text": summary,
             "origin": origin, "entry": data["entry"], "ops": [], "writes": []}
     if owner and (owner.startswith("user:") or (route and route["private"])):
