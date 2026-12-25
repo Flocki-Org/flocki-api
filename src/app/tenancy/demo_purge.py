@@ -60,6 +60,7 @@ def _catalogue_order(db):
     linked = set()
     registry = ("public","tenants")
     credentials = ("public","tenant_provisioning_credentials")
+    integrations = ("public","telegram_integrations")
     rows = db.execute(text("""
         SELECT ns.nspname, c.relname, rs.nspname, r.relname,
         ARRAY(SELECT att.attname FROM unnest(f.conkey) WITH ORDINALITY v(n,i)
@@ -82,7 +83,7 @@ def _catalogue_order(db):
                 raise RuntimeError(f"Non-tenant foreign key prevents reset: {c} {p} {cols} {refs}")
             if c != p:
                 edges[p].add(c)
-        if p in {registry,credentials} and c not in present | {credentials}:
+        if p in {registry,credentials} and c not in present | {credentials, integrations}:
             raise RuntimeError("Unknown inbound reference prevents reset")
     if linked != present:
         raise RuntimeError("Missing tenant foreign key")
@@ -192,6 +193,8 @@ def rotate_demo_tenant(*, slug: str, expected_tenant_id: UUID, admin_email: str,
                 qualified = _qualified(db,key)
                 db.execute(text(f"DELETE FROM {qualified} WHERE tenant_id=:id"),{"id":expected_tenant_id})
             db.execute(text("DELETE FROM public.tenant_provisioning_credentials WHERE tenant_id=:id"),{"id":expected_tenant_id})
+            if db.scalar(text("SELECT to_regclass('public.telegram_integrations')")):
+                db.execute(text("DELETE FROM public.telegram_integrations WHERE tenant_id=:id"),{"id":expected_tenant_id})
             for key in order:
                 qualified = _qualified(db,key)
                 if db.scalar(text(f"SELECT EXISTS(SELECT 1 FROM {qualified} WHERE tenant_id=:id)"),{"id":expected_tenant_id}):

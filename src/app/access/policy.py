@@ -152,16 +152,7 @@ def media_parent_permissions(db, media_id):
     return restrictions
 
 
-def get_access_db(request: Request):
-    route = request.scope.get("route")
-    path = getattr(route, "path", "")
-    if request.method == "POST" and path == "/webhooks/telegram/{integration_id}":
-        yield None
-        return
-    yield from get_db()
-
-
-def enforce_access(request: Request, db: Session | None = Depends(get_access_db), auth: AuthService = Depends(AuthService)):
+def enforce_access(request: Request, db: Session = Depends(get_db), auth: AuthService = Depends(AuthService)):
     route = request.scope.get("route")
     path = getattr(route, "path", "")
     module = getattr(getattr(route, "endpoint", None), "__module__", "")

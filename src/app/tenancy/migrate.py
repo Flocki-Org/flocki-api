@@ -195,6 +195,8 @@ def _repair_tenant_role_grants(connection: Connection) -> None:
     """Restore runtime/control grants if a partial installer left them incomplete."""
     for schema, table in _tenant_tables(connection):
         qualified = _qualified(connection, schema, table)
+        if schema == "flocki_lyrics":
+            connection.execute(text(f"GRANT USAGE ON SCHEMA flocki_lyrics TO {RUNTIME_ROLE}, {CONTROL_ROLE}"))
         connection.execute(text(
             f"GRANT SELECT, INSERT, UPDATE, DELETE ON {qualified} TO {RUNTIME_ROLE}, {CONTROL_ROLE}"
         ))
