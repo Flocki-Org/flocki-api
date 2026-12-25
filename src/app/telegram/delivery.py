@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 from src.app.domain_events.models import Delivery
 from src.app.domain_events.registry import CATALOG
 from src.app.rosters.models import DutyAssignment
+from src.app.people.models.database.models import Person
+from src.app.people_flows.service import live
 from src.app.telegram.models import TelegramConfig, TelegramGroupMap, TelegramPersonLink
 from src.app.telegram.transport import escape
 from src.app.users.models.database.models import User
@@ -35,9 +37,13 @@ def skip_reason_for_config(db: Session) -> str | None:
     return None
 
 
-def person_id_for_user(db: Session, user_id: int) -> int | None:
-    user = db.get(User, user_id)
-    return user.person_id if user and user.enabled else None
+def live_person(db: Session, person_id: int) -> Person | None:
+    return db.scalar(select(Person).where(Person.id == person_id, *live))
+
+
+def user_id_for_person(db: Session, person_id: int) -> int | None:
+    user = db.scalar(select(User).where(User.person_id == person_id, User.enabled.is_(True)))
+    return user.id if user else None
 
 
 def active_link(db: Session, person_id: int) -> TelegramPersonLink | None:
@@ -45,6 +51,27 @@ def active_link(db: Session, person_id: int) -> TelegramPersonLink | None:
         TelegramPersonLink.person_id == person_id,
         TelegramPersonLink.state == "active",
     ))
+
+
+def linked_person_ids(db: Session, group_id: int, *, after=0, limit=50) -> list[int]:
+    from src.app.departments.organisation import group_members
+
+    rows = db.scalars(
+        select(Person.id).where(
+            Person.id.in_(group_members(group_id)),
+            Person.id > after,
+            *live,
+            Person.id.in_(select(TelegramPersonLink.person_id).where(TelegramPersonLink.state == "active")),
+        ).order_by(Person.id).limit(max(0, min(limit, 100)))
+    )
+    return list(rows)
+
+
+def person_in_group(db: Session, group_id: int, person_id: int) -> bool:
+    from src.app.departments.organisation import group_members
+    from src.app.groups.models.database.models import GroupMembership
+
+    return db.scalar(group_members(group_id).where(GroupMembership.person_id == person_id).limit(1)) is not None
 
 
 def assignment_skip(db: Session, event, person_id: int | None) -> str | None:
@@ -58,13 +85,12 @@ def assignment_skip(db: Session, event, person_id: int | None) -> str | None:
     return None
 
 
-def dm_destination(db: Session, user_id: int, event) -> tuple[dict | None, str | None]:
+def dm_destination(db: Session, person_id: int, event) -> tuple[dict | None, str | None]:
     reason = skip_reason_for_config(db)
     if reason:
         return None, reason
-    person_id = person_id_for_user(db, user_id)
-    if person_id is None:
-        return None, "telegram recipient has no person record"
+    if live_person(db, person_id) is None:
+        return None, "telegram recipient is missing"
     stale = assignment_skip(db, event, person_id)
     if stale:
         return None, stale

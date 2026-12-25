@@ -37,9 +37,10 @@ DB = Depends(get_db)
 Actor = Depends(get_sermon_actor)
 PERMISSION = "notifications.manage"
 ACTIVE_GROUP = (Group.status == "active", Group.archived_at.is_(None))
-PERSON_RECIPIENTS = {"person", "slack_dm", "email", "telegram_dm"}
+PERSON_RECIPIENTS = {"person", "slack_dm", "email"}
 GROUP_RECIPIENTS = {"group", "slack_dm_group", "email_group", "telegram_dm_group",
                     "telegram_chat", "telegram_both"}
+TELEGRAM_PERSON_RECIPIENTS = {"telegram_dm"}
 
 
 @dataclass(frozen=True)
@@ -223,6 +224,19 @@ def rule_contains_user(db, rule, uid):
 
 
 def target_allowed(db, target_kind, target_id, scope_id):
+    if target_kind in TELEGRAM_PERSON_RECIPIENTS:
+        from src.app.people.models.database.models import Person
+        from src.app.people_flows.service import live
+        from src.app.telegram.delivery import active_link, person_in_group
+
+        pk = identifier(target_id)
+        if pk is None or db.scalar(select(Person.id).where(Person.id == pk, *live)) is None:
+            return False
+        if active_link(db, pk) is None:
+            return False
+        if scope_id is None:
+            return True
+        return person_in_group(db, scope_id, pk)
     if target_kind in PERSON_RECIPIENTS | GROUP_RECIPIENTS:
         pk = identifier(target_id)
         if pk is None:
@@ -239,10 +253,6 @@ def target_allowed(db, target_kind, target_id, scope_id):
         user = db.get(User, pk)
         if not active_account(db, user) or (target_kind == "slack_dm" and not dm_member(db, pk)):
             return False
-        if target_kind == "telegram_dm":
-            from src.app.telegram.delivery import active_link
-            if user.person_id is None or active_link(db, user.person_id) is None:
-                return False
         if scope_id is None:
             return True
         return db.scalar(group_members(scope_id).where(GroupMembership.person_id == user.person_id)) is not None

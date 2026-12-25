@@ -225,19 +225,16 @@ def audience_targets(db, rule, *, after):
 
     if not may_dispatch_rule(db, rule):
         return [], None
+    if AUDIENCES[rule.target_kind] == "telegram_dm":
+        from src.app.telegram.delivery import linked_person_ids
+        people = linked_person_ids(db, int(rule.target_id), after=after, limit=RULE_BATCH)
+        next_cursor = people[-1] if len(people) == RULE_BATCH else None
+        return [str(person_id) for person_id in people], next_cursor
     people = recipient_user_ids(db, rule, after=after, limit=RULE_BATCH)
     next_cursor = people[-1] if len(people) == RULE_BATCH else None
     if AUDIENCES[rule.target_kind] == "slack_dm":
         # Only queue currently linked/opted-in members; verify again at send.
         return [r["id"] for r in dm_targets(db, [{"id": str(uid)} for uid in people])], next_cursor
-    if AUDIENCES[rule.target_kind] == "telegram_dm":
-        from src.app.telegram.delivery import active_link, person_id_for_user
-        linked = []
-        for uid in people:
-            person_id = person_id_for_user(db, uid)
-            if person_id and active_link(db, person_id):
-                linked.append(str(uid))
-        return linked, next_cursor
     return [str(uid) for uid in people], next_cursor
 
 
@@ -308,13 +305,28 @@ def authorized_rule(db, job, event):
         rules = rules.order_by(None).order_by(
             case((Rule.target_kind == "email", 0), (Rule.target_kind == "email_group", 1), else_=2),
             (Rule.scope_id.is_(None) & Rule.scope_role_id.is_(None)), Rule.id)
+    def covers(rule):
+        if rule.target_kind not in AUDIENCES:
+            return True
+        if AUDIENCES[rule.target_kind] == "telegram_dm":
+            from src.app.telegram.delivery import person_in_group
+            return person_in_group(db, int(rule.target_id), int(job.target_id))
+        return rule_contains_user(db, rule, int(job.target_id))
+
+    def actor_matches(rule):
+        if not ((rule.step_id or rule.column_id) and not rule.notify_actor and job.target_kind not in SHARED_TARGETS):
+            return False
+        if job.target_kind == "telegram_dm":
+            from src.app.users.models.database.models import User
+            actor = db.get(User, event.actor_id) if event.actor_id else None
+            return bool(actor and actor.person_id is not None and str(actor.person_id) == job.target_id)
+        return str(event.actor_id) == job.target_id
+
     return next((rule for rule in db.scalars(rules.execution_options(yield_per=RULE_BATCH))
                  if not (rule.target_kind == "email_group" and "mute:group:" + rule.target_id in muted)
-                 and not ((rule.step_id or rule.column_id) and not rule.notify_actor
-                          and job.target_kind not in SHARED_TARGETS
-                          and str(event.actor_id) == job.target_id)
+                 and not actor_matches(rule)
                  and may_dispatch_rule(db, rule)
-                 and (rule.target_kind not in AUDIENCES or rule_contains_user(db, rule, int(job.target_id)))), None)
+                 and covers(rule)), None)
 
 
 def _finish(job, status, at, *, error=None, provider_message_id=None):
@@ -406,7 +418,9 @@ async def claim_delivery(session, *, at=None):
                 return prepared
             make_receipt(job)
             label = CATALOG[rule.event_type].label
-            if not await session.run_sync(visible_to_recipient, int(job.target_id), event):
+            from src.app.telegram.delivery import user_id_for_person
+            account_id = await session.run_sync(user_id_for_person, int(job.target_id))
+            if not account_id or not await session.run_sync(visible_to_recipient, account_id, event):
                 label = "You have a new notification"
             origin = web_origin("FLOCKI_TELEGRAM_WEB_ORIGIN") or web_origin("FLOCKI_SLACK_WEB_ORIGIN")
             open_link = (origin + access_path(job)) if origin else None

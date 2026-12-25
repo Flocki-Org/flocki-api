@@ -13,7 +13,7 @@ from src.app.database import Base
 from src.app.domain_events import dispatch
 from src.app.domain_events.models import Delivery, DomainEvent, Rule
 from src.app.domain_events.registry import publish, seed_catalogue
-from src.app.groups.models.database.models import Group
+from src.app.groups.models.database.models import Group, GroupMembership
 from src.app.model_registry import import_all_models
 from src.app.notifications.models import now
 from src.app.people.models.database.models import Person
@@ -39,6 +39,7 @@ def database(tmp_path, monkeypatch):
         db.add_all([
             Person(id=1, first_name="Ada"),
             Person(id=2, first_name="Alan"),
+            Person(id=3, first_name="NoAccount"),
             Group(id=1, name="Band"),
             Group(id=2, name="Choir"),
         ])
@@ -53,8 +54,14 @@ def database(tmp_path, monkeypatch):
                               config_version=1, created_at=stamp, updated_at=stamp))
         db.add(TelegramPersonLink(person_id=1, telegram_user_id=501, private_chat_id=501,
                                   state="active", notify=True, created_at=stamp, updated_at=stamp))
+        db.add(TelegramPersonLink(person_id=3, telegram_user_id=503, private_chat_id=503,
+                                  state="active", notify=True, created_at=stamp, updated_at=stamp))
         db.add(TelegramGroupMap(group_id=1, chat_id=-100, chat_type="supergroup", title="Band",
                                 state="active", created_at=stamp, updated_at=stamp))
+        db.add_all([
+            GroupMembership(group_id=1, person_id=1),
+            GroupMembership(group_id=1, person_id=3),
+        ])
         db.commit()
     yield engine
     engine.dispose()
@@ -85,6 +92,8 @@ def test_skip_reasons_for_link_mapping_opt_out_and_assignment(database):
         event = DomainEvent(event_type="person.created", entity_id=1)
         destination, reason = delivery.dm_destination(db, 2, event)
         assert destination is None and "missing" in reason
+        destination, reason = delivery.dm_destination(db, 3, event)
+        assert destination["chat_id"] == 503
         link = db.scalar(select(TelegramPersonLink).where(TelegramPersonLink.person_id == 1))
         link.state = "opted_out"
         link.notify = False
@@ -280,6 +289,44 @@ def test_missing_mapping_blocks_chat_and_leaves_inbox(database, monkeypatch):
         assert rows["person"].status == "sent"
         assert rows["telegram_chat"].status == "blocked"
         assert "mapping" in (rows["telegram_chat"].last_error or "")
+
+
+def test_linked_person_without_account_receives_private_notice(database, monkeypatch):
+    calls = []
+
+    async def send(token, chat_id, text, **_):
+        calls.append(chat_id)
+        return "77"
+
+    _run(database, monkeypatch, [
+        Rule(event_type="person.created", target_kind="telegram_dm", target_id="3", enabled=True, created_by=1),
+    ], send)
+    with Session(database) as db:
+        job = db.scalar(select(Delivery).where(Delivery.target_kind == "telegram_dm", Delivery.target_id == "3"))
+        assert job is not None
+        assert job.status == "sent"
+        assert db.scalar(select(User).where(User.person_id == 3)) is None
+    assert calls == [503]
+
+
+def test_group_audience_includes_linked_person_without_account(database, monkeypatch):
+    calls = []
+
+    async def send(token, chat_id, text, **_):
+        calls.append(chat_id)
+        return "88"
+
+    _run(database, monkeypatch, [
+        Rule(event_type="person.created", target_kind="telegram_dm_group", target_id="1", enabled=True, created_by=1),
+    ], send)
+    with Session(database) as db:
+        jobs = {row.target_id: row.status for row in db.scalars(
+            select(Delivery).where(Delivery.target_kind == "telegram_dm"))}
+        assert jobs["1"] == "sent"
+        assert jobs["3"] == "sent"
+        assert "2" not in jobs
+        assert db.scalar(select(User).where(User.person_id == 3)) is None
+    assert sorted(calls) == [501, 503]
 
 
 def test_two_tenant_destination_uses_current_config(database):

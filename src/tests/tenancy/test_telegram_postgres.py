@@ -12,6 +12,8 @@ from src.app.database import Base
 from src.app.model_registry import import_all_models
 from src.app.telegram.linking import consume_challenge
 from src.app.domain_events.models import Delivery, DomainEvent
+from src.app.people.models.database.models import Person
+from src.app.telegram import delivery
 from src.app.telegram.models import (
     TelegramChallenge,
     TelegramConfig,
@@ -19,6 +21,7 @@ from src.app.telegram.models import (
     TelegramPersonLink,
     TelegramUpdate,
 )
+from src.app.users.models.database.models import User
 from src.app.telegram.service import _now
 from src.app.tenancy.classification import CITYCHURCH_ID, MIDRAND_ID, RUNTIME_ROLE, TENANT_SETTING
 from src.app.tenancy.context import TenantContext, tenant_context
@@ -163,6 +166,83 @@ def test_telegram_deliveries_are_invisible_across_tenants(pg_engine):
         assert connection.scalar(text(
             "SELECT target_kind FROM domain_notification_deliveries WHERE target_kind LIKE 'telegram_%'"
         )) == "telegram_chat"
+
+
+def test_same_telegram_user_in_two_churches_stays_isolated(pg_engine):
+    city, other = _city(), _other()
+    stamp = _now()
+
+    def seed(tenant, token, bot_id, person_id, first_name):
+        with tenant_context(tenant):
+            with Session(pg_engine) as db:
+                bind_request_session(db)
+                person = db.get(Person, person_id)
+                if person is None:
+                    person = Person(id=person_id, first_name=first_name)
+                    db.add(person)
+                    db.flush()
+                config = db.scalar(select(TelegramConfig))
+                if config is None:
+                    db.add(TelegramConfig(
+                        integration_id=tenant.id, bot_id=bot_id, bot_username=f"bot{bot_id}",
+                        token_encrypted=token, enabled=True, status="connected",
+                        config_version=1, created_at=stamp, updated_at=stamp,
+                    ))
+                else:
+                    config.token_encrypted = token
+                    config.enabled = True
+                    config.status = "connected"
+                    config.bot_id = bot_id
+                db.add(TelegramPersonLink(
+                    person_id=person.id, telegram_user_id=777, private_chat_id=777,
+                    state="active", notify=True, created_at=stamp, updated_at=stamp,
+                ))
+                db.commit()
+                assert db.scalar(select(User).where(User.person_id == person.id)) is None
+                return person.id
+
+    city_person = seed(city, "city-cipher", 11, 101, "CityLinked")
+    other_person = seed(other, "other-cipher", 22, 201, "OtherLinked")
+    event = DomainEvent(event_type="person.created", entity_id=1)
+
+    with tenant_context(city):
+        with Session(pg_engine) as db:
+            bind_request_session(db)
+            destination, reason = delivery.dm_destination(db, city_person, event)
+            assert reason is None
+            assert destination["token"] == "city-cipher"
+            assert destination["chat_id"] == 777
+            assert destination["user_id"] == 777
+            assert destination["person_id"] == city_person
+            assert db.scalar(select(Person).where(Person.id == other_person)) is None
+            assert db.scalar(select(TelegramPersonLink).where(
+                TelegramPersonLink.person_id == other_person)) is None
+            missing, missing_reason = delivery.dm_destination(db, other_person, event)
+            assert missing is None and missing_reason
+
+    with tenant_context(other):
+        with Session(pg_engine) as db:
+            bind_request_session(db)
+            destination, reason = delivery.dm_destination(db, other_person, event)
+            assert reason is None
+            assert destination["token"] == "other-cipher"
+            assert destination["chat_id"] == 777
+            assert destination["user_id"] == 777
+            assert destination["person_id"] == other_person
+            assert db.scalar(select(Person).where(Person.id == city_person)) is None
+            missing, missing_reason = delivery.dm_destination(db, city_person, event)
+            assert missing is None and missing_reason
+
+    with pg_engine.connect() as connection:
+        connection.execute(text(f"SET ROLE {RUNTIME_ROLE}"))
+        connection.execute(text("SELECT set_config(:s, :v, true)"), {"s": TENANT_SETTING, "v": CITYCHURCH_ID})
+        assert connection.scalar(text(
+            "SELECT COUNT(*) FROM telegram_person_links WHERE telegram_user_id = 777"
+        )) == 1
+        connection.execute(text("SELECT set_config(:s, :v, true)"), {"s": TENANT_SETTING, "v": MIDRAND_ID})
+        assert connection.scalar(text(
+            "SELECT COUNT(*) FROM telegram_person_links WHERE telegram_user_id = 777"
+        )) == 1
 
 
 def test_registry_lookup_works_without_tenant_and_hides_tokens(pg_engine):
