@@ -30,6 +30,8 @@ async def run(stop=None):
     if os.getenv("FLOCKI_SLACK_KEY"):
         from src.app.slack import run_outbox
         slack = asyncio.create_task(run_outbox(stop))
+    from src.app.telegram.processor import run as run_telegram_updates
+    telegram = asyncio.create_task(run_telegram_updates(stop))
     try:
         await stop.wait()
     finally:
@@ -37,6 +39,7 @@ async def run(stop=None):
         await domain
         if slack:
             await slack
+        await telegram
 
 
 def main():

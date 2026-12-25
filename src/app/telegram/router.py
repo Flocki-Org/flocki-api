@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from src.app.database import get_db
 from src.app.people_flows.service import has
 from src.app.sermons.access import get_sermon_actor
-from src.app.telegram import service
+from src.app.telegram import linking, mapping, service
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["Telegram"])
 webhook_router = APIRouter(tags=["Telegram"])
@@ -25,6 +25,10 @@ class TokenInput(BaseModel):
 
 class TestInput(BaseModel):
     chat_id: int
+
+
+class GroupChallengeInput(BaseModel):
+    group_id: int
 
 
 def _manage(db, actor):
@@ -78,6 +82,69 @@ def disconnect(db=DB, actor=Actor):
 def rotate(data: TokenInput, db=DB, actor=Actor):
     _manage(db, actor)
     return service.connect(db, actor, data.token, replace_webhook=data.replace_webhook, rotate=True)
+
+
+def _person_view(db, actor, person_id):
+    if not linking.can_view_person(db, actor, person_id):
+        raise HTTPException(403, "People permission required")
+
+
+def _person_manage(db, actor, person_id):
+    linking.require_enabled_tenant()
+    if not linking.can_manage_person(db, actor, person_id):
+        raise HTTPException(403, "People permission required")
+
+
+@router.get("/people/{person_id}/integrations/telegram")
+def person_status(person_id: int, db=DB, actor=Actor):
+    _person_view(db, actor, person_id)
+    return linking.status(db, person_id)
+
+
+@router.post("/people/{person_id}/integrations/telegram/invite")
+def person_invite(person_id: int, db=DB, actor=Actor):
+    _person_manage(db, actor, person_id)
+    return linking.invite(db, actor, person_id)
+
+
+@router.post("/people/{person_id}/integrations/telegram/approve")
+def person_approve(person_id: int, db=DB, actor=Actor):
+    linking.require_enabled_tenant()
+    if not (has(db, actor, "people.edit") or has(db, actor, "integrations.manage")):
+        raise HTTPException(403, "People permission required")
+    return linking.approve(db, actor, person_id)
+
+
+@router.post("/people/{person_id}/integrations/telegram/confirm")
+def person_confirm(person_id: int, db=DB, actor=Actor):
+    linking.require_enabled_tenant()
+    return linking.confirm(db, actor, person_id)
+
+
+@router.post("/people/{person_id}/integrations/telegram/revoke")
+def person_revoke(person_id: int, db=DB, actor=Actor):
+    _person_manage(db, actor, person_id)
+    return linking.revoke_link(db, actor, person_id)
+
+
+@router.get("/integrations/telegram/groups")
+def group_maps(db=DB, actor=Actor):
+    _manage(db, actor)
+    return {"items": mapping.list_maps(db)}
+
+
+@router.post("/integrations/telegram/groups/challenge")
+def group_challenge(data: GroupChallengeInput, db=DB, actor=Actor):
+    _manage(db, actor)
+    linking.require_enabled_tenant()
+    return mapping.challenge(db, actor, data.group_id)
+
+
+@router.post("/integrations/telegram/groups/{mapping_id}/revoke")
+def group_revoke(mapping_id: int, db=DB, actor=Actor):
+    _manage(db, actor)
+    linking.require_enabled_tenant()
+    return mapping.revoke_map(db, actor, mapping_id)
 
 
 @webhook_router.post("/webhooks/telegram/{integration_id}")

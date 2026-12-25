@@ -87,6 +87,7 @@ REVISIONS = (
     "062_roster_assignment_note",
     "063_outbox_leases",
     "064_telegram_config",
+    "065_telegram_linking",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"

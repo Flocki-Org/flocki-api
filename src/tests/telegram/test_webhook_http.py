@@ -34,6 +34,14 @@ def test_webhook_rejects_malformed_and_oversized_payloads(initialized_app_databa
 def test_management_api_requires_sign_in(initialized_app_database):
     assert client.get("/integrations/telegram").status_code == 401
     assert client.post("/integrations/telegram/connect", json={"token": "x" * 40}).status_code == 401
+    assert client.get("/people/1/integrations/telegram").status_code == 401
+    assert client.post("/people/1/integrations/telegram/invite").status_code == 401
+    assert client.post("/people/1/integrations/telegram/approve").status_code == 401
+    assert client.post("/people/1/integrations/telegram/confirm").status_code == 401
+    assert client.post("/people/1/integrations/telegram/revoke").status_code == 401
+    assert client.get("/integrations/telegram/groups").status_code == 401
+    assert client.post("/integrations/telegram/groups/challenge", json={"group_id": 1}).status_code == 401
+    assert client.post("/integrations/telegram/groups/1/revoke").status_code == 401
     status = client.get("/integrations/telegram")
     assert "token" not in status.text.lower()
 

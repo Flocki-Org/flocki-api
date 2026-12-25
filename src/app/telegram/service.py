@@ -198,6 +198,7 @@ def connect(db: Session, actor, token: str, *, replace_webhook=False, rotate=Fal
     db = _reopen_if_released(db, released)
     try:
         config = _config(db)
+        previous_bot = config.bot_id if config else None
         now = _now()
         version = (config.config_version + 1) if config else 1
         keep_enabled = bool(rotate and config and config.enabled)
@@ -222,6 +223,10 @@ def connect(db: Session, actor, token: str, *, replace_webhook=False, rotate=Fal
         try:
             _save_registry(db, tenant_id=tenant.id, integration_id=integration_id, bot_id=bot_id,
                            secret_hash=hash_secret(secret), enabled=keep_enabled, version=version)
+            from src.app.telegram.linking import invalidate_outstanding
+            identity_changed = previous_bot is not None and previous_bot != bot_id
+            invalidate_outstanding(db, reason="bot_identity" if identity_changed else "reconnect",
+                                   drop_links=identity_changed, drop_maps=identity_changed)
             db.commit()
         except IntegrityError:
             db.rollback()
@@ -299,6 +304,9 @@ def set_enabled(db: Session, actor, enabled: bool):
     if registry:
         registry.enabled = enabled
         registry.updated_at = _now()
+    if not enabled:
+        from src.app.telegram.linking import invalidate_outstanding
+        invalidate_outstanding(db, reason="disable")
     db.commit()
     return public_status(config, manage=True)
 
@@ -345,6 +353,8 @@ def disconnect(db: Session, actor):
             config.updated_by = getattr(actor, "id", None)
             config.updated_at = _now()
             config.config_version = (config.config_version or 1) + 1
+        from src.app.telegram.linking import invalidate_outstanding
+        invalidate_outstanding(db, reason="disconnect", drop_links=True, drop_maps=True)
         db.commit()
         return public_status(config, manage=True)
     finally:

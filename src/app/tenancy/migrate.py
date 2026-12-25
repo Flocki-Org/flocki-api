@@ -82,12 +82,21 @@ def apply_telegram_isolation(connection: Connection) -> None:
     """
     if connection.dialect.name != "postgresql":
         return
-    tables = [item for item in _tenant_tables(connection) if item[1] in {"telegram_config", "telegram_updates"}]
+    tables = [item for item in _tenant_tables(connection) if item[1] in {
+        "telegram_config", "telegram_updates", "telegram_person_links",
+        "telegram_challenges", "telegram_group_maps", "telegram_interactions",
+    }]
     if tables:
         for schema, table in tables:
             _add_tenant_column(connection, schema, table, CITYCHURCH_ID)
         _postgres_constraints(connection, tables)
         _install_telegram_tenant_rls(connection, tables)
+        if inspect(connection).has_table("telegram_group_maps"):
+            connection.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_telegram_group_maps_destination "
+                "ON telegram_group_maps (tenant_id, group_id, chat_id, COALESCE(thread_id, 0)) "
+                "WHERE state = 'active'"
+            ))
     _repair_tenant_role_grants(connection)
     _repair_tenant_policies(connection)
     if not inspect(connection).has_table("telegram_integrations"):
