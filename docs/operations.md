@@ -51,6 +51,10 @@ The API applies versioned schema updates at startup and records them in
 Lyric indexing uses PostgreSQL, `pdftotext` and `prlimit` (included in the
 Docker image). Keep `flocki_lyrics` out of any exposed Supabase schemas.
 
+Telegram setup, `FLOCKI_TELEGRAM_KEY`, webhook registration, the undeployed
+gateway path, migrations 063–067, disable rollback, and Render sleep delay
+are in [telegram.md](telegram.md). Live Telegram was not smoke-tested.
+
 ## Coverage
 
 ```sh
