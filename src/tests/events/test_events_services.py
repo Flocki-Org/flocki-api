@@ -1290,3 +1290,27 @@ def test_calendar_creation_and_first_service_finalisation_publish_domain_events(
         ("calendar.event_created", dict(entity_id=series.id, actor_id=None, scope_id=team.id)),
         ("service_plan.finalized", dict(entity_id=occurrence.id, actor_id=None, scope_id=None)),
     ]
+
+
+def test_final_service_notification_includes_running_order_and_sermon(events, db):
+    from src.app.domain_events import content
+    from src.app.domain_events.models import DomainEvent
+
+    series = _sunday_service(events, db)
+    day = D(2026, 11, 1)
+    events.save_plan(series.id, day, PlanInput(status="final", service_theme="Thanksgiving", items=[
+        PlanItemInput(item_type="prayer", title="Opening prayer", person_name="Jane", duration_minutes=5),
+        PlanItemInput(item_type="sermon", title="Faith and hope", scripture_reference="Romans 5:1-5",
+                      person_name="David", notes="PRIVATE NOTES", duration_minutes=35),
+        PlanItemInput(item_type="song", title="Amazing Grace", song_key="G", duration_minutes=5),
+    ]))
+    occurrence = events.dao.get_occurrence(series.id, day)
+    event = DomainEvent(event_type="service_plan.finalized", entity_id=occurrence.id)
+    result = content.details(db, event, shared=True)
+    for expected in ("Morning Service", "09:00", "Thanksgiving", "Opening prayer",
+                     "Faith and hope", "Romans 5:1-5", "David", "Amazing Grace", "Key: G"):
+        assert expected in result
+    assert "PRIVATE NOTES" not in result
+    occurrence.plan_status = "draft"
+    db.flush()
+    assert not content.details(db, event, shared=True)

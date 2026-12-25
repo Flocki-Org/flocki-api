@@ -594,9 +594,11 @@ def test_email(data: email_templates.TemplateInput, db=DB, actor=Actor):
     values = {key: key.replace(".", " ") for key in email_templates.references(data)}
     values.update({"recipient.firstName": "Alex", "recipient.name": "Alex Meyer",
                    "recipient.email": "alex@example.org", "event.label": "Sample notification"})
+    sample = "Service: Morning service\nWhen: Sun, 27 Dec 2026 · 09:00–10:30\nService leader: Alex Meyer\nSermon: Grace and truth\nPassage: John 1:14\nPreacher: Sam Jones"
+    values["event.details"] = sample
     data.subject = "[Test] " + data.subject
     try:
-        message = email_templates.render(data, values, recipient, "https://example.org/")
+        message = email_templates.render(data, values, recipient, "https://example.org/", activity_details=sample)
         asyncio.run(provider.send(with_unsubscribe(message, actor.id)))
     except (email_transport.EmailBlocked, email_transport.EmailRetry):
         raise HTTPException(502, "Test email could not be confirmed") from None

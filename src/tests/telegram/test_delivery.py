@@ -411,3 +411,46 @@ def test_telegram_receipt_bound_to_person_or_shared_group(database):
             with pytest.raises(HTTPException) as exc:
                 received_event(db, db.get(User, 2), receipt)
             assert exc.value.status_code == 404
+
+
+def test_sermon_notification_delivers_real_details_to_mapped_chat_and_authorized_dm(database, monkeypatch):
+    from src.app.domain_events import router
+    from src.app.sermons.models import Sermon
+
+    monkeypatch.setattr(router, "may_dispatch_rule", lambda *_: True)
+    monkeypatch.setattr(dispatch, "visible_to_recipient", lambda db, uid, event: uid == 1)
+    calls = {}
+
+    async def send(token, chat_id, text, **options):
+        calls[chat_id] = text
+        return "123"
+
+    monkeypatch.setattr(transport, "send_message", send)
+
+    async def verify():
+        engine = dispatch.make_engine(database.url)
+        sessions = async_sessionmaker(engine)
+        with Session(database) as db:
+            db.add(Sermon(id=1, title="Grace and truth", passage="John 1:14", preacher_id=1,
+                          manuscript="SECRET CONTENT"))
+            for kind, recipient in (("telegram_chat", "1"), ("telegram_dm", "1"), ("telegram_dm", "3")):
+                db.add(Rule(event_type="sermon.created", target_kind=kind, target_id=recipient,
+                            enabled=True, created_by=1))
+            db.flush()
+            publish(db, "sermon.created", entity_id=1)
+            db.commit()
+        async with sessions.begin() as db:
+            while await dispatch.fan_out_one(db):
+                pass
+        for _ in range(5):
+            if not await dispatch.deliver_due(sessions):
+                break
+        await engine.dispose()
+
+    asyncio.run(verify())
+    for chat in (-100, 501):
+        assert "Grace and truth" in calls[chat] and "John 1:14" in calls[chat] and "Preacher: Ada" in calls[chat]
+        assert "SECRET CONTENT" not in calls[chat]
+        assert "https://citychurch.flocki.cloud/notifications/activity/" in calls[chat]
+    assert "You have a new notification" in calls[503]
+    assert "Grace and truth" not in calls[503]

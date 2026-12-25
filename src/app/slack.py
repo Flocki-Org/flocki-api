@@ -644,6 +644,15 @@ def open_link(origin, path):
     return dict(type="section", text=dict(type="mrkdwn", text="<"+origin+path+"|Open in Flocki>"))
 
 
+def legacy_step_notice_summary(config, run, detail):
+    # These pre-cutover jobs notify, rather than assign, the recipient.
+    # Task instructions remain in the permission-checked Flocki view.
+    from src.app.domain_events.content import bounded, date_label, field
+    fields = config.get("fields", {}).get(str(run.flow), [])
+    return bounded([field("Person", detail["person"]) if "name" in fields else "",
+                    field("Flow", detail["flow"]), field("Due", date_label(detail["due"]))])
+
+
 def publish_step_notice(db, c, j, run, step, origin):
     # Drain pre-migration jobs only. New DMs use the domain dispatcher.
     from src.app.people_flows.service import notification_step
@@ -671,8 +680,10 @@ def publish_step_notice(db, c, j, run, step, origin):
         if dest in audience(db, c, "task", owner):
             return "deduplicated"
 
-    slack(c, "chat.postMessage", channel=dest, text="Flocki update",
-          blocks=[heading(step.name), section("People Flow notification"),
+    detail = notification_step(db, db.get(User, uid), data["entry"])
+    summary = legacy_step_notice_summary(c, run, detail)
+    slack(c, "chat.postMessage", channel=dest, text="People Flow notification",
+          blocks=[heading(step.name), section(summary or "People Flow notification"),
                   open_link(origin, f"/notifications/flow-step/{data['entry']}")],
           unfurl_links=False, unfurl_media=False)
     return "sent"
@@ -690,7 +701,8 @@ def publish(db,c,j):
         owner="group:"+str(plan.worship_team_group_id)
         if not plan.worship_team_group_id:
             return "blocked"
-        text=f"Service plan ready · {plan.moved_to_date or plan.original_date}"
+        from src.app.domain_events.content import bounded, service_lines
+        text = "\n".join(filter(None, ("Service plan ready", bounded(service_lines(db, plan)))))
         path=f"/services/{plan.series_id}/{plan.original_date}"
     else:
         run=db.get(Run,j.target,with_for_update=True)
@@ -770,7 +782,8 @@ def publish(db,c,j):
             blocks.insert(0, heading(step.name))
             blocks.append(dict(type="actions",elements=[dict(type="button",action_id="complete",
                           value=j.id,text=dict(type="plain_text",text="Task complete"))]))
-        res=slack(c,"chat.postMessage",channel=dest,blocks=blocks,text="Flocki update",
+        res=slack(c,"chat.postMessage",channel=dest,blocks=blocks,
+                  text=(step.name + "\n" if j.kind=="task" else "") + text[:2900], mrkdwn=False,
                   unfurl_links=False,unfurl_media=False)
         if j.kind=="plan":
             put(db,sent_key,{"digest":data["digest"]})
@@ -800,7 +813,8 @@ def prepare_publish(db, c, j):
         owner = "group:"+str(occ.worship_team_group_id)
         if not occ.worship_team_group_id:
             return "blocked"
-        plan.update(text=f"Service plan ready · {occ.moved_to_date or occ.original_date}",
+        from src.app.domain_events.content import bounded, service_lines
+        plan.update(text="\n".join(filter(None, ("Service plan ready", bounded(service_lines(db, occ))))),
                     path=f"/services/{occ.series_id}/{occ.original_date}", owner=owner, target=j.target)
     else:
         run = db.get(Run, j.target)
@@ -873,7 +887,9 @@ def prepare_step_notice(db, c, j, run, step, origin):
         return "skipped"
     owner = run.assignee or step.owner
     route = next((r for r in c["routes"] if r["kind"] == "task" and r["owner"] == owner), None)
-    plan = {"kind": "step_notice", "config": c, "dest": dest, "step_name": step.name,
+    detail = notification_step(db, db.get(User, uid), data["entry"])
+    summary = legacy_step_notice_summary(c, run, detail)
+    plan = {"kind": "step_notice", "config": c, "dest": dest, "step_name": step.name, "text": summary,
             "origin": origin, "entry": data["entry"], "ops": [], "writes": []}
     if owner and (owner.startswith("user:") or (route and route["private"])):
         plan["audience"] = snapshot_audience(db, c, "task", owner)
@@ -925,7 +941,7 @@ def execute_publish(plan):
         if plan.get("dedupe_dest") and plan["dedupe_dest"] in resolve_audience(plan):
             return "deduplicated"
         slack(c, "chat.postMessage", channel=plan["dest"], text="Flocki update",
-              blocks=[heading(plan["step_name"]), section("People Flow notification"),
+              blocks=[heading(plan["step_name"]), section(plan.get("text") or "People Flow notification"),
                       open_link(plan["origin"], f"/notifications/flow-step/{plan['entry']}")],
               unfurl_links=False, unfurl_media=False)
         return "sent"
@@ -969,7 +985,9 @@ def execute_publish(plan):
             blocks.insert(0, heading(plan["step_name"]))
             blocks.append(dict(type="actions", elements=[dict(type="button", action_id="complete",
                           value=plan["job_id"], text=dict(type="plain_text", text="Task complete"))]))
-        res = slack(c, "chat.postMessage", channel=dest, blocks=blocks, text="Flocki update",
+        res = slack(c, "chat.postMessage", channel=dest, blocks=blocks,
+                    text=(plan["step_name"] + "\n" if plan["kind"] == "task" else "") + plan["text"][:2900],
+                    mrkdwn=False,
                     unfurl_links=False, unfurl_media=False)
         if plan["kind"] == "plan":
             plan.setdefault("writes", []).append(("sent", dest, plan["data"]["digest"]))

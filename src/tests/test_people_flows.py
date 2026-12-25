@@ -352,6 +352,8 @@ def test_pending_pre_migration_step_slack_delivery(sample, monkeypatch, mode):
         dm = next(m for m in calls if m["channel"] == "U2")
         assert "Task complete" not in str(dm)
         assert "Use the approved welcome template." not in str(dm)
+        assert "Person: 3" in str(dm)
+        assert "Flow: Classes" in str(dm)
         assert "/notifications/flow-step/" in str(dm)
     if mode == "channel":
         channel = next(m for m in calls if m["channel"] == "C1")

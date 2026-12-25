@@ -316,8 +316,32 @@ def inbox(before: int | None = Query(None, gt=0), limit: int = Query(20, ge=1, l
             cursor = items[-1]["id"]
             break
         label, link = result
+        title = CATALOG[item.kind].label if item.kind in CATALOG else TITLES[item.kind]
+        # Only format the requested page, not every unread notice counted above.
+        from src.app.domain_events.content import details
+        from src.app.domain_events.dispatch import resolve_for_recipient
+        from src.app.domain_events.models import Delivery, DomainEvent
+        event = None
+        if item.kind == "domain_activity":
+            delivery = db.get(Delivery, item.target_id)
+            event = db.get(DomainEvent, delivery.event_id) if delivery else None
+            if event and event.event_type in CATALOG and resolve_for_recipient(db, actor, event):
+                title = CATALOG[event.event_type].label
+                label = details(db, event) or label
+        elif item.target_type == "domain_event":
+            event = db.get(DomainEvent, item.target_id)
+            if event and event.event_type in CATALOG:
+                label = details(db, event) or label
+        else:
+            # A built-in subscription may have deduplicated the rule's inbox
+            # delivery. Give those notices the same readable content.
+            legacy = {"service_final_updated": "service_plan.finalized", "service_created": "calendar.event_created"}
+            key = legacy.get(item.kind) or next((key for key, definition in CATALOG.items()
+                if definition.legacy_kind == item.kind and definition.target_type == item.target_type), None)
+            if key and CATALOG[key].target_type == item.target_type:
+                label = details(db, type("Activity", (), {"event_type": key, "entity_id": item.target_id})()) or label
         items.append({"id": item.id, "section": ({"people_flows": "People Flows", "activity": "Activity"}[item.section]
-                                            if item.section in {"people_flows", "activity"} else SECTIONS[item.section][0]), "title": CATALOG[item.kind].label if item.kind in CATALOG else TITLES[item.kind],
+                                            if item.section in {"people_flows", "activity"} else SECTIONS[item.section][0]), "title": title,
                       "detail": label, "path": link, "created_at": item.created_at.replace(tzinfo=timezone.utc),
                       "read": item.read_at is not None})
     return {"items": items, "unread_count": unread_count, "next_before": cursor}

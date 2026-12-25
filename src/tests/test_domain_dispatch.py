@@ -206,7 +206,7 @@ def test_whole_church_dm_addresses_only_the_selected_linked_account(database, mo
             first_key, second_key = rows[0].access_key, rows[1].access_key
         origin = "https://citychurch.flocki.cloud/notifications/activity/"
         assert calls == [
-            ("USELECTED", {"label": "Person added", "direct_message": True, "open_link": origin + first_key}),
+            ("USELECTED", {"label": "Person added\nPerson: Test", "direct_message": True, "open_link": origin + first_key}),
             ("USELECTED", {"label": "You have a new notification", "direct_message": True, "open_link": origin + second_key}),
         ]
         await engine.dispose()
@@ -539,3 +539,120 @@ def test_processor_limits_and_standalone_entrypoint():
     assert callable(worker.run)
     assert "python -m src.app.domain_events.worker" in worker.__doc__
     assert "sleep" in worker.__doc__.lower()
+
+
+def test_rich_content_permissions_and_shared_safety(database, monkeypatch):
+    from src.app.domain_events import content
+    from src.app.sermons.models import Sermon
+    from src.app.telegram.delivery import notice_text
+    from src.app.domain_events.email_templates import TemplateInput, render
+
+    with Session(database) as db:
+        db.get(Person, 1).last_name = "Preacher"
+        db.add(Sermon(id=1, title="Grace <and> truth", passage="John 1:14", preacher_id=1,
+                      manuscript="PRIVATE MANUSCRIPT", outline="PRIVATE OUTLINE", service_notes="PRIVATE NOTES"))
+        db.flush()
+        event = DomainEvent(event_type="sermon.created", entity_id=1)
+        body = content.message(db, event, "Sermon created", shared=True)
+        assert "Title: Grace <and> truth" in body
+        assert "Passage: John 1:14" in body
+        assert "Preacher: Test Preacher" in body
+        assert "PRIVATE" not in body
+        rendered = notice_text(label="Sermon created", open_link="https://example.test/activity",
+                               shared=True, event_type=event.event_type, body=body)
+        assert "Grace &lt;and&gt; truth" in rendered and "John 1:14" in rendered
+        assert "Open in Flocki" in rendered
+        assert content.message(db, event, "Sermon created", user_id=1) == content.GENERIC
+        monkeypatch.setattr(dispatch, "visible_to_recipient", lambda *_: True)
+        assert content.message(db, event, "Sermon created", user_id=1) == body
+        template = TemplateInput(name="Notice", subject="Sermon created", heading="New sermon", body="Hello!")
+        email = render(template, {}, "test@example.org", "https://example.test", activity_details=content.details(db, event))
+        assert "John 1:14" in email.text and "Grace &lt;and&gt; truth" in email.html
+        assert "PRIVATE" not in email.text
+        person = DomainEvent(event_type="person.created", entity_id=1)
+        assert content.message(db, person, "Person added", shared=True) == content.GENERIC
+        assert "Test Preacher" in content.message(db, person, "Person added", user_id=1)
+
+
+def test_telegram_rich_message_preserves_link_and_escaping():
+    from src.app.telegram.delivery import notice_text
+
+    body = "Sermon created\n" + "\n".join(["<" * 300] * 9)
+    text = notice_text(label="Sermon created", shared=True, event_type="sermon.created",
+                       open_link="https://example.test/receipt", body=body)
+    assert len(text) <= 4096
+    assert "<a href=\"https://example.test/receipt\">Open in Flocki</a>" in text
+    assert "More details" in text and "&lt;" in text
+
+
+def test_all_personal_activity_types_have_meaningful_content(database, monkeypatch):
+    from datetime import date, time
+    from src.app.domain_events import content
+    from src.app.events.models.database.models import EventType, EventSeries
+    from src.app.people_flows.models import Flow, Step, Run
+    from src.app.departments.models.database.models import Department
+    from src.app.ministry_tasks.models import TaskCard, TaskColumn
+
+    monkeypatch.setattr(dispatch, "visible_to_recipient", lambda *_: True)
+    with Session(database) as db:
+        db.add_all([
+            EventType(id=1, name="Meeting"),
+            Department(id=1, name="Hospitality"),
+            Flow(id=1, name="Welcome process", description="", options={}, creator=1, state="published"),
+        ])
+        db.flush()
+        db.add_all([
+            EventSeries(id=1, event_type_id=1, title="Team meeting", description="Discuss plans",
+                        start_date=date(2026, 12, 27), start_time=time(9), end_time=time(10)),
+            Step(id=1, flow=1, position=1, name="Welcome", instructions="Call the visitor", actions=[]),
+            Step(id=2, flow=1, position=2, name="Follow up", instructions="Arrange visit", actions=[]),
+            TaskColumn(id=1, ministry_id=1, name="To do", position=1),
+        ])
+        db.flush()
+        db.add_all([
+            Run(id=1, flow=1, person=1, step=2, credits=[], deadline=date(2026, 12, 28)),
+            TaskCard(id=1, ministry_id=1, column_id=1, title="Prepare welcome packs",
+                     description="Bring 10 packs", assignee_person_id=1, created_by=1),
+        ])
+        db.flush()
+        for key in [key for key in CATALOG if key.startswith("people_flow.")]:
+            event = DomainEvent(event_type=key, entity_id=1, completed_step_id=1, entered_step_id=2)
+            result = content.details(db, event)
+            assert all(value in result for value in ("Test", "Welcome process", "Welcome", "Follow up"))
+            assert content.details(db, event, shared=True) == ""
+        for key in [key for key in CATALOG if key.startswith("ministry_task.")]:
+            event = DomainEvent(event_type=key, entity_id=1, entered_column_id=1)
+            assert all(value in content.details(db, event) for value in ("Prepare welcome packs", "Hospitality", "To do", "Bring 10 packs"))
+            assert content.details(db, event, shared=True) == ""
+        event = DomainEvent(event_type="calendar.event_created", entity_id=1)
+        assert "Team meeting" in content.details(db, event)
+        assert "09:00–10:00" in content.details(db, event)
+        assert not content.details(db, event, shared=True)
+        db.get(EventSeries, 1).website_public = True
+        assert "Team meeting" in content.details(db, event, shared=True)
+        assert "Discuss plans" not in content.details(db, event, shared=True)
+
+
+def test_inbox_renders_rich_content_only_with_current_access(database, monkeypatch):
+    from src.app.notifications import router
+    from src.app.sermons.models import Sermon
+
+    with Session(database) as db:
+        db.add(Sermon(id=1, title="A sermon on grace", passage="Romans 5", preacher_id=1, manuscript="SECRET"))
+        event = DomainEvent(event_type="sermon.created", entity_id=1)
+        db.add(event)
+        db.flush()
+        delivery = Delivery(event_id=event.id, target_kind="person", target_id="1", status="sent")
+        db.add(delivery)
+        db.flush()
+        dispatch.deliver_inbox(db, 1, event, delivery)
+        db.flush()
+        user = db.get(User, 1)
+        service = dispatch_inbox_service(db)
+        result = router.inbox(before=None, limit=20, service=service, actor=user)["items"][0]
+        assert result["detail"] is None
+        monkeypatch.setattr(router, "grant_scopes", lambda *args: {"global"} if args[-1] == "sermons.view" else set())
+        result = router.inbox(before=None, limit=20, service=service, actor=user)["items"][0]
+        assert result["title"] == "Sermon created"
+        assert "A sermon on grace" in result["detail"] and "Romans 5" in result["detail"]
+        assert "SECRET" not in result["detail"]
