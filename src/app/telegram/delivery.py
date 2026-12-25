@@ -149,13 +149,26 @@ def destination_key(destination):
     return sha256(f'{destination.get("bot_id")}:{destination["chat_id"]}:{destination.get("thread_id") or 0}'.encode()).hexdigest()
 
 
-def notice_text(*, label: str, open_link: str | None, shared: bool, event_type: str) -> str:
+def notice_text(*, label: str, open_link: str | None, shared: bool, event_type: str, body: str | None = None) -> str:
     definition = CATALOG.get(event_type)
     confidential = bool(definition and definition.section in SHARED_SECTIONS)
     heading = MINIMAL if shared or confidential else (label or MINIMAL)
-    lines = [escape(f"Flocki: {heading}")]
-    if open_link:
-        lines.append(f'<a href="{escape(open_link)}">Open in Flocki</a>')
+    # Rich summaries have already been access-filtered. Keep the escaped HTML
+    # and intact link inside Telegram's limit, including unusually escaped input.
+    from html import escape as escape_attribute
+    link = f'<a href="{escape_attribute(open_link, quote=True)}">Open in Flocki</a>' if open_link else ""
+    parts = (body if body is not None else heading).splitlines()
+    lines = []
+    used = len(link) + 1
+    for index, line in enumerate(parts):
+        rendered = escape(("Flocki: " if index == 0 else "") + line)
+        if used + len(rendered) + 1 > 3900:
+            lines.append("More details in Flocki.")
+            break
+        lines.append(rendered)
+        used += len(rendered) + 1
+    if link:
+        lines.append(link)
     return "\n".join(lines)
 
 

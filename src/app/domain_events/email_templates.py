@@ -8,7 +8,7 @@ from src.app.domain_events.email_transport import EmailBlocked, Message, address
 from src.app.domain_events.registry import CATALOG
 
 TOKEN = re.compile(r"\{\{\s*([a-zA-Z][a-zA-Z0-9_.]*)\s*\}\}")
-COMMON = ("recipient.firstName", "recipient.name", "recipient.email", "event.label", "event.date")
+COMMON = ("recipient.firstName", "recipient.name", "recipient.email", "event.label", "event.date", "event.details")
 FIELDS = {
     "sermon": ("sermon.title", "sermon.passage", "sermon.preacher"),
     "person": ("person.name",),
@@ -75,8 +75,9 @@ def context(db, user, event, detail, recipient):
     kind = CATALOG[event.event_type].target_type
     if kind == "sermon":
         sermon = db.get(Sermon, event.entity_id)
+        from src.app.domain_events.content import name
         values.update({"sermon.title": sermon.title or "Untitled sermon", "sermon.passage": sermon.passage or "—",
-                       "sermon.preacher": sermon.preacher_name or "—"})
+                       "sermon.preacher": name(db, sermon.preacher_id, sermon.preacher_name) or "—"})
     elif kind == "person":
         values["person.name"] = person_name(db.get(Person, event.entity_id))
     elif kind is None:
@@ -99,12 +100,16 @@ def context(db, user, event, detail, recipient):
     return values
 
 
-def render(template, values, recipient, link):
+def render(template, values, recipient, link, *, activity_details=""):
     def fill(value):
         return TOKEN.sub(lambda match: values[match.group(1)], value)
 
     subject = " ".join(fill(template.subject).split())[:250]
     heading, body, footer, button = map(fill, (template.heading, template.body, template.footer, template.button))
+    existing = "\n".join((subject, heading, body, footer))
+    missing = [line for line in activity_details.splitlines() if line and line not in existing]
+    if missing:
+        body += "\n\n## Activity details\n" + "\n".join(missing)
     if not subject or sum(map(len, (heading, body, footer, button))) > 30000:
         raise EmailBlocked()
     text = f"{heading}\n\n{body}\n\n{button}: {link}\n\n{footer}".strip()
@@ -156,7 +161,9 @@ def prepare(db, rule, event, job, link):
                                 heading="You have a new notification",
                                 body="Sign in to Flocki to view this activity or request access.")
         return render(generic, {}, recipient, link)
+    from src.app.domain_events.content import details
     values = context(db, user, event, detail, recipient)
+    values["event.details"] = details(db, event)
     if getattr(rule, "step_id", None) or getattr(rule, "column_id", None):
         values["event.label"] = CATALOG[rule.event_type].label
-    return render(template, values, recipient, link)
+    return render(template, values, recipient, link, activity_details=values["event.details"])

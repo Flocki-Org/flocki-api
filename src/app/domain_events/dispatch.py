@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from src.app.domain_events import email_templates, email_transport, outbox
+from src.app.domain_events import content, email_templates, email_transport, outbox
 from src.app.domain_events.models import AccessRequest, Delivery, DomainEvent, Rule
 from src.app.domain_events.registry import CATALOG
 from src.app.notifications.models import Notice, now
@@ -407,42 +407,23 @@ async def claim_delivery(session, *, at=None):
             if not provider or not origin:
                 raise email_transport.EmailBlocked()
             make_receipt(job)
-            message = await session.run_sync(email_templates.prepare, rule, event, job,
-                                             origin + access_path(job))
-            from src.app.domain_events.email_limits import with_unsubscribe
-            group_id = rule.target_id if rule.target_kind == "email_group" else None
-            prepared.update(send=True, transport="email", provider=provider,
-                            recipient=message.recipient,
-                            message=with_unsubscribe(message, int(job.target_id), group_id))
+            prepared.update(send=True, transport="email", provider=provider)
         elif job.target_kind == "telegram_dm":
-            from src.app.telegram.delivery import dm_destination, notice_text
+            from src.app.telegram.delivery import dm_destination
             destination, reason = await session.run_sync(dm_destination, int(job.target_id), event)
             if not destination:
                 _finish(job, "blocked", at, error=reason or "telegram private link is missing")
                 return prepared
             make_receipt(job)
-            label = CATALOG[rule.event_type].label
-            from src.app.telegram.delivery import user_id_for_person
-            account_id = await session.run_sync(user_id_for_person, int(job.target_id))
-            if not account_id or not await session.run_sync(visible_to_recipient, account_id, event):
-                label = "You have a new notification"
-            origin = web_origin("FLOCKI_TELEGRAM_WEB_ORIGIN") or web_origin("FLOCKI_SLACK_WEB_ORIGIN")
-            open_link = (origin + access_path(job)) if origin and account_id else None
-            prepared.update(send=True, transport="telegram", destination=destination,
-                            text=notice_text(label=label, open_link=open_link, shared=False,
-                                             event_type=event.event_type))
+            prepared.update(send=True, transport="telegram", destination=destination)
         elif job.target_kind == "telegram_chat":
-            from src.app.telegram.delivery import chat_destination, notice_text
+            from src.app.telegram.delivery import chat_destination
             destination, reason = await session.run_sync(chat_destination, int(job.target_id), event)
             if not destination:
                 _finish(job, "blocked", at, error=reason or "telegram group mapping is missing")
                 return prepared
             make_receipt(job)
-            origin = web_origin("FLOCKI_TELEGRAM_WEB_ORIGIN") or web_origin("FLOCKI_SLACK_WEB_ORIGIN")
-            open_link = (origin + access_path(job)) if origin else None
-            prepared.update(send=True, transport="telegram", destination=destination,
-                            text=notice_text(label=CATALOG[rule.event_type].label, open_link=open_link,
-                                             shared=True, event_type=event.event_type))
+            prepared.update(send=True, transport="telegram", destination=destination)
         elif job.target_kind == "slack_dm":
             destination = await session.run_sync(slack_dm_destination, int(job.target_id), event)
             if not destination:
@@ -450,8 +431,6 @@ async def claim_delivery(session, *, at=None):
                 return prepared
             config, member = destination
             make_receipt(job)
-            if not await session.run_sync(visible_to_recipient, int(job.target_id), event):
-                label = "You have a new notification"
             open_link = slack_open_link(job)
             prepared.update(send=True, transport="slack", config=config, channel=member,
                             label=label, direct_message=True,
@@ -487,8 +466,18 @@ async def recheck_delivery(session, claimed, *, at=None):
             _finish(job, "blocked", at, error="email transport is no longer configured")
             claimed["send"] = False
         else:
-            from src.app.domain_events.email_limits import reserve
-            recipient = claimed.get("recipient") or claimed["message"].recipient
+            from src.app.domain_events.email_limits import reserve, with_unsubscribe
+            try:
+                message = await session.run_sync(email_templates.prepare, rule, event, job,
+                                                 email_origin() + access_path(job))
+                group_id = rule.target_id if rule.target_kind == "email_group" else None
+                claimed["message"] = with_unsubscribe(message, int(job.target_id), group_id)
+            except email_transport.EmailBlocked as exc:
+                _finish(job, "blocked", at, error=exc)
+                claimed["send"] = False
+                return claimed
+            recipient = message.recipient
+            claimed["recipient"] = recipient
             if not await session.run_sync(reserve, recipient):
                 _finish(job, "blocked", at, error="email budget is exhausted")
                 claimed["send"] = False
@@ -549,7 +538,38 @@ async def recheck_delivery(session, claimed, *, at=None):
         else:
             claimed["config"], trust = destination
             claimed["options"] = {"trusted_members": trust}
+    if claimed.get("send") and job.target_kind != "email":
+        label = CATALOG[rule.event_type].label
+        if job.target_kind in {"telegram_dm", "telegram_chat"}:
+            from src.app.telegram.delivery import notice_text, user_id_for_person
+            shared = job.target_kind == "telegram_chat"
+            account_id = None if shared else await session.run_sync(user_id_for_person, int(job.target_id))
+            origin = web_origin("FLOCKI_TELEGRAM_WEB_ORIGIN") or web_origin("FLOCKI_SLACK_WEB_ORIGIN")
+            open_link = origin + access_path(job) if origin and (shared or account_id) else None
+            body = await session.run_sync(content.message, event, label, user_id=account_id, shared=shared,
+                                          shared_group_id=int(job.target_id) if shared else None)
+            claimed["text"] = notice_text(label=label, open_link=open_link, shared=shared,
+                                          event_type=event.event_type, body=body)
+        elif job.target_kind == "slack_dm":
+            claimed["label"] = await session.run_sync(content.message, event, label, user_id=int(job.target_id))
+        else:
+            # A mapped channel does not grant access to sensitive personal records.
+            detail = await session.run_sync(content.details, event, shared=True, shared_group_id=rule.scope_id)
+            if not detail and trust:
+                # Only disclose sensitive fields if every potentially allowed
+                # Slack member currently has access; Slack verifies the actual
+                # channel membership before sending. Otherwise keep the label.
+                detail = await session.run_sync(trusted_channel_details, event, claimed["config"], trust)
+            claimed["label"] = "\n".join(filter(None, (label, detail)))
     return claimed
+
+
+def trusted_channel_details(db, event, config, trust):
+    from src.app.slack import links
+
+    authorized = {member for uid, member in links(db, config).items()
+                  if member in trust and visible_to_recipient(db, uid, event)}
+    return content.details(db, event) if trust and authorized == trust else ""
 
 
 async def send_claimed_delivery(claimed):
