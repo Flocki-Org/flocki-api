@@ -184,6 +184,9 @@ app.include_router(global_search.router)
 app.include_router(notifications.router)
 from src.app.slack import router as slack_router, run_outbox
 app.include_router(slack_router)
+from src.app.telegram.router import router as telegram_router, webhook_router as telegram_webhook_router
+app.include_router(telegram_router)
+app.include_router(telegram_webhook_router)
 from src.app.domain_events.router import router as domain_notification_router
 app.include_router(domain_notification_router)
 from src.app.domain_events.access_requests import router as domain_access_requests_router

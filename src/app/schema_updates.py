@@ -86,6 +86,7 @@ REVISIONS = (
     "061_repair_composite_tenant_fks",
     "062_roster_assignment_note",
     "063_outbox_leases",
+    "064_telegram_config",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -172,6 +173,9 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
         if "061_repair_composite_tenant_fks" in pending:
             from src.app.tenancy.migrate import repair_composite_tenant_foreign_keys
             repair_composite_tenant_foreign_keys(connection)
+        if connection.dialect.name == "postgresql" and inspect(connection).has_table("telegram_config"):
+            from src.app.tenancy.migrate import apply_telegram_isolation
+            apply_telegram_isolation(connection)
         if renamed and connection.dialect.name == "postgresql":
             _legacy_ministry_views(connection, renamed)
         for revision in pending:

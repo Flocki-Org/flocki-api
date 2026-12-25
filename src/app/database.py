@@ -25,6 +25,7 @@ _SHARED_MAPPED = frozenset({
     "domain_event_types",
     "tenants",
     "tenant_provisioning_credentials",
+    "telegram_integrations",
 })
 _MANUAL_TENANT = frozenset({"slack_state"})
 
@@ -212,11 +213,18 @@ Base = declarative_base(cls=_TenantDeclarative)
 
 
 def get_db():
-    from src.app.tenancy.session import bind_request_session
+    from src.app.tenancy.context import current_tenant_id
+    from src.app.tenancy.session import bind_registry_session, bind_request_session
 
     db = SessionLocal()
     try:
-        bind_request_session(db)
+        # Public Telegram webhooks resolve the church from the registry and
+        # therefore arrive with no tenant context. Shared-table reads stay
+        # available; tenant tables remain hidden by RLS until a tenant is bound.
+        if current_tenant_id() is None:
+            bind_registry_session(db)
+        else:
+            bind_request_session(db)
         yield db
     finally:
         db.close()

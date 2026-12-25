@@ -69,8 +69,137 @@ def apply_tenant_isolation(connection: Connection) -> None:
         _invalidate_legacy_credentials(connection)
         _migrate_local_media(connection)
         _postgres_roles_and_rls(connection, tables)
+        apply_telegram_isolation(connection)
     elif dialect == "sqlite":
         _sqlite_backfill(connection, tables, citychurch)
+
+
+def apply_telegram_isolation(connection: Connection) -> None:
+    """Install RLS for Telegram tenant tables and the shared webhook registry.
+
+    Do not re-run the full tenant isolation installer here. That path deletes
+    browser sessions and is unsafe on an already isolated database.
+    """
+    if connection.dialect.name != "postgresql":
+        return
+    tables = [item for item in _tenant_tables(connection) if item[1] in {"telegram_config", "telegram_updates"}]
+    if tables:
+        for schema, table in tables:
+            _add_tenant_column(connection, schema, table, CITYCHURCH_ID)
+        _postgres_constraints(connection, tables)
+        _install_telegram_tenant_rls(connection, tables)
+    _repair_tenant_role_grants(connection)
+    _repair_tenant_policies(connection)
+    if not inspect(connection).has_table("telegram_integrations"):
+        return
+    connection.execute(text(
+        f"GRANT SELECT, INSERT, UPDATE, DELETE ON telegram_integrations TO {RUNTIME_ROLE}, {CONTROL_ROLE}"
+    ))
+    if not _constraint_exists(connection, "public", "telegram_integrations", "fk_telegram_integrations_tenant"):
+        connection.execute(text(
+            "ALTER TABLE telegram_integrations ADD CONSTRAINT fk_telegram_integrations_tenant "
+            "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+        ))
+    connection.execute(text("ALTER TABLE telegram_integrations ENABLE ROW LEVEL SECURITY"))
+    connection.execute(text("ALTER TABLE telegram_integrations FORCE ROW LEVEL SECURITY"))
+    connection.execute(text("DROP POLICY IF EXISTS telegram_integrations_runtime_select ON telegram_integrations"))
+    connection.execute(text(
+        f"CREATE POLICY telegram_integrations_runtime_select ON telegram_integrations "
+        f"FOR SELECT TO {RUNTIME_ROLE} USING (true)"
+    ))
+    connection.execute(text("DROP POLICY IF EXISTS telegram_integrations_runtime_write ON telegram_integrations"))
+    connection.execute(text(
+        f"""
+        CREATE POLICY telegram_integrations_runtime_write ON telegram_integrations
+        FOR ALL TO {RUNTIME_ROLE}
+        USING (tenant_id = NULLIF(current_setting('{TENANT_SETTING}', true), '')::uuid)
+        WITH CHECK (tenant_id = NULLIF(current_setting('{TENANT_SETTING}', true), '')::uuid)
+        """
+    ))
+    connection.execute(text("DROP POLICY IF EXISTS telegram_integrations_control ON telegram_integrations"))
+    connection.execute(text(
+        f"CREATE POLICY telegram_integrations_control ON telegram_integrations "
+        f"FOR ALL TO {CONTROL_ROLE} USING (true) WITH CHECK (true)"
+    ))
+    connection.execute(text("DROP POLICY IF EXISTS telegram_integrations_owner ON telegram_integrations"))
+    connection.execute(text(
+        f"""
+        CREATE POLICY telegram_integrations_owner ON telegram_integrations
+        FOR ALL TO CURRENT_USER
+        USING (true) WITH CHECK (true)
+        """
+    ))
+    connection.execute(text("REVOKE ALL ON telegram_integrations FROM PUBLIC"))
+
+
+def _install_telegram_tenant_rls(connection: Connection, tables: list[tuple[str, str]]) -> None:
+    connection.execute(text(f"GRANT USAGE ON SCHEMA public TO {RUNTIME_ROLE}, {CONTROL_ROLE}"))
+    for schema, table in tables:
+        qualified = _qualified(connection, schema, table)
+        connection.execute(text(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {qualified} TO {RUNTIME_ROLE}, {CONTROL_ROLE}"))
+        connection.execute(text(f"ALTER TABLE {qualified} ENABLE ROW LEVEL SECURITY"))
+        connection.execute(text(f"ALTER TABLE {qualified} FORCE ROW LEVEL SECURITY"))
+        policy = f"tenant_isolation_{table}"[:63]
+        connection.execute(text(f"DROP POLICY IF EXISTS {policy} ON {qualified}"))
+        connection.execute(text(
+            f"""
+            CREATE POLICY {policy} ON {qualified}
+            FOR ALL TO {RUNTIME_ROLE}, {CONTROL_ROLE}
+            USING (tenant_id = NULLIF(current_setting('{TENANT_SETTING}', true), '')::uuid)
+            WITH CHECK (tenant_id = NULLIF(current_setting('{TENANT_SETTING}', true), '')::uuid)
+            """
+        ))
+        owner_policy = f"tenant_isolation_owner_{table}"[:63]
+        connection.execute(text(f"DROP POLICY IF EXISTS {owner_policy} ON {qualified}"))
+        connection.execute(text(
+            f"""
+            CREATE POLICY {owner_policy} ON {qualified}
+            FOR ALL TO CURRENT_USER
+            USING (tenant_id = NULLIF(current_setting('{TENANT_SETTING}', true), '')::uuid)
+            WITH CHECK (tenant_id = NULLIF(current_setting('{TENANT_SETTING}', true), '')::uuid)
+            """
+        ))
+        sequence = f"{table}_id_seq"
+        if inspect(connection).has_sequence(sequence) if hasattr(inspect(connection), "has_sequence") else True:
+            connection.execute(text(
+                f"GRANT USAGE, SELECT ON SEQUENCE {sequence} TO {RUNTIME_ROLE}, {CONTROL_ROLE}"
+            ))
+
+
+def _repair_tenant_policies(connection: Connection) -> None:
+    """Keep control-plane setup able to read tenant rows under FORCE RLS."""
+    for schema, table in _tenant_tables(connection):
+        qualified = _qualified(connection, schema, table)
+        policy = f"tenant_isolation_{table}"[:63]
+        connection.execute(text(f"DROP POLICY IF EXISTS {policy} ON {qualified}"))
+        connection.execute(text(
+            f"""
+            CREATE POLICY {policy} ON {qualified}
+            FOR ALL TO {RUNTIME_ROLE}, {CONTROL_ROLE}
+            USING (tenant_id = NULLIF(current_setting('{TENANT_SETTING}', true), '')::uuid)
+            WITH CHECK (tenant_id = NULLIF(current_setting('{TENANT_SETTING}', true), '')::uuid)
+            """
+        ))
+
+
+def _repair_tenant_role_grants(connection: Connection) -> None:
+    """Restore runtime/control grants if a partial installer left them incomplete."""
+    for schema, table in _tenant_tables(connection):
+        qualified = _qualified(connection, schema, table)
+        connection.execute(text(
+            f"GRANT SELECT, INSERT, UPDATE, DELETE ON {qualified} TO {RUNTIME_ROLE}, {CONTROL_ROLE}"
+        ))
+    sequences = connection.execute(text(
+        "SELECT sequence_schema, sequence_name FROM information_schema.sequences "
+        "WHERE sequence_schema IN ('public', 'flocki_lyrics')"
+    ))
+    for schema, name in sequences:
+        if name == "tenant_provisioning_credentials_id_seq":
+            continue
+        qualified = _qualified(connection, schema, name)
+        connection.execute(text(
+            f"GRANT USAGE, SELECT ON SEQUENCE {qualified} TO {RUNTIME_ROLE}, {CONTROL_ROLE}"
+        ))
 
 
 def _ensure_registry(connection: Connection) -> None:

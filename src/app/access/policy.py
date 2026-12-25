@@ -21,6 +21,7 @@ PUBLIC = {
     ("POST", "/notification-rules/email-unsubscribe"),
     ("POST", "/notification-rules/email-feedback"),
     ("POST", "/integrations/slack/deliver"),
+    ("POST", "/webhooks/telegram/{integration_id}"),
     ("GET", "/website-api/website"), ("GET", "/website-api/website/images/{image_id}"),
     ("GET", "/website-api/events"), ("GET", "/website-api/services"), ("GET", "/website-api/sermons"),
     ("GET", "/"), ("GET", "/healthz"), ("GET", "/church/logo"),
@@ -36,6 +37,7 @@ PUBLIC = {
 }
 INDEPENDENT = {
     "src.app.slack",
+    "src.app.telegram.router",
     "src.app.venues.router",
     "src.app.rosters.router",
     "src.app.events.routers.event",
@@ -150,7 +152,16 @@ def media_parent_permissions(db, media_id):
     return restrictions
 
 
-def enforce_access(request: Request, db: Session = Depends(get_db), auth: AuthService = Depends(AuthService)):
+def get_access_db(request: Request):
+    route = request.scope.get("route")
+    path = getattr(route, "path", "")
+    if request.method == "POST" and path == "/webhooks/telegram/{integration_id}":
+        yield None
+        return
+    yield from get_db()
+
+
+def enforce_access(request: Request, db: Session | None = Depends(get_access_db), auth: AuthService = Depends(AuthService)):
     route = request.scope.get("route")
     path = getattr(route, "path", "")
     module = getattr(getattr(route, "endpoint", None), "__module__", "")

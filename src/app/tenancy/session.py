@@ -73,7 +73,8 @@ def install_session_hooks() -> None:
                 _TenantDeclarative,
                 lambda entity: entity.tenant_id == tenant_parameter
                     if getattr(entity, "__tablename__", None) not in (
-                        None, "tenant_provisioning_credentials", "tenants", "domain_event_types"
+                        None, "tenant_provisioning_credentials", "tenants", "domain_event_types",
+                        "telegram_integrations"
                     ) else true(),
                 include_aliases=True,
                 propagate_to_loaders=True,
