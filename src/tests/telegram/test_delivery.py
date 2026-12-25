@@ -413,7 +413,7 @@ def test_telegram_receipt_bound_to_person_or_shared_group(database):
             assert exc.value.status_code == 404
 
 
-def test_sermon_notification_delivers_real_details_to_mapped_chat_and_authorized_dm(database, monkeypatch):
+def test_sermon_notification_delivers_safe_details_to_mapped_chat_and_linked_dms(database, monkeypatch):
     from src.app.domain_events import router
     from src.app.sermons.models import Sermon
 
@@ -433,7 +433,10 @@ def test_sermon_notification_delivers_real_details_to_mapped_chat_and_authorized
         with Session(database) as db:
             db.add(Sermon(id=1, title="Grace and truth", passage="John 1:14", preacher_id=1,
                           manuscript="SECRET CONTENT"))
-            for kind, recipient in (("telegram_chat", "1"), ("telegram_dm", "1"), ("telegram_dm", "3")):
+            db.add(TelegramPersonLink(person_id=2, telegram_user_id=502, private_chat_id=502,
+                                      state="active", notify=True, created_at=now(), updated_at=now()))
+            for kind, recipient in (("telegram_chat", "1"), ("telegram_dm", "1"),
+                                    ("telegram_dm", "2"), ("telegram_dm", "3")):
                 db.add(Rule(event_type="sermon.created", target_kind=kind, target_id=recipient,
                             enabled=True, created_by=1))
             db.flush()
@@ -448,9 +451,11 @@ def test_sermon_notification_delivers_real_details_to_mapped_chat_and_authorized
         await engine.dispose()
 
     asyncio.run(verify())
-    for chat in (-100, 501):
+    for chat in (-100, 501, 502, 503):
         assert "Grace and truth" in calls[chat] and "John 1:14" in calls[chat] and "Preacher: Ada" in calls[chat]
         assert "SECRET CONTENT" not in calls[chat]
+    for chat in (-100, 501, 502):
         assert "https://citychurch.flocki.cloud/notifications/activity/" in calls[chat]
-    assert "You have a new notification" in calls[503]
-    assert "Grace and truth" not in calls[503]
+    # The verified Telegram-only person can receive the operational summary,
+    # but has no Flocki account to open a private notification receipt.
+    assert "/notifications/activity/" not in calls[503]

@@ -169,6 +169,7 @@ def dispatch_inbox_service(db):
 def test_whole_church_dm_addresses_only_the_selected_linked_account(database, monkeypatch):
     from src.app.domain_events import router
     from src.app.slack import put as put_slack
+    from src.app.sermons.models import Sermon
 
     monkeypatch.setattr(router, "may_dispatch_rule", lambda *_: True)
     monkeypatch.setattr(dispatch, "visible_to_recipient", lambda db, uid, event: event.entity_id != 9)
@@ -187,27 +188,33 @@ def test_whole_church_dm_addresses_only_the_selected_linked_account(database, mo
             put_slack(db, "config", dict(install="one", enabled=True, token="mock-token"))
             put_slack(db, "link:1", dict(install="one", verified=True, uid=1, member="USELECTED"))
             put_slack(db, "link:2", dict(install="one", verified=True, uid=2, member="UOTHER"))
-            db.add(Rule(event_type="person.created", target_kind="slack_dm", target_id="1", enabled=True))
+            db.add(Sermon(id=9, title="Grace and truth", passage="John 1:14", preacher_id=1,
+                          manuscript="SECRET MANUSCRIPT"))
+            db.add_all([Rule(event_type=key, target_kind="slack_dm", target_id="1", enabled=True)
+                        for key in ("person.created", "sermon.created")])
             db.flush()
             publish(db, "person.created", entity_id=1)
             publish(db, "person.created", entity_id=9)
+            publish(db, "sermon.created", entity_id=9)
             db.commit()
-        for _ in range(2):
+        for _ in range(3):
             async with sessions.begin() as db:
                 assert await dispatch.fan_out_one(db)
-        for _ in range(2):
+        for _ in range(3):
             assert await dispatch.deliver_due(sessions)
         assert not await dispatch.deliver_due(sessions)
         async with sessions() as db:
             rows = list(await db.scalars(select(Delivery).order_by(Delivery.id)))
-            assert [d.status for d in rows] == ["sent", "sent"]
+            assert [d.status for d in rows] == ["sent", "sent", "sent"]
             assert all(row.access_key for row in rows)
             assert rows[0].access_key != rows[1].access_key
-            first_key, second_key = rows[0].access_key, rows[1].access_key
+            first_key, second_key, third_key = [r.access_key for r in rows]
         origin = "https://citychurch.flocki.cloud/notifications/activity/"
         assert calls == [
             ("USELECTED", {"label": "Person added\nPerson: Test", "direct_message": True, "open_link": origin + first_key}),
             ("USELECTED", {"label": "You have a new notification", "direct_message": True, "open_link": origin + second_key}),
+            ("USELECTED", {"label": "Sermon created\nTitle: Grace and truth\nPassage: John 1:14\nPreacher: Test",
+                           "direct_message": True, "open_link": origin + third_key}),
         ]
         await engine.dispose()
 
@@ -562,7 +569,10 @@ def test_rich_content_permissions_and_shared_safety(database, monkeypatch):
                                shared=True, event_type=event.event_type, body=body)
         assert "Grace &lt;and&gt; truth" in rendered and "John 1:14" in rendered
         assert "Open in Flocki" in rendered
-        assert content.message(db, event, "Sermon created", user_id=1) == content.GENERIC
+        assert not dispatch.visible_to_recipient(db, 1, event)
+        assert content.message(db, event, "Sermon created", user_id=1) == body
+        person = DomainEvent(event_type="person.created", entity_id=1)
+        assert content.message(db, person, "Person added", user_id=1) == content.GENERIC
         monkeypatch.setattr(dispatch, "visible_to_recipient", lambda *_: True)
         assert content.message(db, event, "Sermon created", user_id=1) == body
         template = TemplateInput(name="Notice", subject="Sermon created", heading="New sermon", body="Hello!")
@@ -628,12 +638,15 @@ def test_all_personal_activity_types_have_meaningful_content(database, monkeypat
         assert "Team meeting" in content.details(db, event)
         assert "09:00–10:00" in content.details(db, event)
         assert not content.details(db, event, shared=True)
+        monkeypatch.setattr(dispatch, "visible_to_recipient", lambda *_: False)
+        assert content.recipient_details(db, 1, event) is None
         db.get(EventSeries, 1).website_public = True
         assert "Team meeting" in content.details(db, event, shared=True)
         assert "Discuss plans" not in content.details(db, event, shared=True)
+        assert content.recipient_details(db, 1, event) == content.details(db, event, shared=True)
 
 
-def test_inbox_renders_rich_content_only_with_current_access(database, monkeypatch):
+def test_inbox_renders_safe_sermon_summary_without_granting_current_access(database, monkeypatch):
     from src.app.notifications import router
     from src.app.sermons.models import Sermon
 
@@ -650,9 +663,48 @@ def test_inbox_renders_rich_content_only_with_current_access(database, monkeypat
         user = db.get(User, 1)
         service = dispatch_inbox_service(db)
         result = router.inbox(before=None, limit=20, service=service, actor=user)["items"][0]
-        assert result["detail"] is None
+        assert result["title"] == "Sermon created"
+        assert "A sermon on grace" in result["detail"] and "Romans 5" in result["detail"]
+        assert "SECRET" not in result["detail"]
+        assert result["path"] == dispatch.access_path(delivery)
+        assert dispatch.resolve_for_recipient(db, user, event) is None
         monkeypatch.setattr(router, "grant_scopes", lambda *args: {"global"} if args[-1] == "sermons.view" else set())
         result = router.inbox(before=None, limit=20, service=service, actor=user)["items"][0]
         assert result["title"] == "Sermon created"
         assert "A sermon on grace" in result["detail"] and "Romans 5" in result["detail"]
         assert "SECRET" not in result["detail"]
+
+
+def test_email_without_record_access_contains_only_safe_activity_summary(database):
+    from src.app.domain_events import email_templates
+    from src.app.domain_events.models import EmailTemplate
+    from src.app.notifications.models import Subscription
+    from src.app.sermons.models import Sermon
+
+    with Session(database) as db:
+        user = db.get(User, 1)
+        user.email = "test@example.org"
+        db.add(Subscription(user_id=1, section="email"))
+        db.add(Sermon(id=1, title="Faith and hope", passage="Romans 5", preacher_id=1,
+                      manuscript="PRIVATE MANUSCRIPT"))
+        template = EmailTemplate(id=1, **email_templates.TemplateInput(
+            name="Sermon notice", subject="{{sermon.title}}", heading="{{event.label}}",
+            body="PRIVATE CUSTOM MESSAGE: {{sermon.title}}").model_dump())
+        db.add(template)
+        db.flush()
+        event = DomainEvent(event_type="sermon.created", entity_id=1, created_at=now())
+        rule = Rule(event_type=event.event_type, target_kind="email", target_id="1", template_id=1)
+        job = Delivery(target_id="1")
+        assert dispatch.resolve_for_recipient(db, user, event) is None
+        result = email_templates.prepare(db, rule, event, job, "https://example.test/receipt")
+        assert result.subject == "Sermon created"
+        for value in ("Faith and hope", "Romans 5", "Preacher: Test"):
+            assert value in result.text and value in result.html
+        assert "PRIVATE" not in result.text and "PRIVATE" not in result.html
+        assert "https://example.test/receipt" in result.text
+        # Personal events still use the generic message without record access.
+        template.subject = template.heading = template.body = "{{event.label}}"
+        person = DomainEvent(event_type="person.created", entity_id=1, created_at=now())
+        generic = email_templates.prepare(db, rule, person, job, "https://example.test/receipt")
+        assert generic.subject == "New Flocki notification"
+        assert "Person: Test" not in generic.text

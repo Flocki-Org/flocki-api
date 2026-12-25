@@ -157,10 +157,15 @@ def prepare(db, rule, event, job, link):
         template = TemplateInput(**version.snapshot)
     detail = resolve_for_recipient(db, user, event)
     if not detail:
-        generic = TemplateInput(name="Private", subject="New Flocki notification",
-                                heading="You have a new notification",
+        # Do not render the custom template without record access: its text and
+        # variables may contain information beyond the approved summary.
+        from src.app.domain_events.content import safe_summary
+        summary = safe_summary(db, event)
+        label = CATALOG[event.event_type].label
+        generic = TemplateInput(name="Activity summary", subject=label if summary else "New Flocki notification",
+                                heading=label if summary else "You have a new notification",
                                 body="Sign in to Flocki to view this activity or request access.")
-        return render(generic, {}, recipient, link)
+        return render(generic, {}, recipient, link, activity_details=summary or "")
     from src.app.domain_events.content import details
     values = context(db, user, event, detail, recipient)
     values["event.details"] = details(db, event)

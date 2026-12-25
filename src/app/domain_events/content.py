@@ -3,8 +3,9 @@
 The envelope stays small. Resolve current source data at delivery time, never
 serialize arbitrary models or expose private notes, addresses, or credentials.
 A mapped shared chat is an approved destination, not proof of individual access.
-Only operational service/sermon details are shareable there; personal activities
-and non-public calendar details require the recipient's current access.
+Operational service/sermon details and public calendar summaries may also be
+sent to a configured direct recipient without record access. Personal
+activities and non-public calendar details require current record access.
 """
 from src.app.domain_events.registry import CATALOG
 
@@ -173,11 +174,21 @@ def details(db, event, *, shared=False, shared_group_id=None):
     return bounded(lines)
 
 
+def safe_summary(db, event):
+    """The allowlisted, non-private summary for any authorized notification recipient.
+
+    No group mapping is assumed for direct recipients. A private calendar
+    event stays private, and People Flow/person/task details stay protected.
+    The caller must still verify that the notification itself is authorized.
+    """
+    return details(db, event, shared=True) or None
+
+
 def recipient_details(db, user_id, event):
     from src.app.domain_events.dispatch import visible_to_recipient
-    if not user_id or not visible_to_recipient(db, user_id, event):
-        return None
-    return details(db, event)
+    if user_id and visible_to_recipient(db, user_id, event):
+        return details(db, event)
+    return safe_summary(db, event)
 
 
 def message(db, event, label, *, user_id=None, shared=False, shared_group_id=None):
