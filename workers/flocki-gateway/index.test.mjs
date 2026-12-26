@@ -200,6 +200,33 @@ test('Telegram webhook is tenant-specific and preserves only authenticated forwa
   assert.equal(calls.length, before);
 });
 
+test('Trello webhook accepts HEAD and POST and preserves only the signature header', async () => {
+  const path = '/api/webhooks/trello/12345678-1234-1234-1234-123456789abc';
+  const head = await hit('citychurch', path, { method: 'HEAD', headers: {
+    'X-Flocki-Tenant': 'spoofed', 'X-Flocki-Gateway-Secret': 'wrong', Cookie: 'private=1',
+  }});
+  assert.equal(calls.at(-1).url, 'https://flocki-api.onrender.com' + path.slice(4));
+  assert.equal(calls.at(-1).init.method, 'HEAD');
+  assert.equal(new Headers(calls.at(-1).init.headers).get('x-flocki-tenant'), 'citychurch');
+  assert.equal(head.status, 200);
+  const post = await hit('citychurch', path, { method: 'POST', body: '{"action":{"id":"a1"}}', headers: {
+    'Content-Type': 'application/json', 'X-Trello-Webhook': 'signed',
+    'X-Flocki-Tenant': 'spoofed', Cookie: 'private=1', Authorization: 'Bearer client-token',
+  }});
+  const headers = new Headers(calls.at(-1).init.headers);
+  assert.equal(calls.at(-1).init.method, 'POST');
+  assert.equal(headers.get('x-trello-webhook'), 'signed');
+  assert.equal(headers.get('cookie'), null);
+  assert.equal(headers.get('authorization'), null);
+  assert.equal(await new Response(calls.at(-1).init.body).text(), '{"action":{"id":"a1"}}');
+  assert.equal(post.headers.get('set-cookie'), null);
+  const before = calls.length;
+  assert.equal((await hit('citychurch', path, { method: 'GET' })).status, 404);
+  assert.equal((await hit('citychurch', path + '?foo=bar', { method: 'POST', body: '{}' })).status, 404);
+  assert.equal((await hit('citychurch', path, { method: 'POST', body: 'x'.repeat(262145) })).status, 413);
+  assert.equal(calls.length, before);
+});
+
 test('Telegram refuses upstream redirects rather than forwarding the webhook secret', async () => {
   const prior = globalThis.fetch;
   const path = '/api/webhooks/telegram/12345678-1234-1234-1234-123456789abc';

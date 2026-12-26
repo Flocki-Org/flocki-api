@@ -22,6 +22,9 @@ PUBLIC = {
     ("POST", "/notification-rules/email-feedback"),
     ("POST", "/integrations/slack/deliver"),
     ("POST", "/webhooks/telegram/{integration_id}"),
+    ("HEAD", "/webhooks/trello/{registration_id}"),
+    ("POST", "/webhooks/trello/{registration_id}"),
+    ("GET", "/integrations/trello/callback"),
     ("GET", "/website-api/website"), ("GET", "/website-api/website/images/{image_id}"),
     ("GET", "/website-api/events"), ("GET", "/website-api/services"), ("GET", "/website-api/sermons"),
     ("GET", "/"), ("GET", "/healthz"), ("GET", "/church/logo"),
@@ -38,6 +41,7 @@ PUBLIC = {
 INDEPENDENT = {
     "src.app.slack",
     "src.app.telegram.router",
+    "src.app.trello.router",
     "src.app.venues.router",
     "src.app.rosters.router",
     "src.app.events.routers.event",

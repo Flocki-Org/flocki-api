@@ -70,6 +70,7 @@ def apply_tenant_isolation(connection: Connection) -> None:
         _migrate_local_media(connection)
         _postgres_roles_and_rls(connection, tables)
         apply_telegram_isolation(connection)
+        apply_trello_isolation(connection)
     elif dialect == "sqlite":
         _sqlite_backfill(connection, tables, citychurch)
 
@@ -758,6 +759,69 @@ def repair_composite_tenant_foreign_keys(connection: Connection) -> None:
     if connection.dialect.name != "postgresql":
         return
     _composite_foreign_keys(connection, _tenant_tables(connection))
+
+
+def apply_trello_isolation(connection: Connection) -> None:
+    """Install RLS for Trello tenant tables without re-running full tenant isolation."""
+    if connection.dialect.name != "postgresql":
+        return
+    tables = [item for item in _tenant_tables(connection) if item[1] in {
+        "trello_oauth_states", "trello_connections",
+        "trello_board_mappings", "trello_column_mappings",
+        "trello_sync_outbox", "trello_sync_inbox",
+        "trello_task_mappings", "trello_sync_conflicts",
+        "trello_member_mappings", "trello_comment_mappings",
+        "trello_sync_runs", "trello_sync_audit",
+    }]
+    if tables:
+        for schema, table in tables:
+            _add_tenant_column(connection, schema, table, CITYCHURCH_ID)
+        _postgres_constraints(connection, tables)
+        _install_telegram_tenant_rls(connection, tables)
+    _repair_tenant_role_grants(connection)
+    _repair_tenant_policies(connection)
+    for table in ("trello_board_registry", "trello_webhook_registrations"):
+        if not inspect(connection).has_table(table):
+            continue
+        connection.execute(text(
+            f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {RUNTIME_ROLE}, {CONTROL_ROLE}"
+        ))
+        fk_name = f"fk_{table}_tenant"
+        if not _constraint_exists(connection, "public", table, fk_name):
+            connection.execute(text(
+                f"ALTER TABLE {table} ADD CONSTRAINT {fk_name} "
+                "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+            ))
+        connection.execute(text(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
+        connection.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
+        connection.execute(text(f"DROP POLICY IF EXISTS {table}_runtime_select ON {table}"))
+        connection.execute(text(
+            f"CREATE POLICY {table}_runtime_select ON {table} "
+            f"FOR SELECT TO {RUNTIME_ROLE} USING (true)"
+        ))
+        connection.execute(text(f"DROP POLICY IF EXISTS {table}_runtime_write ON {table}"))
+        connection.execute(text(
+            f"""
+            CREATE POLICY {table}_runtime_write ON {table}
+            FOR ALL TO {RUNTIME_ROLE}
+            USING (tenant_id = NULLIF(current_setting('{TENANT_SETTING}', true), '')::uuid)
+            WITH CHECK (tenant_id = NULLIF(current_setting('{TENANT_SETTING}', true), '')::uuid)
+            """
+        ))
+        connection.execute(text(f"DROP POLICY IF EXISTS {table}_control ON {table}"))
+        connection.execute(text(
+            f"CREATE POLICY {table}_control ON {table} "
+            f"FOR ALL TO {CONTROL_ROLE} USING (true) WITH CHECK (true)"
+        ))
+        connection.execute(text(f"DROP POLICY IF EXISTS {table}_owner ON {table}"))
+        connection.execute(text(
+            f"""
+            CREATE POLICY {table}_owner ON {table}
+            FOR ALL TO CURRENT_USER
+            USING (true) WITH CHECK (true)
+            """
+        ))
+        connection.execute(text(f"REVOKE ALL ON {table} FROM PUBLIC"))
 
 
 def apply_custom_field_tab_isolation(connection: Connection) -> None:

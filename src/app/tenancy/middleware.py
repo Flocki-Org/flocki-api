@@ -130,6 +130,21 @@ class TenantGatewayMiddleware:
                 reset_tenant(token)
             return
 
+        # Trello resolves the church from the opaque registration id. HEAD is
+        # required when the webhook is created; POST carries the signed action.
+        if method in {"HEAD", "POST"} and path.startswith("/webhooks/trello/"):
+            registration_id = path[len("/webhooks/trello/"):]
+            from src.app.trello.webhooks import parse_registration_id
+            if parse_registration_id(registration_id) is None:
+                await _send(send, 404, b'{"detail":"Not found"}')
+                return
+            token = set_tenant(None)
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                reset_tenant(token)
+            return
+
         if not running_on_render() and (method, path) in PUBLIC_FIXED and not headers.get(TENANT_HEADER) and not development_tenant():
             await _send(send, 200, PUBLIC_FIXED[(method, path)], content_type=b"text/plain; charset=utf-8")
             return
@@ -173,6 +188,8 @@ class TenantGatewayMiddleware:
         if tenant.is_demo and (
             path.startswith("/integrations/slack") and (method != "GET" or path != "/integrations/slack")
             or path.startswith("/integrations/telegram") and (method != "GET" or path != "/integrations/telegram")
+            or path.startswith("/integrations/trello") and (method != "GET" or path != "/integrations/trello")
+            or path.startswith("/integrations/task-sync")
             or method == "POST" and path == "/notification-rules/templates/test"
         ):
             await _send(send, 409, b'{"detail":"External integrations are disabled in demo workspaces"}')
