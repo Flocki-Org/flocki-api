@@ -1,5 +1,5 @@
 """Phase 7 health, conflict revalidation, retry, audit, and hardening."""
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -387,3 +387,57 @@ def test_native_payloads_distinguish_pending_conflict_failed_and_outside_scope(d
         )])
         assert mine[0]["trello"]["status"] == "outside_scope"
         assert "token" not in str(mine).lower()
+
+
+def test_successful_new_move_retires_older_held_snapshot_and_keeps_comments(db):
+    with tenant_context(CITY):
+        ministry, todo, created = _ready_board(db)
+        card = _native_card(db, ministry, todo)
+        enqueue_task_event(db, card, "TASK_CREATED")
+        db.commit()
+        assert worker.process_outbox_one(db) == "done"
+
+        waiting = TaskColumn(ministry_id=ministry.id, name="Private", marks_completed=False, position=3)
+        db.add(waiting)
+        db.flush()
+        card.column_id = waiting.id
+        card.version = 2
+        older = enqueue_task_event(db, card, "TASK_MOVED")
+        db.commit()
+        assert worker.process_outbox_one(db) == "held"
+        assert older.last_error == "outside_scope"
+
+        # A comment has its own delivery semantics and cannot be replaced by a card snapshot.
+        comment = enqueue_task_event(db, card, "TASK_COMMENT_ADDED", extra={"comment_id": 1})
+        comment.next_attempt = worker._now() + timedelta(hours=1)
+        card.column_id = todo.id
+        card.version = 3
+        current = enqueue_task_event(db, card, "TASK_MOVED")
+        db.commit()
+        assert worker.process_outbox_one(db) == "done"
+        assert current.status == "done"
+        assert older.status == "skipped"
+        assert older.last_error == "superseded"
+        assert comment.status == "pending"
+        assert card_view(db, card)["trello"]["status"] == "pending"
+
+        comment.status = "done"
+        db.commit()
+        assert card_view(db, card)["trello"]["status"] == "synced"
+
+        # Simulate the stale job already present in production before the fix.
+        older.status = "held"
+        older.last_error = "outside_scope"
+        older.next_attempt = worker._now() - timedelta(seconds=1)
+        db.commit()
+        assert card_view(db, card)["trello"]["status"] == "synced"
+        assert worker.process_outbox_one(db) == "skipped"
+        assert older.last_error == "superseded"
+
+        # A newer revision without a successful snapshot still requires sync.
+        board = db.get(TrelloBoardMapping, UUID(created["id"]))
+        board.mapping_revision += 1
+        older.status = "held"
+        older.last_error = "outside_scope"
+        db.commit()
+        assert card_view(db, card)["trello"]["status"] == "pending"
