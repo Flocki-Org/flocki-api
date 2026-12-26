@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import hashlib
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 
 from src.app.database import SessionLocal
@@ -120,9 +121,12 @@ def revalidate_outbox(db: Session, row: TrelloSyncOutbox, at=None) -> str:
         _finish(row, at, "cancelled", "mapping unlinked")
         return "cancelled"
     connection = db.get(TrelloConnection, mapping.connection_id)
-    if connection is None or connection.status in {"disconnected", "reauthorisation_required"}:
+    if connection is None or connection.status == "disconnected":
         _finish(row, at, "cancelled", "connection unavailable")
         return "cancelled"
+    if connection.status == "reauthorisation_required":
+        _hold(row, at, "reauthorisation_required")
+        return "held"
     if mapping.direction == "import_only":
         _finish(row, at, "cancelled", "import only")
         return "cancelled"
@@ -148,9 +152,12 @@ def revalidate_inbox(db: Session, row: TrelloSyncInbox, at=None) -> str:
         _finish(row, at, "ignored", "mapping unlinked")
         return "ignored"
     connection = db.get(TrelloConnection, mapping.connection_id)
-    if connection is None or connection.status in {"disconnected", "reauthorisation_required"}:
+    if connection is None or connection.status == "disconnected":
         _finish(row, at, "ignored", "connection unavailable")
         return "ignored"
+    if connection.status == "reauthorisation_required":
+        _hold(row, at, "reauthorisation_required")
+        return "held"
     if mapping.direction == "export_only":
         _finish(row, at, "ignored", "export only")
         return "ignored"
@@ -209,7 +216,7 @@ def process_outbox_one(db: Session, at=None) -> str | None:
             ).limit(1))
         reason = "uncertain_create" if (
             (mapping_row is not None and mapping_row.status == "uncertain_create") or comment_row is not None
-        ) else "conflict"
+        ) else "outside_scope" if mapping_row is not None and mapping_row.status == "outside_scope" else "conflict"
         _hold(row, at or _now(), reason)
         db.commit()
         return "held"
@@ -304,8 +311,32 @@ def _process_tenant(tenant) -> None:
     with tenant_context(tenant):
         db = SessionLocal()
         try:
-            bind_request_session(db)
-            process_pending(db)
+            engine = db.get_bind()
+            # Session-level advisory lock on a dedicated connection serialises all
+            # three worker queues for this tenant across API replicas. The worker's
+            # ORM transactions still commit independently; a crashed connection
+            # automatically releases the lock.
+            if engine.dialect.name == "postgresql":
+                key = int.from_bytes(hashlib.sha256(f"trello-worker:{tenant.id}".encode()).digest()[:8], "big", signed=True)
+                with engine.connect() as lock_conn:
+                    locked = lock_conn.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": key})
+                    lock_conn.commit()
+                    if not locked:
+                        return
+                    try:
+                        bind_request_session(db)
+                        process_pending(db)
+                    finally:
+                        db.close()
+                        try:
+                            lock_conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+                            lock_conn.commit()
+                        except Exception:
+                            lock_conn.invalidate()
+                            raise
+            else:
+                bind_request_session(db)
+                process_pending(db)
         finally:
             db.close()
 

@@ -337,6 +337,8 @@ class TrelloSyncRun(Base):
     mode = Column(String(16))
     status = Column(String(16), nullable=False, default="pending")
     mapping_revision = Column(Integer, nullable=False, default=1)
+    claim_token = Column(String(32))
+    lease_expires_at = Column(DateTime)
     preview_fingerprint = Column(String(64))
     decisions = Column(JSON, nullable=False, default=dict)
     preview = Column(JSON, nullable=False, default=dict)

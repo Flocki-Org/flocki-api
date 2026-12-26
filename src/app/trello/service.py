@@ -89,7 +89,7 @@ def _connection(db: Session, connection_id, *, lock=False) -> TrelloConnection:
         raise HTTPException(404, "Connection unavailable") from None
     query = select(TrelloConnection).where(TrelloConnection.id == ident)
     if lock:
-        query = query.with_for_update()
+        query = query.with_for_update().execution_options(populate_existing=True)
     row = db.scalar(query)
     if row is None:
         raise HTTPException(404, "Connection unavailable")
@@ -196,6 +196,7 @@ def complete_callback(db: Session, *, code: str | None, state: str | None, error
     redirect = pending.redirect_uri
     connection_id = connection.id
     initiated_by = pending.initiated_by
+    connection_version = connection.updated_at
     db.commit()
     try:
         payload = oauth.exchange_code(code=code, verifier=verifier, redirect=redirect)
@@ -209,6 +210,8 @@ def complete_callback(db: Session, *, code: str | None, state: str | None, error
         db.commit()
         raise
     connection = _connection(db, connection_id, lock=True)
+    if connection.status == "disconnected" or connection.updated_at != connection_version:
+        raise HTTPException(409, "Trello connection changed; restart authorisation")
     member_id = str(member["id"])
     taken = db.scalar(select(TrelloConnection).where(
         TrelloConnection.trello_member_id == member_id,
@@ -264,7 +267,8 @@ def refresh_connection(db: Session, connection_id, *, force=False) -> dict:
         return public_connection(connection, manage=True)
     refresh_token = decrypt_secret(connection.refresh_token_encrypted, connection.key_version)
     previous_status = connection.status
-    db.commit()
+    # Hold this row lock across the bounded token refresh HTTP call. A competing
+    # refresh/disconnect must wait and then re-read the current credentials.
     try:
         payload = oauth.refresh_tokens(refresh_token)
         scopes = oauth.require_scopes(payload)

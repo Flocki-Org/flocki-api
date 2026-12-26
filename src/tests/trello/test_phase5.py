@@ -23,7 +23,7 @@ from src.app.people.models.database.models import Person
 from src.app.tenancy.classification import CITYCHURCH_ID
 from src.app.tenancy.context import TenantContext, tenant_context
 from src.app.tenancy.models import Tenant
-from src.app.trello import client, mapping, oauth, people, service, worker
+from src.app.trello import client, mapping, oauth, people, service, sync, worker
 from src.app.trello.client import UncertainTrelloResult
 from src.app.trello.models import (
     TrelloCommentMapping,
@@ -334,7 +334,9 @@ def test_comments_are_append_only_with_original_attribution(db):
         worker.process_outbox_one(db)
         add_comment(db, task_id=card.id, actor_id=7, author="Ada Lovelace", body="Need a key change")
         assert worker.process_outbox_one(db) == "done"
-        assert db.comment_posts == [{"card_id": "card-1", "text": "Ada Lovelace: Need a key change"}]
+        assert len(db.comment_posts) == 1
+        assert db.comment_posts[0]["card_id"] == "card-1"
+        assert sync.without_marker(db.comment_posts[0]["text"]) == "Ada Lovelace: Need a key change"
         mapping_row = db.scalar(select(TrelloCommentMapping))
         assert mapping_row.trello_action_id == "comment-1"
         assert mapping_row.status == "linked"

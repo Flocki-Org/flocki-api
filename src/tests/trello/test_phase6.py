@@ -397,3 +397,18 @@ def test_missing_card_after_complete_fetch_is_not_deleted(db):
         resumed = initial.resume_mapping(db, created["id"])
         assert resumed["status"] == "active"
         assert mapping_row.id == UUID(created["id"])
+
+def test_paused_reconciliation_not_claimed_and_running_job_has_lease(db):
+    with tenant_context(CITY):
+        _ministry, _todo, _doing, created = _ready_board(db)
+        preview = initial.preview_mapping(db, ACTOR, created["id"], {"mode": "import"})
+        _activate(db, created, preview)
+        job = initial.request_reconcile(db, ACTOR, created["id"], {"full": True})
+        initial.pause_mapping(db, created["id"])
+        assert initial.claim_run(db) is None
+        initial.resume_mapping(db, created["id"])
+        claimed = initial.claim_run(db)
+        assert str(claimed.id) == job["id"]
+        assert claimed.claim_token
+        assert initial.claim_run(db) is None
+        assert initial.process_run(db, claimed) == "done"

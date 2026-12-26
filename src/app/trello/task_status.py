@@ -14,7 +14,7 @@ from src.app.trello.models import (
     TrelloSyncOutbox,
     TrelloTaskMapping,
 )
-from src.app.trello.sync import default_outbound_list, inbound_column
+from src.app.trello.sync import default_outbound_list, scope_allows
 
 LIVE_CONNECTIONS = frozenset({"connected", "degraded", "paused"})
 OPEN_MAPPINGS = frozenset({"draft", "importing", "active", "paused"})
@@ -105,7 +105,9 @@ def _status_for_card(mapping, maps, card, link, conflicted, pending_tasks, faile
         status = "conflict"
     elif link.status in FAILED_LINKS or card.id in failed_tasks:
         status = "failed"
-    elif not in_scope or (link.trello_list_id and inbound_column(maps, link.trello_list_id) is None):
+    elif link.status == "outside_scope" or not in_scope or (link.trello_list_id and not scope_allows(
+        mapping, maps, card.column_id, {"idList": link.trello_list_id}
+    )):
         status = "outside_scope"
     elif (
         mapping.status in {"draft", "importing"}

@@ -134,3 +134,10 @@ Dead or held jobs can be retried. Uncertain creates stay paused and are not retr
 - `HEAD/POST /webhooks/trello/{opaque_registration_id}` is the callback. HEAD answers webhook creation. POST verifies `X-Trello-Webhook` against the raw body and the exact registered callback URL, persists the action, then acknowledges. Duplicate action ids are ignored. The tenant comes from the registration registry.
 
 The version-controlled gateway accepts tenant-host `HEAD` and `POST /api/webhooks/trello/{uuid}`. This change does not deploy the gateway.
+
+
+### Review hardening
+
+New card and append-only comment creations include a reserved `[Flocki sync: …]` correlation marker in Trello. Flocki strips that marker from imported content. It is retained on the remote object until an ordinary description edit replaces it (comments are append-only). Do not remove or copy it while sync is pending. Unknown events are held if an unresolved creation makes association unsafe; Flocki does not guess based on titles. A matching webhook or board reconciliation recovers the original task mapping.
+
+Paused connections and mappings do not run reconciliation; resume before requesting reconciliation. Requests already accepted by the provider cannot be revoked. The worker serialises each tenant across replicas using a PostgreSQL advisory lock and recoverable run claims. OAuth refresh holds a connection-row lock for the bounded refresh request, so disconnect and refresh cannot overwrite one another. Flocki supports one assignee; additional external members are preserved rather than removed implicitly.

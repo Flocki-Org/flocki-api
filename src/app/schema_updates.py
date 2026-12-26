@@ -99,6 +99,7 @@ REVISIONS = (
     "074_trello_phase5",
     "075_trello_phase6",
     "076_trello_phase7",
+    "077_trello_worker_claims",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"

@@ -24,8 +24,8 @@ COALESCE_EVENTS = frozenset({
     "TASK_REORDERED",
     "TASK_ASSIGNEES_CHANGED",
 })
-LIVE_CONNECTIONS = frozenset({"connected", "degraded", "paused"})
-OPEN_MAPPINGS = frozenset({"draft", "active", "paused"})
+LIVE_CONNECTIONS = frozenset({"connected", "degraded", "paused", "reauthorisation_required"})
+OPEN_MAPPINGS = frozenset({"draft", "importing", "active", "paused"})
 _ORIGIN = ContextVar("trello_sync_origin", default="local")
 _NOTIFY = ContextVar("trello_sync_notify", default=True)
 
@@ -83,6 +83,7 @@ def enqueue_task_event(db: Session, card: TaskCard, event_type: str, *, extra: d
             TrelloSyncOutbox.board_mapping_id == mapping.id,
             TrelloSyncOutbox.task_id == card.id,
             TrelloSyncOutbox.status == "pending",
+            TrelloSyncOutbox.claim_token.is_(None),
             TrelloSyncOutbox.event_type.in_(COALESCE_EVENTS),
             TrelloSyncOutbox.origin == "local",
         ).order_by(TrelloSyncOutbox.id))

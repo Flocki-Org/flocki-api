@@ -7,15 +7,16 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from src.app.ministry_tasks.models import TaskCard
+from src.app.ministry_tasks.models import TaskCard, TaskColumn
 from src.app.trello import client, registrations, sync
 from src.app.trello.audit import log_ids, record
+from src.app.domain_events import outbox as leases
 from src.app.domain_events.outbox import count
 from src.app.trello.mapping import _mapping, _require_live_connection
-from src.app.trello.models import TrelloBoardMapping, TrelloSyncInbox, TrelloSyncRun, TrelloTaskMapping
+from src.app.trello.models import TrelloBoardMapping, TrelloConnection, TrelloSyncInbox, TrelloSyncRun, TrelloTaskMapping
 from src.app.trello.outbox import restore_notifications, suppress_notifications
 from src.app.trello.service import _reject_demo, access_token_for
 
@@ -28,6 +29,7 @@ PRIVACY = [
     "Trello board members can edit cards that sync into this ministry board.",
     "Imported comments keep the Trello author name and do not create Flocki accounts.",
     "People mappings are confirmed separately and never inferred from names or emails.",
+    "Flocki adds a sync identifier to newly created Trello cards and comments to recover safely after network failures. It is not imported into Flocki.",
 ]
 
 
@@ -137,6 +139,12 @@ def build_preview(db: Session, mapping: TrelloBoardMapping, payload: dict) -> di
                 "trello_card_id": card_id,
                 "title": card.get("name"),
                 "local_task_ids": title_matches,
+                "local_tasks": [
+                    {"id": task.id, "title": task.title,
+                     "column": db.get(TaskColumn, task.column_id).name if db.get(TaskColumn, task.column_id) else None,
+                     "due_on": task.due_on.isoformat() if task.due_on else None}
+                    for task in local_tasks if task.id in title_matches
+                ],
                 "auto_link": False,
             })
         if action == "exclude" or mode == "new_only":
@@ -188,6 +196,12 @@ def build_preview(db: Session, mapping: TrelloBoardMapping, payload: dict) -> di
         "baseline": baseline,
         "mapping_revision": mapping.mapping_revision,
         "remote_card_ids": sorted(card.get("id") for card in remote_cards if card.get("id")),
+        "remote_card_versions": sorted(
+            [{"id": card.get("id"), "name": card.get("name"), "desc": card.get("desc"),
+              "list": card.get("idList"), "closed": card.get("closed"), "due": card.get("due"),
+              "members": sorted(card.get("idMembers") or [])} for card in remote_cards if card.get("id")],
+            key=lambda card: card["id"],
+        ),
         "local_tasks": [{"id": task.id, "version": task.version, "title": task.title} for task in local_tasks],
         "decisions": decisions,
     }
@@ -295,8 +309,9 @@ def activate_mapping(db: Session, actor, mapping_id, payload: dict) -> dict:
 def request_reconcile(db: Session, actor, mapping_id, payload: dict | None = None) -> dict:
     _reject_demo()
     mapping = _mapping(db, mapping_id)
-    if mapping.status not in {"active", "paused"}:
-        raise HTTPException(409, "Activate the mapping before reconciliation")
+    if mapping.status != "active":
+        raise HTTPException(409, "Resume the mapping before reconciliation")
+    sync.check_sync(db, mapping)
     kind = "reconcile_full" if (payload or {}).get("full") else "reconcile_incremental"
     run = TrelloSyncRun(
         board_mapping_id=mapping.id,
@@ -351,11 +366,15 @@ def _save_progress(db, run, mapping, *, phase, done, total, **counts):
     progress.update({"done": done, "total": total, **counts})
     run.progress = progress
     run.updated_at = _now()
+    run.lease_expires_at = leases.lease_until(run.updated_at)
     mapping.updated_at = run.updated_at
     db.commit()
 
 
 def _import_card(db, mapping, card, preview, at):
+    if mapping.direction == "export_only":
+        return "excluded"
+    sync.check_sync(db, mapping, direction="in", importing=True)
     card_id = card.get("id")
     if sync._task_mapping(db, mapping.id, card_id=card_id) is not None:
         return "skipped"
@@ -367,6 +386,11 @@ def _import_card(db, mapping, card, preview, at):
     if mapping.initial_mode == "new_only" and card_id in historical:
         return "excluded"
     maps = sync._column_maps(db, mapping.id)
+    recovered, uncertain = sync.recover_created_card(db, mapping, card, maps, at)
+    if recovered:
+        return "linked"
+    if uncertain:
+        return "held"
     if card.get("closed") or sync.inbound_column(maps, card.get("idList")) is None:
         return "excluded"
     token = suppress_notifications()
@@ -411,6 +435,7 @@ def _import_card(db, mapping, card, preview, at):
 
 
 def _export_task(db, mapping, task, at):
+    sync.check_sync(db, mapping, direction="out", importing=True)
     if sync._task_mapping(db, mapping.id, task_id=task.id) is not None:
         return "skipped"
     maps = sync._column_maps(db, mapping.id)
@@ -420,6 +445,9 @@ def _export_task(db, mapping, task, at):
 
 
 def _replay_inbox(db, mapping, at):
+    if mapping.direction == "export_only":
+        return 0
+    sync.check_sync(db, mapping, direction="in", importing=True)
     rows = list(db.scalars(select(TrelloSyncInbox).where(
         TrelloSyncInbox.status.in_(("pending", "held")),
     ).order_by(TrelloSyncInbox.id)))
@@ -430,8 +458,9 @@ def _replay_inbox(db, mapping, at):
             registration_id = row.registration_id
             from src.app.trello.models import TrelloWebhookRegistration
             registration = db.get(TrelloWebhookRegistration, registration_id)
-            if registration is None or registration.board_mapping_id != mapping.id:
+            if registration is None or registration.board_mapping_id != mapping.id or registration.status == "disconnected":
                 continue
+            sync.check_sync(db, mapping, direction="in", importing=True)
             result = sync.apply_inbox(db, row, mapping, at)
             row.status = "done" if result in {"done", "ignored", "skipped"} else row.status
             row.processed_at = at
@@ -450,9 +479,11 @@ def process_run(db: Session, run: TrelloSyncRun, at=None) -> str:
         run.last_error = "mapping unlinked"
         db.commit()
         return "failed"
-    run.status = "running"
-    db.commit()
     try:
+        if run.kind != "import" and run.mapping_revision != mapping.mapping_revision:
+            run.mapping_revision = mapping.mapping_revision
+            db.commit()
+        sync.check_sync(db, mapping, revision=run.mapping_revision, importing=run.kind == "import")
         if run.kind == "import":
             return _run_import(db, mapping, run, at)
         if run.kind in {"reconcile_incremental", "reconcile_full"}:
@@ -467,6 +498,14 @@ def process_run(db: Session, run: TrelloSyncRun, at=None) -> str:
         run.last_error = str(exc.detail)[:180]
         db.commit()
         return "pending"
+    finally:
+        # The tenant worker lock prevents a second worker during long network calls.
+        # This durable lease also prevents duplicate claims and is recoverable on crash.
+        run = db.get(TrelloSyncRun, run.id)
+        if run is not None:
+            run.claim_token = None
+            run.lease_expires_at = None
+            db.commit()
 
 
 def _run_import(db, mapping, run, at) -> str:
@@ -477,17 +516,20 @@ def _run_import(db, mapping, run, at) -> str:
     checkpoint = dict(run.checkpoint or {})
     done_cards = set(checkpoint.get("done_cards") or [])
     done_tasks = set(checkpoint.get("done_tasks") or [])
-    if mapping.initial_mode == "new_only":
+    if mapping.initial_mode == "new_only" and mapping.activation_cutoff is None:
         mapping.historical_card_ids = [card.get("id") for card in cards if card.get("id")]
         mapping.activation_cutoff = at
         db.commit()
     total = len(cards) + len(_local_tasks(db, mapping.ministry_id))
     created = linked = excluded = 0
     for card in cards:
+        sync.check_sync(db, mapping, revision=run.mapping_revision, importing=True)
         card_id = card.get("id")
         if not card_id or card_id in done_cards:
             continue
         result = _import_card(db, mapping, card, preview, at)
+        if result == "held":
+            continue
         done_cards.add(card_id)
         if result == "created":
             created += 1
@@ -503,6 +545,7 @@ def _run_import(db, mapping, run, at) -> str:
         mapping = db.get(TrelloBoardMapping, mapping.id)
     if mapping.initial_mode != "new_only" and mapping.direction != "import_only" and mapping.initial_mode != "import":
         for task in _local_tasks(db, mapping.ministry_id):
+            sync.check_sync(db, mapping, revision=run.mapping_revision, importing=True)
             if task.id in done_tasks:
                 continue
             decision = _decision_for(preview.get("decisions") or {}, task_id=task.id)
@@ -515,12 +558,12 @@ def _run_import(db, mapping, run, at) -> str:
                            created=created, linked=linked, excluded=excluded)
             run = db.get(TrelloSyncRun, run.id)
             mapping = db.get(TrelloBoardMapping, mapping.id)
-    mapping.status = "importing"
-    db.commit()
+    sync.check_sync(db, mapping, revision=run.mapping_revision, importing=True)
     _replay_inbox(db, mapping, at)
     _run_reconcile(db, mapping, run, at, full=True, activate=False)
     mapping = db.get(TrelloBoardMapping, mapping.id)
     run = db.get(TrelloSyncRun, run.id)
+    sync.check_sync(db, mapping, revision=run.mapping_revision, importing=True)
     mapping.status = "active"
     mapping.last_incremental_at = at
     mapping.last_full_at = at
@@ -541,6 +584,7 @@ def _complete_card_fetch(db, mapping):
 
 
 def _run_reconcile(db, mapping, run, at, *, full: bool, activate: bool = True) -> str:
+    sync.check_sync(db, mapping, revision=run.mapping_revision, importing=not activate)
     token, remote = _complete_card_fetch(db, mapping)
     historical = set(mapping.historical_card_ids or [])
     excluded = set(mapping.excluded_card_ids or [])
@@ -551,6 +595,7 @@ def _run_reconcile(db, mapping, run, at, *, full: bool, activate: bool = True) -
     done = 0
     total = len(links) + len(remote)
     for link in links:
+        sync.check_sync(db, mapping, revision=run.mapping_revision, importing=not activate)
         if not link.trello_card_id:
             continue
         card = remote.get(link.trello_card_id)
@@ -569,17 +614,20 @@ def _run_reconcile(db, mapping, run, at, *, full: bool, activate: bool = True) -
             continue
         result = sync._reconcile_pair(db, mapping, local, link, card, maps, token, at, source="external")
         if result == "done":
-            local = db.get(TaskCard, local.id)
-            link = db.get(TrelloTaskMapping, link.id)
-            sync._sync_members_in(db, mapping, local, link, card)
             updated += 1
         done += 1
         _save_progress(db, run, mapping, phase="reconcile", done=done, total=total, updated=updated, missing=missing)
         run = db.get(TrelloSyncRun, run.id)
         mapping = db.get(TrelloBoardMapping, mapping.id)
+    # Resolve a known correlation in either direction; no unrelated imports in export-only.
+    for card_id, remote_card in remote.items():
+        if sync._task_mapping(db, mapping.id, card_id=card_id) is None:
+            sync.check_sync(db, mapping, revision=run.mapping_revision, importing=not activate)
+            sync.recover_created_card(db, mapping, remote_card, maps, at)
     if mapping.direction != "export_only":
         preview = {"baseline": "trello", "decisions": {"items": []}}
         for card_id, card in remote.items():
+            sync.check_sync(db, mapping, revision=run.mapping_revision, importing=not activate)
             if sync._task_mapping(db, mapping.id, card_id=card_id) is not None:
                 continue
             if card_id in excluded:
@@ -592,6 +640,7 @@ def _run_reconcile(db, mapping, run, at, *, full: bool, activate: bool = True) -
             finally:
                 restore_notifications(notify)
             done += 1
+    sync.check_sync(db, mapping, revision=run.mapping_revision, importing=not activate)
     if full:
         mapping.last_full_at = at
     mapping.last_incremental_at = at
@@ -640,16 +689,23 @@ def enqueue_due_reconcile(db: Session, at=None) -> int:
 
 def claim_run(db: Session, at=None) -> TrelloSyncRun | None:
     at = at or _now()
-    query = select(TrelloSyncRun).where(
+    query = select(TrelloSyncRun).join(
+        TrelloBoardMapping, TrelloBoardMapping.id == TrelloSyncRun.board_mapping_id,
+    ).join(TrelloConnection, TrelloConnection.id == TrelloBoardMapping.connection_id).where(
         TrelloSyncRun.status.in_(("pending", "running")),
         TrelloSyncRun.kind.in_(("import", "reconcile_incremental", "reconcile_full")),
+        TrelloBoardMapping.status.in_(("active", "importing")),
+        TrelloConnection.status.in_(("connected", "degraded")),
+        or_(TrelloSyncRun.lease_expires_at.is_(None), TrelloSyncRun.lease_expires_at <= at),
     ).order_by(TrelloSyncRun.created_at, TrelloSyncRun.id).limit(1)
     if db.get_bind().dialect.name == "postgresql":
-        query = query.with_for_update(skip_locked=True)
+        query = query.with_for_update(of=TrelloSyncRun, skip_locked=True)
     row = db.scalar(query)
     if row is None:
         return None
     row.status = "running"
+    row.claim_token = leases.new_claim_token()
+    row.lease_expires_at = leases.lease_until(at)
     row.updated_at = at
     db.commit()
     return row

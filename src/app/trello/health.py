@@ -71,7 +71,7 @@ def health_snapshot(db: Session) -> dict:
             "paused": mapping.status == "paused",
             "can_pause": mapping.status == "active",
             "can_resume": mapping.status == "paused",
-            "can_reconcile": mapping.status in {"active", "paused"},
+            "can_reconcile": mapping.status == "active",
         })
     counters = dict(leases.snapshot())
     metrics = {
@@ -137,9 +137,13 @@ def retry_job(db: Session, actor, job_id: str) -> dict:
     except (TypeError, ValueError):
         ident = None
     if run is not None:
+        if run.status == "running" and run.lease_expires_at and run.lease_expires_at > at:
+            raise HTTPException(409, "This job is already running")
         if run.status == "done":
             raise HTTPException(409, "This job has already finished")
         run.status = "pending"
+        run.claim_token = None
+        run.lease_expires_at = None
         run.updated_at = at
         record(db, kind="job_retry", mapping_id=run.board_mapping_id, actor_id=getattr(actor, "id", None),
                job_id=run.id, detail=run.kind)

@@ -1,6 +1,7 @@
 """Core bidirectional Trello sync, people, append-only comments, and field conflicts."""
 from __future__ import annotations
 
+import re
 from datetime import UTC, date, datetime
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -18,6 +19,7 @@ from src.app.trello.models import (
     TrelloBoardMapping,
     TrelloColumnMapping,
     TrelloCommentMapping,
+    TrelloConnection,
     TrelloSyncConflict,
     TrelloTaskMapping,
 )
@@ -42,6 +44,67 @@ IGNORED_ACTIONS = frozenset({
     "updateComment", "deleteComment",
     "addLabelToCard", "removeLabelFromCard",
 })
+
+
+# A temporary correlation marker is sent only when creating a card/comment.
+# Keep it on Trello until the mapping has been durably stored. Never import it
+# into Flocki. If it is removed or copied, fail closed rather than guessing.
+_MARKER = re.compile(r"\n*\[Flocki sync: ([0-9a-f]{32})\]\s*$")
+LIVE_STATES = {"connected", "degraded"}
+
+
+def with_marker(value, operation_id):
+    return f"{value or ''}\n\n[Flocki sync: {operation_id}]"
+
+
+def without_marker(value):
+    return _MARKER.sub("", value or "")
+
+
+def check_sync(db, mapping, *, direction=None, revision=None, importing=False):
+    """Re-read controlling state before side effects, including direct calls."""
+    mapping_id = mapping.id
+    db.refresh(mapping)
+    connection = db.get(TrelloConnection, mapping.connection_id, populate_existing=True)
+    allowed = {"active", "importing"} if importing else {"active"}
+    if mapping.status not in allowed or connection is None or connection.status not in LIVE_STATES:
+        raise HTTPException(409, "Synchronisation is paused or unavailable")
+    if revision is not None and mapping.mapping_revision != revision:
+        raise HTTPException(409, "Mapping changed; reconcile with the current configuration")
+    if direction == "in" and mapping.direction == "export_only":
+        raise HTTPException(409, "Export-only mapping cannot import")
+    if direction == "out" and mapping.direction == "import_only":
+        raise HTTPException(409, "Import-only mapping cannot export")
+
+
+def scope_allows(mapping, maps, local_column, remote):
+    """Scope is independent of conflict policy. Export-only lists need no inbound map."""
+    if remote.get("closed") or (remote.get("idBoard") and remote["idBoard"] != mapping.trello_board_id):
+        return False
+    incoming = mapping.direction != "export_only"
+    outgoing = mapping.direction != "import_only"
+    local_ok = any(m.local_column_id == local_column and
+                   ((incoming and m.inbound_enabled) or (outgoing and m.outbound_enabled)) for m in maps)
+    list_ok = any(m.trello_list_id == remote.get("idList") and
+                  ((incoming and m.inbound_enabled) or (outgoing and m.outbound_enabled)) for m in maps)
+    return local_ok and list_ok
+
+
+def _remote_column(maps, remote, direction):
+    if direction == "export_only":
+        return next((m.local_column_id for m in maps
+                     if m.outbound_enabled and m.trello_list_id == remote.get("idList")), None)
+    return inbound_column(maps, remote.get("idList")) or next((
+        m.local_column_id for m in maps if m.outbound_enabled and m.trello_list_id == remote.get("idList")
+    ), None)
+
+
+def field_action(baseline, local, external, mapping):
+    if mapping.direction == "import_only":
+        return "converge" if local == external else "pull"
+    if mapping.direction == "export_only":
+        return "converge" if local == external else "push"
+    return decide_field(baseline, local, external, mapping.conflict_policy or "manual")
 
 
 def _now():
@@ -121,7 +184,7 @@ def external_snapshot(card: dict, maps) -> dict:
     list_id = card.get("idList")
     return {
         "title": (card.get("name") or "")[:160],
-        "description": card.get("desc") or "",
+        "description": without_marker(card.get("desc")),
         "due_on": due_from_trello(card.get("due")),
         "column_id": inbound_column(maps, list_id),
         "position": card.get("pos"),
@@ -259,9 +322,11 @@ def local_snapshot_from_remote(remote: dict, maps, card: TaskCard) -> dict:
         "due_on": card.due_on.isoformat() if card.due_on else None,
         "column_id": column_id,
         "position": card.position,
+        "external_position": remote.get("pos"),
         "due_complete": bool(remote.get("dueComplete")),
         "trello_list_id": remote.get("idList"),
         "assignee_person_id": card.assignee_person_id,
+        "external_member_ids": sorted(remote.get("idMembers") or []),
     }
 
 
@@ -269,36 +334,34 @@ def apply_outbox(db: Session, row, at=None) -> str:
     at = at or _now()
     mapping = db.get(TrelloBoardMapping, row.board_mapping_id)
     card = db.get(TaskCard, row.task_id)
-    if mapping is None or card is None:
+    if mapping is None or card is None or mapping.direction == "import_only":
         return "cancelled"
+    revision = mapping.mapping_revision
+    check_sync(db, mapping, direction="out", revision=revision)
     maps = _column_maps(db, mapping.id)
     token = access_token_for(db, mapping.connection_id)
     db.commit()
     link = _task_mapping(db, mapping.id, task_id=card.id)
-    if row.event_type == "TASK_COMMENT_ADDED":
-        return _outbound_comment(db, mapping, card, link, token, row, at)
-    if row.event_type == "TASK_CREATED" or link is None:
+    if link is None or not link.trello_card_id:
+        if row.event_type == "TASK_COMMENT_ADDED" and link is None:
+            return _outbound_comment(db, mapping, card, link, token, row, at)
         created = _outbound_create(db, mapping, card, maps, token, at)
-        if created == "done":
-            link = _task_mapping(db, mapping.id, task_id=card.id)
-            if link is not None and link.trello_card_id:
-                _sync_members_out(db, mapping, card, link, token)
-        return created
-    if link.status in {"creating", "uncertain_create"}:
-        link.status = "uncertain_create"
+        if created != "done":
+            return created
+        link = _task_mapping(db, mapping.id, task_id=card.id)
+        if row.event_type != "TASK_COMMENT_ADDED":
+            return "done"
+    remote = client.get_card(token, link.trello_card_id)
+    if remote is None:
+        return "held"
+    if not scope_allows(mapping, maps, card.column_id, remote):
+        link.status = "outside_scope"
+        link.trello_list_id = remote.get("idList")
         db.commit()
         return "held"
-    if not link.trello_card_id:
-        return "held"
-    remote = client.get_card(token, link.trello_card_id)
-    if remote is None or remote.get("closed"):
-        return "skipped"
-    result = _reconcile_pair(db, mapping, card, link, remote, maps, token, at, source="local")
-    if result == "done" and mapping.direction != "import_only":
-        card = db.get(TaskCard, card.id)
-        link = db.get(TrelloTaskMapping, link.id)
-        _sync_members_out(db, mapping, card, link, token)
-    return result
+    if row.event_type == "TASK_COMMENT_ADDED":
+        return _outbound_comment(db, mapping, card, link, token, row, at)
+    return _reconcile_pair(db, mapping, card, link, remote, maps, token, at, source="local")
 
 
 def _outbound_create(db: Session, mapping, card, maps, token, at) -> str:
@@ -328,14 +391,19 @@ def _outbound_create(db: Session, mapping, card, maps, token, at) -> str:
     db.add(link)
     db.commit()
     column = db.get(TaskColumn, card.column_id)
+    sent = local_snapshot(db, card, list_id)
+    link.snapshot = sent
+    operation_id = link.operation_id
+    db.commit()
+    check_sync(db, mapping, direction="out", importing=True)
     try:
         remote = client.create_card(
             token,
             list_id=list_id,
-            name=card.title,
-            desc=card.description or "",
-            due=due_to_trello(card.due_on),
-            due_complete=bool(column.marks_completed) if column is not None else False,
+            name=sent["title"],
+            desc=with_marker(sent["description"], operation_id),
+            due=due_to_trello(date.fromisoformat(sent["due_on"]) if sent["due_on"] else None),
+            due_complete=sent["due_complete"],
         )
     except UncertainTrelloResult:
         link = _task_mapping(db, mapping.id, task_id=card.id)
@@ -346,12 +414,47 @@ def _outbound_create(db: Session, mapping, card, maps, token, at) -> str:
     link = _task_mapping(db, mapping.id, task_id=card.id)
     card = db.get(TaskCard, card.id)
     _store_link(link, card, remote, maps, at)
+    link.snapshot = {**link.snapshot, **sent, "external_position": remote.get("pos"),
+                     "external_member_ids": sorted(remote.get("idMembers") or [])}
     db.commit()
+    _sync_members_out(db, mapping, card, link, token)
     return "done"
+
+
+def recover_created_card(db, mapping, remote, maps, at):
+    """Return a recovered link, or hold an ambiguous unlinked card."""
+    if remote.get("closed") or (remote.get("idBoard") and remote["idBoard"] != mapping.trello_board_id):
+        return None, True
+    match = _MARKER.search(remote.get("desc") or "")
+    pending = list(db.scalars(select(TrelloTaskMapping).where(
+        TrelloTaskMapping.board_mapping_id == mapping.id,
+        TrelloTaskMapping.trello_card_id.is_(None),
+        TrelloTaskMapping.status.in_(("creating", "uncertain_create")),
+    )))
+    if match:
+        candidates = [link for link in pending if link.operation_id == match[1]]
+        if len(candidates) == 1:
+            link = candidates[0]
+            card = db.get(TaskCard, link.task_id)
+            if card is None:
+                return None, True
+            # Preserve the originally sent baseline, including edits made during the timeout.
+            old = dict(link.snapshot or {})
+            _store_link(link, card, remote, maps, at)
+            link.snapshot = {**link.snapshot, **old, "external_position": remote.get("pos"),
+                             "external_member_ids": sorted(remote.get("idMembers") or [])}
+            db.commit()
+            return link, False
+        # A copied marker, or an operation from another board: never auto-import it.
+        return None, True
+    return None, bool(pending)
 
 
 def apply_inbox(db: Session, row, mapping: TrelloBoardMapping, at=None) -> str:
     at = at or _now()
+    if mapping.direction == "export_only":
+        return "ignored"
+    check_sync(db, mapping, direction="in", importing=True)
     payload = row.payload or {}
     action = payload.get("action_type")
     if action in IGNORED_ACTIONS or (action and action not in INBOUND_ACTIONS):
@@ -368,6 +471,19 @@ def apply_inbox(db: Session, row, mapping: TrelloBoardMapping, at=None) -> str:
     if remote.get("idBoard") and remote.get("idBoard") != mapping.trello_board_id:
         return "ignored"
     link = _task_mapping(db, mapping.id, card_id=card_id)
+    if link is None:
+        link, uncertain = recover_created_card(db, mapping, remote, maps, at)
+        if uncertain:
+            return "held"
+    if link is not None:
+        linked_task = db.get(TaskCard, link.task_id)
+        if linked_task is None:
+            return "ignored"
+        if not scope_allows(mapping, maps, linked_task.column_id, remote):
+            link.status = "outside_scope"
+            link.trello_list_id = remote.get("idList")
+            db.commit()
+            return "held"
     historical = set(mapping.historical_card_ids or [])
     excluded = set(mapping.excluded_card_ids or [])
     if link is None and card_id in excluded:
@@ -395,12 +511,7 @@ def apply_inbox(db: Session, row, mapping: TrelloBoardMapping, at=None) -> str:
     card = db.get(TaskCard, link.task_id)
     if card is None:
         return "ignored"
-    result = _reconcile_pair(db, mapping, card, link, remote, maps, token, at, source="external")
-    if result == "done":
-        card = db.get(TaskCard, card.id)
-        link = db.get(TrelloTaskMapping, link.id)
-        _sync_members_in(db, mapping, card, link, remote)
-    return result
+    return _reconcile_pair(db, mapping, card, link, remote, maps, token, at, source="external")
 
 
 def _eligible_assignee(db, mapping, person_id):
@@ -434,6 +545,9 @@ def _inbound_assignee(db, mapping, remote, current=None):
 
 
 def _inbound_create(db: Session, mapping, remote, maps, at, token=None) -> str:
+    if mapping.direction == "export_only":
+        return "ignored"
+    check_sync(db, mapping, direction="in", importing=True)
     column_id = inbound_column(maps, remote.get("idList"))
     if column_id is None:
         return "ignored"
@@ -447,7 +561,7 @@ def _inbound_create(db: Session, mapping, remote, maps, at, token=None) -> str:
             db,
             ministry_id=mapping.ministry_id,
             title=remote.get("name") or "Untitled",
-            description=remote.get("desc") or "",
+            description=without_marker(remote.get("desc")),
             due_on=due_on,
             column_id=column_id,
             assignee_person_id=assignee,
@@ -467,111 +581,167 @@ def _inbound_create(db: Session, mapping, remote, maps, at, token=None) -> str:
 
 
 def _reconcile_pair(db, mapping, card, link, remote, maps, token, at, *, source: str) -> str:
-    policy = mapping.conflict_policy or "manual"
-    if mapping.direction == "import_only":
-        policy = "prefer_trello"
-    elif mapping.direction == "export_only":
-        policy = "prefer_flocki"
-    baseline = link.snapshot or {}
+    revision = mapping.mapping_revision
+    check_sync(db, mapping, revision=revision, importing=True)
+    if not scope_allows(mapping, maps, card.column_id, remote):
+        link.status = "outside_scope"
+        link.trello_list_id = remote.get("idList")
+        db.commit()
+        return "held"
+    baseline = dict(link.snapshot or {})
     local = local_snapshot(db, card, link.trello_list_id)
     external = external_snapshot(remote, maps)
-    push = {}
-    pull = {}
-    conflicted = False
-    for field in ("title", "description", "due_on"):
-        action = decide_field(baseline.get(field), local.get(field), external.get(field), policy)
+    external["column_id"] = _remote_column(maps, remote, mapping.direction)
+    push, pull = {}, {}
+    conflicts = set()
+    fields = ("title", "description", "due_on", "column_id")
+    for field in fields:
+        action = field_action(baseline.get(field), local.get(field), external.get(field), mapping)
         if action == "push":
             push[field] = local.get(field)
         elif action == "pull":
             pull[field] = external.get(field)
         elif action == "conflict":
             _open_conflict(db, link, field, baseline.get(field), local.get(field), external.get(field))
-            conflicted = True
-    local_column = local.get("column_id")
-    external_column = external.get("column_id")
-    baseline_column = baseline.get("column_id")
-    column_action = decide_field(baseline_column, local_column, external_column, policy)
-    target_list = link.trello_list_id
-    if column_action == "push":
-        target_list = outbound_list_for(maps, local_column, link.trello_list_id)
-        if target_list and target_list != remote.get("idList"):
-            push["idList"] = target_list
-        column = db.get(TaskColumn, local_column)
-        push["dueComplete"] = bool(column.marks_completed) if column is not None else False
-    elif column_action == "pull":
-        if external_column is None:
-            return "held"
-        pull["column_id"] = external_column
-        target_list = external.get("trello_list_id")
-    elif column_action == "conflict":
-        _open_conflict(db, link, "column_id", baseline_column, local_column, external_column)
-        conflicted = True
-    else:
-        # Title or field edits must keep a card on its actual non-default list.
-        target_list = remote.get("idList") or link.trello_list_id
-        column = db.get(TaskColumn, card.column_id)
-        local_complete = bool(column.marks_completed) if column is not None else False
-        if mapping.direction != "import_only" and bool(remote.get("dueComplete")) != local_complete:
-            complete_action = decide_field(
-                baseline.get("due_complete"), local_complete, bool(remote.get("dueComplete")), policy,
-            )
-            if complete_action == "push":
-                push["dueComplete"] = local_complete
-            elif complete_action in {"pull", "conflict"}:
-                _open_conflict(db, link, "due_complete", baseline.get("due_complete"), local_complete, bool(remote.get("dueComplete")))
-                conflicted = True
-    if "position" in baseline or source:
-        pos_action = decide_field(baseline.get("position"), local.get("position"), remote.get("pos"), policy)
-        if pos_action == "push" and "idList" not in push:
-            cards = client.list_list_cards(token, target_list or remote.get("idList"))
-            before, after = _mapped_neighbours(db, mapping, card, target_list or remote.get("idList"))
-            push["pos"] = _neighbour_pos(cards, link.trello_card_id, before, after)
-        elif pos_action == "pull":
-            pull["position"] = _local_position_from_remote(db, mapping, card, remote, maps, token)
-    if pull:
-        changes = {}
-        if "title" in pull:
-            changes["title"] = pull["title"]
-        if "description" in pull:
-            changes["description"] = pull["description"]
-        if "due_on" in pull:
-            changes["due_on"] = date.fromisoformat(pull["due_on"]) if pull["due_on"] else None
-        if "column_id" in pull:
-            changes["column_id"] = pull["column_id"]
-        if "position" in pull and pull["position"] is not None:
-            changes["position"] = pull["position"]
-        if changes:
-            card = _apply_local(db, mapping, card, changes)
-    if push and mapping.direction != "import_only":
-        payload = {}
-        if "title" in push:
-            payload["name"] = push["title"]
-        if "description" in push:
-            payload["desc"] = push["description"]
-        if "due_on" in push:
-            payload["due"] = due_to_trello(date.fromisoformat(push["due_on"]) if push["due_on"] else None)
-        if "idList" in push:
-            payload["idList"] = push["idList"]
-        if "dueComplete" in push:
-            payload["dueComplete"] = push["dueComplete"]
-        if "pos" in push:
-            payload["pos"] = push["pos"]
-        if payload:
+            conflicts.add(field)
+
+    if "column_id" in push:
+        target_list = default_outbound_list(maps, card.column_id)
+        if not target_list:
+            link.status = "outside_scope"
             db.commit()
-            remote = client.update_card(token, link.trello_card_id, **payload)
-            verified = client.get_card(token, link.trello_card_id) or remote
-            remote = verified
+            return "held"
+    else:
+        target_list = remote.get("idList")
+
+    # Positions use separate checkpoints. Only translate a real change on one side;
+    # never compare a Flocki integer with a Trello fractional position.
+    if "column_id" not in conflicts and "column_id" not in push and "column_id" not in pull:
+        local_changed = "position" in baseline and local["position"] != baseline["position"]
+        remote_changed = "external_position" in baseline and remote.get("pos") != baseline["external_position"]
+        if local_changed or remote_changed:
+            incoming = mapping.direction == "import_only" or (
+                mapping.direction == "bidirectional" and remote_changed and
+                (not local_changed or mapping.conflict_policy == "prefer_trello"))
+            if local_changed and remote_changed and mapping.direction == "bidirectional" and mapping.conflict_policy == "manual":
+                # Compare actual relative placement first; if incompatible, keep local order
+                # until the next explicit reorder rather than repeatedly rewriting the task.
+                translated = _local_position_from_remote(db, mapping, card, remote, maps, token)
+                if translated != card.position:
+                    _open_conflict(db, link, "position", baseline.get("position"), card.position, translated)
+                    conflicts.add("position")
+            elif incoming:
+                position = _local_position_from_remote(db, mapping, card, remote, maps, token)
+                if position != card.position:
+                    pull["position"] = position
+            elif mapping.direction != "import_only":
+                cards = client.list_list_cards(token, target_list)
+                before, after = _mapped_neighbours(db, mapping, card, target_list)
+                if before or after:
+                    push["pos"] = _neighbour_pos(cards, link.trello_card_id, before, after)
+
+    # Membership is merged independently of edits to title/description. Preserve
+    # unmapped members and an unmapped local assignee; Flocki has one assignee.
+    current = card.assignee_person_id
+    mapped_people = people.mapped_person_ids(db, mapping.id)
+    mapped_members = people.mapped_member_ids(db, mapping.id)
+    remote_members = set(remote.get("idMembers") or []) & mapped_members
+    previous_members = set(baseline.get("external_member_ids", remote_members)) & mapped_members
+    previous_person = baseline.get("assignee_person_id", current)
+    local_changed = current != previous_person
+    remote_changed = remote_members != previous_members
+    incoming_person = _inbound_assignee(db, mapping, remote, current=current)
+    member_push = False
+    if current is None or current in mapped_people:
+        if mapping.direction == "import_only":
+            if incoming_person != current:
+                pull["assignee_person_id"] = incoming_person
+        elif mapping.direction == "export_only":
+            member_push = local_changed or remote_changed
+        elif remote_changed and local_changed and incoming_person != current:
+            if mapping.conflict_policy == "prefer_flocki":
+                member_push = True
+            elif mapping.conflict_policy == "prefer_trello" and len(remote_members) <= 1:
+                pull["assignee_person_id"] = incoming_person
+            else:
+                _open_conflict(db, link, "assignee_person_id", previous_person, current, sorted(remote_members))
+                conflicts.add("assignee_person_id")
+        elif remote_changed and len(remote_members) == 1 and incoming_person != current:
+            pull["assignee_person_id"] = incoming_person
+        elif remote_changed and not remote_members and incoming_person != current:
+            pull["assignee_person_id"] = incoming_person
+        elif local_changed and not remote_changed:
+            member_push = True
+        elif remote_changed and len(remote_members) > 1 and not people.member_for_person(db, mapping.id, current) in remote_members:
+            _open_conflict(db, link, "assignee_person_id", previous_person, current, sorted(remote_members))
+            conflicts.add("assignee_person_id")
+
+    if pull:
+        check_sync(db, mapping, direction="in", revision=revision, importing=True)
+        changes = dict(pull)
+        if "due_on" in changes:
+            changes["due_on"] = date.fromisoformat(changes["due_on"]) if changes["due_on"] else None
+        card = _apply_local(db, mapping, card, changes)
+
+    payload = {}
+    if "title" in push:
+        payload["name"] = push["title"]
+    if "description" in push:
+        payload["desc"] = push["description"]
+    if "due_on" in push:
+        payload["due"] = due_to_trello(date.fromisoformat(push["due_on"]) if push["due_on"] else None)
+    if "column_id" in push and target_list != remote.get("idList"):
+        payload["idList"] = target_list
+    if "pos" in push:
+        payload["pos"] = push["pos"]
+    column = db.get(TaskColumn, card.column_id)
+    complete = bool(column.marks_completed) if column is not None else False
+    if mapping.direction != "import_only" and "column_id" not in conflicts and bool(remote.get("dueComplete")) != complete:
+        payload["dueComplete"] = complete
+    if payload:
+        check_sync(db, mapping, direction="out", revision=revision, importing=True)
+        db.commit()
+        updated = client.update_card(token, link.trello_card_id, **payload)
+        remote = client.get_card(token, link.trello_card_id) or updated
+    if member_push:
+        check_sync(db, mapping, direction="out", revision=revision, importing=True)
+        _sync_members_out(db, mapping, card, link, token, previous_person=previous_person)
+        remote = client.get_card(token, link.trello_card_id) or remote
+
     card = db.get(TaskCard, card.id)
     link = db.get(TrelloTaskMapping, link.id)
-    if not conflicted:
-        _store_link(link, card, remote, maps, at)
-        if target_list:
-            link.trello_list_id = remote.get("idList") or target_list
-    else:
-        link.trello_list_id = remote.get("idList") or link.trello_list_id
-        link.preserved_member_ids = list(remote.get("idMembers") or link.preserved_member_ids or [])
+    # Advance only fields which actually converged. Preserve unresolved baselines.
+    new_local = local_snapshot(db, card, remote.get("idList"))
+    new_external = external_snapshot(remote, maps)
+    new_external["column_id"] = _remote_column(maps, remote, mapping.direction)
+    for field in fields:
+        if field not in conflicts and new_local[field] == new_external[field]:
+            baseline[field] = new_local[field]
+    if "position" not in conflicts:
+        baseline["position"] = card.position
+        baseline["external_position"] = remote.get("pos")
+    if "assignee_person_id" not in conflicts:
+        baseline["assignee_person_id"] = card.assignee_person_id
+        baseline["external_member_ids"] = sorted(remote.get("idMembers") or [])
+    baseline["due_complete"] = bool(remote.get("dueComplete"))
+    baseline["trello_list_id"] = remote.get("idList")
+    link.snapshot = baseline
+    link.trello_list_id = remote.get("idList")
+    link.preserved_member_ids = [mid for mid in (remote.get("idMembers") or []) if mid not in mapped_members]
+    link.local_version = card.version
+    link.external_version_hint = str(remote.get("dateLastActivity") or "")[:64] or None
+    link.last_synced_at = at
+    # Close conflicts that now converge naturally; do not leave stale indicators.
+    for existing in db.scalars(select(TrelloSyncConflict).where(
+        TrelloSyncConflict.task_mapping_id == link.id, TrelloSyncConflict.status == "open",
+    )):
+        if existing.field not in conflicts and existing.field in fields + ("position", "assignee_person_id", "due_complete"):
+            existing.status = "resolved"
+            existing.resolution = "converged"
+            existing.resolved_at = at
+    link.status = "conflict" if conflicts else "linked"
     db.commit()
-    return "held" if conflicted else "done"
+    return "held" if conflicts else "done"
 
 
 def _local_position_from_remote(db, mapping, card, remote, maps, token) -> int:
@@ -584,7 +754,13 @@ def _local_position_from_remote(db, mapping, card, remote, maps, token) -> int:
         if link is not None:
             mapped_ids.append(link.task_id)
     if card.id in mapped_ids:
-        return mapped_ids.index(card.id)
+        siblings = list(db.scalars(select(TaskCard).where(
+            TaskCard.id.in_(mapped_ids), TaskCard.column_id == card.column_id,
+        ).order_by(TaskCard.position, TaskCard.id)))
+        slots = [item.position for item in siblings]
+        remote_order = [ident for ident in mapped_ids if ident in {item.id for item in siblings}]
+        if card.id in remote_order and len(slots) == len(remote_order):
+            return slots[remote_order.index(card.id)]
     return card.position
 
 
@@ -627,7 +803,8 @@ def _outbound_comment(db, mapping, card, link, token, row, at) -> str:
     )
     db.add(mapping_row)
     db.commit()
-    text = f"{comment.author}: {comment.body}"
+    check_sync(db, mapping, direction="out", importing=True)
+    text = with_marker(f"{comment.author}: {comment.body}", mapping_row.operation_id)
     try:
         remote = client.add_card_comment(token, link.trello_card_id, text)
     except UncertainTrelloResult:
@@ -660,7 +837,23 @@ def _inbound_comment(db, mapping, link, token, payload, at) -> str:
     data = remote.get("data") if isinstance(remote.get("data"), dict) else {}
     creator = remote.get("memberCreator") if isinstance(remote.get("memberCreator"), dict) else {}
     author = creator.get("fullName") or creator.get("username") or "Trello"
-    body = (data.get("text") or "").strip()
+    marker = _MARKER.search(data.get("text") or "")
+    pending = list(db.scalars(select(TrelloCommentMapping).where(
+        TrelloCommentMapping.task_mapping_id == link.id,
+        TrelloCommentMapping.trello_action_id.is_(None),
+        TrelloCommentMapping.status.in_(("creating", "uncertain_create")),
+    )))
+    if marker:
+        candidates = [item for item in pending if item.operation_id == marker[1]]
+        if len(candidates) == 1:
+            candidates[0].trello_action_id = action_id
+            candidates[0].status = "linked"
+            db.commit()
+            return "done"
+        return "held"
+    if pending:
+        return "held"
+    body = without_marker(data.get("text")).strip()
     if not body:
         return "ignored"
     created_by = mapping.created_by or 1
@@ -687,26 +880,35 @@ def _inbound_comment(db, mapping, link, token, payload, at) -> str:
     return "done"
 
 
-def _sync_members_out(db, mapping, card, link, token) -> None:
+def _sync_members_out(db, mapping, card, link, token, *, previous_person=None) -> None:
     if mapping.direction == "import_only" or card is None or link is None or not link.trello_card_id:
         return
     if card.assignee_person_id and not people.member_for_person(db, mapping.id, card.assignee_person_id):
         return
-    remote = client.get_card(token, link.trello_card_id) or {}
+    remote = client.get_card(token, link.trello_card_id)
+    if remote is None or not scope_allows(mapping, _column_maps(db, mapping.id), card.column_id, remote):
+        return
+    check_sync(db, mapping, direction="out", importing=True)
     current = list(remote.get("idMembers") or [])
     mapped_members = people.mapped_member_ids(db, mapping.id)
     desired = people.member_for_person(db, mapping.id, card.assignee_person_id)
     db.commit()
-    for member_id in current:
-        if member_id in mapped_members and member_id != desired:
-            client.remove_card_member(token, link.trello_card_id, member_id)
+    prior = people.member_for_person(db, mapping.id, previous_person)
+    # Multiple external members cannot be represented as one local assignee.
+    # Remove only the previous local assignment, not unrelated Trello members.
+    if prior and prior in current and prior != desired:
+        check_sync(db, mapping, direction="out", importing=True)
+        client.remove_card_member(token, link.trello_card_id, prior)
     if desired and desired not in current:
+        check_sync(db, mapping, direction="out", importing=True)
         client.add_card_member(token, link.trello_card_id, desired)
     verified = client.get_card(token, link.trello_card_id) or remote
     link = db.get(TrelloTaskMapping, link.id)
     link.preserved_member_ids = [
         member_id for member_id in (verified.get("idMembers") or []) if member_id not in mapped_members
     ]
+    link.snapshot = {**(link.snapshot or {}), "assignee_person_id": card.assignee_person_id,
+                     "external_member_ids": sorted(verified.get("idMembers") or [])}
     db.commit()
 
 
@@ -797,17 +999,25 @@ def resolve_conflict(db: Session, actor, conflict_id, choice: str) -> dict:
     remote = client.get_card(token, link.trello_card_id) if link.trello_card_id else None
     if remote is None or remote.get("closed"):
         raise HTTPException(409, "Trello card is unavailable")
+    if not scope_allows(mapping, maps, card.column_id, remote):
+        raise HTTPException(409, "Task is outside synchronisation scope")
+    check_sync(db, mapping)
     field = row.field
     local = local_snapshot(db, card, link.trello_list_id)
     external = external_snapshot(remote, maps)
+    if field == "position":
+        external[field] = _local_position_from_remote(db, mapping, card, remote, maps, token)
+    elif field == "assignee_person_id":
+        external[field] = sorted(set(remote.get("idMembers") or []) & people.mapped_member_ids(db, mapping.id))
     if not _conflict_values_match(row.local_value, local.get(field)) or not _conflict_values_match(row.external_value, external.get(field)):
         raise HTTPException(409, "Conflict changed; reload and try again")
     if choice == "external":
+        check_sync(db, mapping, direction="in")
         changes = {}
         if field == "title":
             changes["title"] = remote.get("name")
         elif field == "description":
-            changes["description"] = remote.get("desc") or ""
+            changes["description"] = without_marker(remote.get("desc"))
         elif field == "due_on":
             due_text = due_from_trello(remote.get("due"))
             changes["due_on"] = date.fromisoformat(due_text) if due_text else None
@@ -816,6 +1026,15 @@ def resolve_conflict(db: Session, actor, conflict_id, choice: str) -> dict:
             if column_id is None:
                 raise HTTPException(409, "Trello list is unmapped")
             changes["column_id"] = column_id
+        elif field == "position":
+            changes["position"] = external[field]
+        elif field == "assignee_person_id":
+            members = external[field]
+            if len(members) > 1:
+                raise HTTPException(409, "Choose one mapped Trello assignee before resolving")
+            changes[field] = _inbound_assignee(db, mapping, remote, current=None)
+        elif field == "due_complete":
+            raise HTTPException(409, "Completion is controlled by the mapped Flocki column")
         if changes:
             card = _apply_local(db, mapping, card, changes)
     else:
@@ -834,7 +1053,14 @@ def resolve_conflict(db: Session, actor, conflict_id, choice: str) -> dict:
         elif field == "due_complete":
             column = db.get(TaskColumn, card.column_id)
             payload["dueComplete"] = bool(column.marks_completed) if column is not None else False
+        elif field == "position":
+            before, after = _mapped_neighbours(db, mapping, card, remote.get("idList"))
+            payload["pos"] = _neighbour_pos(client.list_list_cards(token, remote.get("idList")), link.trello_card_id, before, after)
+        elif field == "assignee_person_id":
+            _sync_members_out(db, mapping, card, link, token, previous_person=row.baseline)
+            remote = client.get_card(token, link.trello_card_id) or remote
         if payload:
+            check_sync(db, mapping, direction="out")
             client.update_card(token, link.trello_card_id, **payload)
             remote = client.get_card(token, link.trello_card_id) or remote
     row = db.get(TrelloSyncConflict, ident)
@@ -849,8 +1075,14 @@ def resolve_conflict(db: Session, actor, conflict_id, choice: str) -> dict:
         TrelloSyncConflict.status == "open",
         TrelloSyncConflict.id != row.id,
     ).limit(1))
+    updated_baseline = dict(link.snapshot or {})
+    updated_baseline[field] = local_snapshot(db, card, remote.get("idList")).get(field)
+    if field == "position":
+        updated_baseline["external_position"] = remote.get("pos")
+    if field == "assignee_person_id":
+        updated_baseline["external_member_ids"] = sorted(remote.get("idMembers") or [])
+    link.snapshot = updated_baseline
     if remaining is None:
-        _store_link(link, card, remote, maps, _now())
         link.status = "linked"
     record(
         db, kind="conflict_resolve", mapping_id=mapping.id, connection_id=mapping.connection_id,

@@ -298,3 +298,102 @@ def test_archive_webhook_does_not_change_local_task(db):
         db.refresh(card)
         assert card.title == "Hymn"
         assert card.version == 1
+
+def _export_one(db, ministry, todo):
+    card = TaskCard(ministry_id=ministry.id, column_id=todo.id, title="Hymn", description="",
+                    position=0, created_by=1, version=1)
+    db.add(card)
+    db.flush()
+    enqueue_task_event(db, card, "TASK_CREATED")
+    db.commit()
+    assert worker.process_outbox_one(db) == "done"
+    return card, db.scalar(select(TrelloTaskMapping).where(TrelloTaskMapping.task_id == card.id))
+
+
+@pytest.mark.parametrize("direction", ["import_only", "export_only"])
+def test_one_way_reconciliation_enforces_source(db, direction):
+    from src.app.trello.models import TrelloBoardMapping
+    with tenant_context(CITY):
+        ministry, todo, _doing, _done, created = _ready_board(db)
+        card, link = _export_one(db, ministry, todo)
+        board = db.get(TrelloBoardMapping, UUID(created["id"]))
+        board.direction = direction
+        db.remote[link.trello_card_id]["name"] = "External edit"
+        card.description = "Local edit"
+        db.commit()
+        remote = db.remote[link.trello_card_id]
+        assert sync._reconcile_pair(db, board, card, link, dict(remote), sync._column_maps(db, board.id),
+                                    "token", worker._now(), source="external") == "done"
+        if direction == "export_only":
+            assert card.title == "Hymn"
+            assert remote["name"] == "Hymn"
+            assert remote["desc"] == "Local edit"
+        else:
+            assert card.title == "External edit"
+            assert card.description == ""
+            assert sync.without_marker(remote["desc"]) == ""
+
+
+def test_unmapped_column_holds_all_fields_and_recovers(db):
+    from src.app.trello.models import TrelloBoardMapping
+    with tenant_context(CITY):
+        ministry, todo, _doing, _done, created = _ready_board(db)
+        card, link = _export_one(db, ministry, todo)
+        board = db.get(TrelloBoardMapping, UUID(created["id"]))
+        outside = TaskColumn(ministry_id=ministry.id, name="Private", position=4, marks_completed=True)
+        db.add(outside)
+        db.flush()
+        card.column_id = outside.id
+        card.title = "Private title"
+        db.commit()
+        maps = sync._column_maps(db, board.id)
+        remote = db.remote[link.trello_card_id]
+        assert sync._reconcile_pair(db, board, card, link, dict(remote), maps, "token", worker._now(), source="local") == "held"
+        assert remote["name"] == "Hymn"
+        assert remote["dueComplete"] is False
+        assert link.status == "outside_scope"
+        card.column_id = todo.id
+        db.commit()
+        assert sync._reconcile_pair(db, board, card, link, dict(remote), maps, "token", worker._now(), source="local") == "done"
+        assert remote["name"] == "Private title"
+
+
+def test_remote_creation_timeout_webhook_recovers_original_task(db, monkeypatch):
+    from src.app.trello.models import TrelloBoardMapping
+    with tenant_context(CITY):
+        ministry, todo, _doing, _done, created = _ready_board(db)
+        card = TaskCard(ministry_id=ministry.id, column_id=todo.id, title="Hymn", description="",
+                        position=0, created_by=1, version=1)
+        db.add(card)
+        db.flush()
+        enqueue_task_event(db, card, "TASK_CREATED")
+        db.commit()
+        original = client.create_card
+
+        def timeout_after_create(*args, **kwargs):
+            original(*args, **kwargs)
+            raise UncertainTrelloResult("unknown")
+
+        monkeypatch.setattr(client, "create_card", timeout_after_create)
+        assert worker.process_outbox_one(db) == "held"
+        board = db.get(TrelloBoardMapping, UUID(created["id"]))
+        inbox = SimpleNamespace(payload={"action_type": "createCard", "card_id": "card-1"})
+        assert sync.apply_inbox(db, inbox, board) == "done"
+        link = db.scalar(select(TrelloTaskMapping))
+        assert link.task_id == card.id
+        assert link.trello_card_id == "card-1"
+        assert len(list(db.scalars(select(TaskCard)))) == 1
+        assert card.description == ""
+
+
+def test_unchanged_remote_position_does_not_increment_version(db):
+    from src.app.trello.models import TrelloBoardMapping
+    with tenant_context(CITY):
+        ministry, todo, _doing, _done, created = _ready_board(db)
+        card, link = _export_one(db, ministry, todo)
+        board = db.get(TrelloBoardMapping, UUID(created["id"]))
+        version = card.version
+        for _ in range(2):
+            assert sync._reconcile_pair(db, board, card, link, dict(db.remote[link.trello_card_id]),
+                                        sync._column_maps(db, board.id), "token", worker._now(), source="external") == "done"
+        assert card.version == version
