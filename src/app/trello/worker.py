@@ -26,6 +26,7 @@ from src.app.trello.models import (
     TrelloTaskMapping,
     TrelloWebhookRegistration,
 )
+from src.app.trello.outbox import SNAPSHOT_EVENTS, superseded_snapshot
 from src.app.trello.sync import apply_inbox, apply_outbox
 
 log = logging.getLogger(__name__)
@@ -136,9 +137,32 @@ def revalidate_outbox(db: Session, row: TrelloSyncOutbox, at=None) -> str:
     if mapping.status != "active":
         _hold(row, at, "not_active")
         return "held"
+    if db.scalar(select(TrelloSyncOutbox.id).where(
+        TrelloSyncOutbox.id == row.id,
+        superseded_snapshot(mapping.mapping_revision),
+    )) is not None:
+        _finish(row, at, "skipped", "superseded")
+        return "skipped"
     if row.mapping_revision != mapping.mapping_revision:
         row.mapping_revision = mapping.mapping_revision
     return "ready"
+
+
+def _finish_superseded_snapshots(db: Session, row: TrelloSyncOutbox, at) -> None:
+    if row.event_type not in SNAPSHOT_EVENTS or row.status != "done":
+        return
+    db.flush()
+    query = select(TrelloSyncOutbox).where(
+        TrelloSyncOutbox.board_mapping_id == row.board_mapping_id,
+        TrelloSyncOutbox.task_id == row.task_id,
+        TrelloSyncOutbox.status.in_(("pending", "held", "dead")),
+        TrelloSyncOutbox.claim_token.is_(None),
+        superseded_snapshot(row.mapping_revision),
+    )
+    if db.get_bind().dialect.name == "postgresql":
+        query = query.with_for_update(skip_locked=True)
+    for obsolete in db.scalars(query):
+        _finish(obsolete, at, "skipped", "superseded")
 
 
 def revalidate_inbox(db: Session, row: TrelloSyncInbox, at=None) -> str:
@@ -221,6 +245,7 @@ def process_outbox_one(db: Session, at=None) -> str | None:
         db.commit()
         return "held"
     _finish(row, at or _now(), "done" if applied == "done" else applied)
+    _finish_superseded_snapshots(db, row, at or _now())
     db.commit()
     log_ids("outbox", mapping_id=row.board_mapping_id, task_id=row.task_id, job_id=row.id, result=applied)
     return applied

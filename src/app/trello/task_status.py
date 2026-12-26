@@ -15,6 +15,7 @@ from src.app.trello.models import (
     TrelloTaskMapping,
 )
 from src.app.trello.sync import default_outbound_list, scope_allows
+from src.app.trello.outbox import superseded_snapshot
 
 LIVE_CONNECTIONS = frozenset({"connected", "degraded", "paused"})
 OPEN_MAPPINGS = frozenset({"draft", "importing", "active", "paused"})
@@ -81,6 +82,7 @@ def statuses_for_cards(db: Session, ministry_id: int, cards: list[TaskCard]) -> 
         TrelloSyncOutbox.board_mapping_id == mapping.id,
         TrelloSyncOutbox.task_id.in_(task_ids),
         TrelloSyncOutbox.status.in_(PENDING_OUTBOX | {"dead"}),
+        ~superseded_snapshot(mapping.mapping_revision),
     )):
         if row.status == "dead" or row.last_error == "uncertain_create":
             failed_tasks.add(row.task_id)
@@ -99,7 +101,15 @@ def _status_for_card(mapping, maps, card, link, conflicted, pending_tasks, faile
     if link is None:
         if mapping.direction == "import_only" or not in_scope or default_outbound_list(maps, card.column_id) is None:
             return None
-        return {"status": "pending"}
+        if card.id in failed_tasks:
+            return {"status": "failed"}
+        if card.id in pending_tasks or (
+            mapping.status == "importing" and mapping.initial_mode in {"map", "export"}
+        ):
+            return {"status": "pending"}
+        # An eligible but unqueued local task (e.g. skipped during activation)
+        # is not awaiting delivery. Do not leave its badge polling forever.
+        return None
     url = _card_url(link.trello_card_id)
     if link.id in conflicted or link.status == "conflict":
         status = "conflict"

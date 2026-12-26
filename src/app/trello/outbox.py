@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import Session, aliased
 
 from src.app.domain_events.outbox import new_correlation_id
 from src.app.ministry_tasks.models import TaskCard
@@ -24,10 +24,30 @@ COALESCE_EVENTS = frozenset({
     "TASK_REORDERED",
     "TASK_ASSIGNEES_CHANGED",
 })
+SNAPSHOT_EVENTS = COALESCE_EVENTS | {"TASK_CREATED"}
 LIVE_CONNECTIONS = frozenset({"connected", "degraded", "paused", "reauthorisation_required"})
 OPEN_MAPPINGS = frozenset({"draft", "importing", "active", "paused"})
 _ORIGIN = ContextVar("trello_sync_origin", default="local")
 _NOTIFY = ContextVar("trello_sync_notify", default=True)
+
+
+def superseded_snapshot(mapping_revision: int):
+    """A later successful snapshot covers older task-state writes, never comments."""
+    newer = aliased(TrelloSyncOutbox)
+    return and_(
+        TrelloSyncOutbox.event_type.in_(SNAPSHOT_EVENTS),
+        or_(TrelloSyncOutbox.last_error.is_(None), TrelloSyncOutbox.last_error != "uncertain_create"),
+        select(newer.id).where(
+            newer.tenant_id == TrelloSyncOutbox.tenant_id,
+            newer.board_mapping_id == TrelloSyncOutbox.board_mapping_id,
+            newer.task_id == TrelloSyncOutbox.task_id,
+            newer.id > TrelloSyncOutbox.id,
+            newer.local_version >= TrelloSyncOutbox.local_version,
+            newer.mapping_revision == mapping_revision,
+            newer.event_type.in_(SNAPSHOT_EVENTS),
+            newer.status == "done",
+        ).exists(),
+    )
 
 
 def current_origin() -> str:
