@@ -4,7 +4,7 @@ This is the API half of Trello setup. The web UI is a separate change. Live Trel
 
 Each church authorises a church-controlled Trello account through a confidential OAuth 2.0 client with PKCE. Demo workspaces cannot start, complete, refresh, pause, revoke, or disconnect Trello.
 
-Phase 1 covers connection states, callback state, encrypted tokens, refresh, reauthorisation, revocation, and disconnect. Phase 2 adds board and column mappings. Phase 3 adds the transactional task-sync outbox, durable webhook inbox, and workers. Phase 4 applies core bidirectional sync and field conflicts. Phase 5 adds confirmed people mappings, append-only comments, and column notification behaviour. Phase 6 adds initial import preview, activation, checkpoints, and ongoing reconciliation. Phase 7 adds operational health, conflict revalidation, job retry, sanitised audit history, and metrics.
+Phase 1 covers connection states, callback state, encrypted tokens, refresh, reauthorisation, revocation, and disconnect. Phase 2 adds board and column mappings. Phase 3 adds the transactional task-sync outbox, durable webhook inbox, and workers. Phase 4 applies core bidirectional sync and field conflicts. Phase 5 adds confirmed people mappings, append-only comments, and column notification behaviour. Phase 6 adds initial import preview, activation, checkpoints, and ongoing reconciliation. Phase 7 adds operational health, conflict revalidation, job retry, sanitised audit history, metrics, and Trello status on native task payloads.
 
 ## Server configuration
 
@@ -124,6 +124,8 @@ Dead or held jobs can be retried. Uncertain creates stay paused and are not retr
 - `POST /integrations/task-sync/jobs/{id}/retry` retries a failed run or a dead or held inbox/outbox job.
 - `GET /integrations/task-sync/boards/{id}/history` returns sanitised audit history.
 - Connection pause, resume, reauthorise, and disconnect remain on `/integrations/trello/connections/{id}/...`.
+
+`GET /ministry-tasks/{ministry_id}` cards and `GET /my-tasks` ministry tasks include a `trello` object only when the ministry is mapped and the connection is live. `trello.status` is `synced`, `pending`, `conflict`, `failed`, or `outside_scope`. `trello.url` is present only for a mapped card and is an Open in Trello link. Local-only tasks omit `trello`. Unmapped ministries and disconnected connections keep the original native fields. Tokens are never returned. Native task editing is unchanged.
 
 ## Webhook routes
 

@@ -81,9 +81,9 @@ def board_people(db, ministry_id):
     return [{"id": person.id, "name": person_name(person)} for person in people]
 
 
-def card_view(db, card):
+def card_view(db, card, *, trello=True):
     assignee = db.get(Person, card.assignee_person_id) if card.assignee_person_id else None
-    return {
+    payload = {
         "id": card.id,
         "column_id": card.column_id,
         "title": card.title,
@@ -94,6 +94,10 @@ def card_view(db, card):
         "position": card.position,
         "version": card.version,
     }
+    if trello:
+        from src.app.trello.task_status import attach_card_payload
+        return attach_card_payload(db, card, payload)
+    return payload
 
 
 def next_position(db, column_id):

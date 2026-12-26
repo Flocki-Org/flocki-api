@@ -14,6 +14,8 @@ from src.app.database import Base
 from src.app.departments.models.database.models import Department
 from src.app.domain_events import outbox as leases
 from src.app.ministry_tasks.models import TaskCard, TaskColumn
+from src.app.ministry_tasks.service import card_view
+from src.app.trello.task_status import attach_card_payloads
 from src.app.model_registry import import_all_models
 from src.app.tenancy.classification import CITYCHURCH_ID, MIDRAND_ID
 from src.app.tenancy.context import TenantContext, tenant_context
@@ -295,3 +297,93 @@ def test_archive_webhook_still_does_not_change_local_task(db):
         assert worker.process_inbox_one(db) == "ignored"
         db.refresh(card)
         assert card.title == "Hymn"
+
+
+def _native_card(db, ministry, column, title="Hymn"):
+    card = TaskCard(ministry_id=ministry.id, column_id=column.id, title=title, description="",
+                    position=0, created_by=1, version=1)
+    db.add(card)
+    db.commit()
+    return card
+
+
+def test_native_payloads_omit_trello_when_unmapped_or_disconnected(db):
+    with tenant_context(CITY):
+        ministry = Department(name="Music", tasks_enabled=True, active=True)
+        db.add(ministry)
+        db.flush()
+        todo = TaskColumn(ministry_id=ministry.id, name="To Do", marks_completed=False, position=0)
+        db.add(todo)
+        db.commit()
+        card = _native_card(db, ministry, todo)
+        view = card_view(db, card)
+        assert "trello" not in view
+        ministry, todo, created = _ready_board(db)
+        card = _native_card(db, ministry, todo, title="Mapped")
+        enqueue_task_event(db, card, "TASK_CREATED")
+        db.commit()
+        worker.process_outbox_one(db)
+        mapped = card_view(db, card)
+        assert mapped["trello"]["status"] == "synced"
+        assert mapped["trello"]["url"] == "https://trello.com/c/" + db.scalar(select(TrelloTaskMapping)).trello_card_id
+        assert "token" not in str(mapped).lower()
+        service.disconnect_connection(db, ACTOR, created["connection_id"])
+        disconnected = card_view(db, card)
+        assert "trello" not in disconnected
+        assert disconnected["title"] == "Mapped"
+
+
+def test_native_payloads_distinguish_pending_conflict_failed_and_outside_scope(db):
+    with tenant_context(CITY):
+        ministry, todo, created = _ready_board(db)
+        pending = _native_card(db, ministry, todo, title="Pending")
+        enqueue_task_event(db, pending, "TASK_CREATED")
+        db.commit()
+        assert card_view(db, pending)["trello"] == {"status": "pending"}
+        assert worker.process_outbox_one(db) == "done"
+        conflicted = _native_card(db, ministry, todo, title="Hymn")
+        enqueue_task_event(db, conflicted, "TASK_CREATED")
+        db.commit()
+        assert worker.process_outbox_one(db) == "done"
+        link = db.scalar(select(TrelloTaskMapping).where(TrelloTaskMapping.task_id == conflicted.id))
+        conflicted.title = "Local title"
+        conflicted.version = 2
+        db.remote[link.trello_card_id]["name"] = "Trello title"
+        enqueue_task_event(db, conflicted, "TASK_UPDATED")
+        db.commit()
+        assert worker.process_outbox_one(db) == "held"
+        conflict_view = card_view(db, conflicted)
+        assert conflict_view["trello"]["status"] == "conflict"
+        assert conflict_view["trello"]["url"].startswith("https://trello.com/c/")
+        failed = _native_card(db, ministry, todo, title="Failed")
+        enqueue_task_event(db, failed, "TASK_CREATED")
+        db.commit()
+        row = db.scalar(select(TrelloSyncOutbox).where(TrelloSyncOutbox.task_id == failed.id))
+        row.status = "held"
+        row.last_error = "uncertain_create"
+        db.commit()
+        link = db.scalar(select(TrelloTaskMapping).where(TrelloTaskMapping.task_id == failed.id))
+        if link is None:
+            from uuid import uuid4
+            db.add(TrelloTaskMapping(
+                id=uuid4(), board_mapping_id=UUID(created["id"]), task_id=failed.id,
+                status="uncertain_create",
+            ))
+            db.commit()
+        assert card_view(db, failed)["trello"]["status"] == "failed"
+        waiting = TaskColumn(ministry_id=ministry.id, name="Waiting", marks_completed=False, position=3)
+        db.add(waiting)
+        db.commit()
+        local_only = _native_card(db, ministry, waiting, title="Local only")
+        assert "trello" not in card_view(db, local_only)
+        pending.column_id = waiting.id
+        db.commit()
+        outside = card_view(db, pending)
+        assert outside["trello"]["status"] == "outside_scope"
+        assert outside["trello"]["url"].startswith("https://trello.com/c/")
+        mine = attach_card_payloads(db, [pending], [dict(
+            id=pending.id, ministry_id=ministry.id, ministry=ministry.name,
+            column=waiting.name, title=pending.title, due=pending.due_on,
+        )])
+        assert mine[0]["trello"]["status"] == "outside_scope"
+        assert "token" not in str(mine).lower()

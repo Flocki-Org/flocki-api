@@ -72,6 +72,12 @@ def column_view(column):
             "marks_completed": column.marks_completed}
 
 
+def _board_cards(db, cards):
+    payloads = [card_view(db, card, trello=False) for card in cards]
+    from src.app.trello.task_status import attach_card_payloads
+    return attach_card_payloads(db, cards, payloads)
+
+
 def author_name(db, actor):
     person = db.get(Person, actor.person_id) if actor.person_id else None
     return person_name(person) or "Someone"
@@ -95,14 +101,17 @@ def assigned_ministry_tasks(db, actor, count_only):
         return sum(total for mid, total in db.execute(counts) if can_view(db, actor, mid))
     allowed = {}
     tasks = []
+    cards = []
     for card, ministry, column in db.execute(query):
         mid = card.ministry_id
         if mid not in allowed:
             allowed[mid] = can_view(db, actor, mid)
         if allowed[mid]:
+            cards.append(card)
             tasks.append(dict(id=card.id, ministry_id=mid, ministry=ministry, column=column,
                               title=card.title, due=card.due_on))
-    return tasks
+    from src.app.trello.task_status import attach_card_payloads
+    return attach_card_payloads(db, cards, tasks)
 
 
 @router.get("/my-tasks")
@@ -141,7 +150,7 @@ def read_board(ministry_id: int, db: Session = DB, actor=Actor):
         "can_manage": can_manage(db, actor, ministry.id),
         "can_move": True,
         "columns": [column_view(column) for column in columns],
-        "cards": [card_view(db, card) for card in cards],
+        "cards": _board_cards(db, cards),
         "people": board_people(db, ministry.id),
     }
 
