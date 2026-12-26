@@ -295,18 +295,12 @@ def _apply_sql_file(connection: Connection, path: Path) -> None:
 
 
 def _statements(script: str) -> list[str]:
-    statements = []
-    for chunk in script.split(";"):
-        lines = []
-        for line in chunk.splitlines():
-            stripped = line.strip()
-            if stripped.startswith("--"):
-                continue
-            lines.append(line)
-        statement = "\n".join(lines).strip()
-        if statement:
-            statements.append(statement)
-    return statements
+    # Strip full-line migration comments before splitting on semicolons.
+    # Otherwise prose after a semicolon in a comment becomes executable SQL.
+    sql = "\n".join(
+        line for line in script.splitlines() if not line.lstrip().startswith("--")
+    )
+    return [statement for chunk in sql.split(";") if (statement := chunk.strip())]
 
 
 def _sync_missing_columns(connection: Connection) -> None:
