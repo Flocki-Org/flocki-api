@@ -331,7 +331,8 @@ def test_custom_field_editor_can_rename_and_reorder_existing_options(db):
     assert [(o.id, o.value, o.label, o.display_order) for o in updated.options if o.value == "M"] == [
         (saved.options[1].id, "M", "Adult Medium", 0)
     ]
-    assert {o.value for o in updated.options} == {"M", "L"}
+    assert {o.value for o in updated.options if o.active} == {"M", "L"}
+    assert next(o for o in updated.options if o.value == "S").active is False
     assert fields.values_for("person", person.id)[0].value == "M"
     with pytest.raises(CustomFieldValidationError, match="must be unique"):
         fields.update(saved.id, UpdateCustomField(options=[{"value": "M"}, {"value": "M"}]))

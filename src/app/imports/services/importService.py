@@ -9,7 +9,7 @@ from fastapi import Depends
 from src.app.domain_events import registry as domain_events
 from src.app.audit.daos.auditDAO import ImportDAO
 from src.app.customfields.models.database.models import CustomFieldDefinition, CustomFieldOption
-from src.app.customfields.models.fields import CustomFieldValueInput
+from src.app.customfields.models.fields import CustomFieldValueInput, CustomFieldOptionInput
 from src.app.customfields.services.customFieldService import CustomFieldService
 from src.app.database import SessionLocal, get_db
 from src.app.groups.models.database.models import Group, GroupCategory, GroupMembership, GroupRole
@@ -434,13 +434,26 @@ class ImportService:
         return "created"
 
     def _upsert_custom_field(self, source, record):
+        from src.app.customfields.validation import CustomFieldValidationError
+        if record.entity_type != "person":
+            raise CustomFieldValidationError("Only Person custom fields are supported")
+        self.custom_field_service._validate_definition(
+            record.field_type, [CustomFieldOptionInput(value=option) for option in record.options], None)
         ref = self.import_dao.get_reference(source, "custom_field", record.external_id)
         if ref:
             field = self.db.get(CustomFieldDefinition, ref.entity_id)
-            field.name = record.name
-            field.field_type = record.field_type
-            field.description = record.description
-            field.required = record.required
+            if field is None or field.field_type != record.field_type or field.entity_type != record.entity_type:
+                raise CustomFieldValidationError("Imported field type changed; review the mapping")
+            # Once classified, local schema settings belong to the church.
+            if field.tab_id is None:
+                field.name = record.name
+                field.description = record.description
+                field.required = record.required
+                known = {option.value for option in field.options}
+                for index, option in enumerate(record.options):
+                    if option not in known:
+                        field.options.append(CustomFieldOption(value=option, label=option, display_order=index, active=True))
+                field.revision += 1
             self.import_dao.save_reference(source, "custom_field", field.id, record.external_id, self._raw(record))
             return "updated"
         field = CustomFieldDefinition(
@@ -575,7 +588,7 @@ class ImportService:
             raise ImportRowError(ImportProblem.CUSTOM_FIELD_UNKNOWN)
         external_id = f"{record.person_external_id}:{record.field_external_id}"
         existed = self.import_dao.get_reference(source, "custom_field_value", external_id) is not None
-        self.custom_field_service.set_values("person", person.id, [CustomFieldValueInput(field_id=field_ref.entity_id, value=record.value)])
+        self.custom_field_service.set_values("person", person.id, [CustomFieldValueInput(field_id=field_ref.entity_id, value=record.value)], commit=False)
         value_rows = self.custom_field_service.dao.values_for_entity("person", person.id)
         match = next((row for row in value_rows if row.field_id == field_ref.entity_id), None)
         if match is not None:
@@ -592,5 +605,8 @@ class ImportService:
         return person
 
     def _raw(self, record, only_supplied=False):
+        from src.app.imports.models.bundle import ImportCustomFieldValue
+        if isinstance(record, ImportCustomFieldValue):
+            return {"person_external_id": record.person_external_id, "field_external_id": record.field_external_id}
         return {key: value for key, value in record.model_dump(exclude_unset=only_supplied).items()
                 if key.casefold() not in {"password", "security_code", "api_key", "access_token", "refresh_token"}}

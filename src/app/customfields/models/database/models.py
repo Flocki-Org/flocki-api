@@ -11,9 +11,26 @@ def _naive_utcnow():
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+class CustomFieldTab(Base):
+    __tablename__ = "custom_field_tabs"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(80), nullable=False)
+    display_order = Column(Integer, nullable=False, default=0)
+    active = Column(Boolean, nullable=False, default=True)
+    sensitive = Column(Boolean, nullable=False, default=True)
+    reader_role_ids = Column(portable_json(), nullable=False, default=list)
+    editor_role_ids = Column(portable_json(), nullable=False, default=list)
+    revision = Column(Integer, nullable=False, default=1)
+    __table_args__ = (Index("ux_custom_field_tab_name", "tenant_id", "name", unique=True),)
+
+
 class CustomFieldDefinition(Base):
     __tablename__ = "custom_field_definitions"
     id = Column(Integer, primary_key=True)
+    tab_id = Column(Integer, ForeignKey("custom_field_tabs.id"))
+    self_service = Column(String(20), nullable=False, default="hidden", server_default="hidden")
+    revision = Column(Integer, nullable=False, default=1, server_default="1")
+    tab = relationship("CustomFieldTab")
     name = Column(String, nullable=False)
     description = Column(Text)
     field_type = Column(String, nullable=False)
