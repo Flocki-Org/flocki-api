@@ -62,6 +62,7 @@ def _catalogue_order(db):
     credentials = ("public","tenant_provisioning_credentials")
     integrations = ("public","telegram_integrations")
     trello_boards = ("public","trello_board_registry")
+    trello_hooks = ("public","trello_webhook_registrations")
     rows = db.execute(text("""
         SELECT ns.nspname, c.relname, rs.nspname, r.relname,
         ARRAY(SELECT att.attname FROM unnest(f.conkey) WITH ORDINALITY v(n,i)
@@ -84,7 +85,7 @@ def _catalogue_order(db):
                 raise RuntimeError(f"Non-tenant foreign key prevents reset: {c} {p} {cols} {refs}")
             if c != p:
                 edges[p].add(c)
-        if p in {registry,credentials} and c not in present | {credentials, integrations, trello_boards}:
+        if p in {registry,credentials} and c not in present | {credentials, integrations, trello_boards, trello_hooks}:
             raise RuntimeError("Unknown inbound reference prevents reset")
     if linked != present:
         raise RuntimeError("Missing tenant foreign key")
@@ -198,6 +199,8 @@ def rotate_demo_tenant(*, slug: str, expected_tenant_id: UUID, admin_email: str,
                 db.execute(text("DELETE FROM public.telegram_integrations WHERE tenant_id=:id"),{"id":expected_tenant_id})
             if db.scalar(text("SELECT to_regclass('public.trello_board_registry')")):
                 db.execute(text("DELETE FROM public.trello_board_registry WHERE tenant_id=:id"),{"id":expected_tenant_id})
+            if db.scalar(text("SELECT to_regclass('public.trello_webhook_registrations')")):
+                db.execute(text("DELETE FROM public.trello_webhook_registrations WHERE tenant_id=:id"),{"id":expected_tenant_id})
             for key in order:
                 qualified = _qualified(db,key)
                 if db.scalar(text(f"SELECT EXISTS(SELECT 1 FROM {qualified} WHERE tenant_id=:id)"),{"id":expected_tenant_id}):

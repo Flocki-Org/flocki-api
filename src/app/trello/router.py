@@ -3,17 +3,20 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
-from src.app.database import get_db
+from src.app.database import get_db, running_on_render
 from src.app.people_flows.service import has
 from src.app.sermons.access import get_sermon_actor
-from src.app.trello import mapping, service
+from src.app.tenancy.gateway import TENANT_HEADER
+from src.app.trello import mapping, registrations, service, webhooks, worker
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["Trello"])
 callback_router = APIRouter(tags=["Trello"])
+webhook_router = APIRouter(tags=["Trello"])
 DB = Depends(get_db)
 Actor = Depends(get_sermon_actor)
 
@@ -157,3 +160,60 @@ def delete_board_mapping(mapping_id: str, db=DB, actor=Actor):
 def save_board_columns(mapping_id: str, data: ColumnMappingsInput, db=DB, actor=Actor):
     _manage(db, actor)
     return mapping.save_column_mappings(db, mapping_id, data.model_dump())
+
+
+@router.post("/integrations/task-sync/boards/{mapping_id}/webhook")
+def register_board_webhook(mapping_id: str, db=DB, actor=Actor):
+    _manage(db, actor)
+    return registrations.register_webhook(db, mapping_id)
+
+
+@router.delete("/integrations/task-sync/boards/{mapping_id}/webhook")
+def unregister_board_webhook(mapping_id: str, db=DB, actor=Actor):
+    _manage(db, actor)
+    return registrations.unregister_webhook(db, mapping_id)
+
+
+@router.get("/integrations/task-sync/status")
+def task_sync_status(db=DB, actor=Actor):
+    _manage(db, actor)
+    return worker.queue_snapshot(db)
+
+
+def _webhook_registration(registration_id: str, request: Request) -> dict:
+    registration = webhooks.lookup_registration(registration_id)
+    if registration is None or registration["tenant"].is_demo:
+        raise HTTPException(404, "Not found")
+    tenant_header = request.headers.get(TENANT_HEADER)
+    if (running_on_render() or tenant_header is not None) and tenant_header != registration["tenant"].slug:
+        raise HTTPException(404, "Not found")
+    return registration
+
+
+@webhook_router.head("/webhooks/trello/{registration_id}")
+def webhook_head(registration_id: str, request: Request):
+    registration = _webhook_registration(registration_id, request)
+    if registration["status"] == "disconnected":
+        raise HTTPException(410, "Webhook registration is disconnected")
+    if registration["status"] not in webhooks.LIVE_REGISTRATION:
+        raise HTTPException(404, "Not found")
+    return Response(status_code=200)
+
+
+@webhook_router.post("/webhooks/trello/{registration_id}")
+async def webhook_post(registration_id: str, request: Request):
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > webhooks.MAX_WEBHOOK_BYTES:
+        raise HTTPException(413, "Payload too large")
+    body = await request.body()
+    if len(body) > webhooks.MAX_WEBHOOK_BYTES:
+        raise HTTPException(413, "Payload too large")
+    registration = await run_in_threadpool(_webhook_registration, registration_id, request)
+    signature = request.headers.get("X-Trello-Webhook", "")
+    try:
+        return await run_in_threadpool(webhooks.accept_webhook, registration, signature, body)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.warning("Trello webhook failed (%s)", type(exc).__name__)
+        raise HTTPException(503, "Webhook unavailable") from None

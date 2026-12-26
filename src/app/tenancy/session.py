@@ -74,7 +74,7 @@ def install_session_hooks() -> None:
                 lambda entity: entity.tenant_id == tenant_parameter
                     if getattr(entity, "__tablename__", None) not in (
                         None, "tenant_provisioning_credentials", "tenants", "domain_event_types",
-                        "telegram_integrations", "trello_board_registry"
+                        "telegram_integrations", "trello_board_registry", "trello_webhook_registrations"
                     ) else true(),
                 include_aliases=True,
                 propagate_to_loaders=True,

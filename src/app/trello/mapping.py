@@ -204,6 +204,8 @@ def delete_mapping(db: Session, mapping_id) -> dict:
         item.active = False
     row.status = "unlinked"
     row.mapping_revision += 1
+    from src.app.trello.registrations import disconnect_mapping_webhooks
+    disconnect_mapping_webhooks(db, row.id)
     db.commit()
     return {"id": str(row.id), "status": "unlinked"}
 

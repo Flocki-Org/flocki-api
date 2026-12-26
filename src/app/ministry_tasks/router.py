@@ -197,6 +197,8 @@ def create_card(ministry_id: int, payload: CardInput, db: Session = DB, actor=Ac
     )
     db.add(card)
     db.flush()
+    from src.app.trello.outbox import enqueue_task_event
+    enqueue_task_event(db, card, "TASK_CREATED")
     envelope = publish(db, ENTER, entity_id=card.id, actor_id=actor.user_id)
     envelope.entered_column_id = column.id
     db.commit()
@@ -234,6 +236,15 @@ def update_card(ministry_id: int, card_id: int, payload: CardUpdate, db: Session
         if "due_on" in fields:
             card.due_on = payload.due_on
     card.version += 1
+    from src.app.trello.outbox import enqueue_task_event
+    if card.column_id != previous_column:
+        enqueue_task_event(db, card, "TASK_MOVED")
+    elif payload.position is not None:
+        enqueue_task_event(db, card, "TASK_REORDERED")
+    elif "assignee_person_id" in fields:
+        enqueue_task_event(db, card, "TASK_ASSIGNEES_CHANGED")
+    else:
+        enqueue_task_event(db, card, "TASK_UPDATED")
     if card.column_id != previous_column:
         envelope = publish(db, ENTER, entity_id=card.id, actor_id=actor.user_id)
         envelope.left_column_id = previous_column
@@ -306,12 +317,15 @@ def list_comments(ministry_id: int, card_id: int, db: Session = DB, actor=Actor)
 @router.post("/ministry-tasks/{ministry_id}/cards/{card_id}/comments", status_code=201)
 def add_comment(ministry_id: int, card_id: int, payload: CommentInput, db: Session = DB, actor=Actor):
     require_view(db, actor, ministry_id)
-    card_or_404(db, ministry_id, card_id)
+    card = card_or_404(db, ministry_id, card_id)
     body = payload.body.strip()
     if not body:
         raise HTTPException(422, "Write a comment")
     row = TaskComment(task_id=card_id, actor=actor.user_id, author=author_name(db, actor), body=body, at=now())
     db.add(row)
+    db.flush()
+    from src.app.trello.outbox import enqueue_task_event
+    enqueue_task_event(db, card, "TASK_COMMENT_ADDED", extra={"comment_id": row.id})
     db.commit()
     db.refresh(row)
     return {"id": row.id, "author": row.author, "body": row.body, "at": row.at.isoformat()}

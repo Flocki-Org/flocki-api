@@ -4,7 +4,7 @@ This is the API half of Trello setup. The web UI is a separate change. Live Trel
 
 Each church authorises a church-controlled Trello account through a confidential OAuth 2.0 client with PKCE. Demo workspaces cannot start, complete, refresh, pause, revoke, or disconnect Trello.
 
-Phase 1 covers connection states, callback state, encrypted tokens, refresh, reauthorisation, revocation, and disconnect. Phase 2 adds board and column mappings. Webhooks and task sync are later phases.
+Phase 1 covers connection states, callback state, encrypted tokens, refresh, reauthorisation, revocation, and disconnect. Phase 2 adds board and column mappings. Phase 3 adds the transactional task-sync outbox, durable webhook inbox, and workers. Applying sync writes is a later phase.
 
 ## Server configuration
 
@@ -63,3 +63,15 @@ Mapping routes require `integrations.manage`. Permanent Trello and Flocki IDs ar
 - `PUT /integrations/task-sync/boards/{id}/columns` replaces column mappings and increments `mapping_revision`.
 
 Validation requires one inbound destination per Trello list, many-to-one inbound mappings, exactly one default outbound list per outbound-enabled local column, direction compatibility, and open lists for outbound writes. Unmapped lists and columns are valid. A Trello board can be mapped to only one Flocki board across tenants.
+
+Revision `072_trello_sync` creates tenant-owned `trello_sync_outbox` and `trello_sync_inbox`, plus the shared `trello_webhook_registrations` registry. The registry stores a registration id, tenant id, mapping ids, board id, and exact callback URL. It does not store tokens or task content.
+
+## Outbox, inbox, and workers
+
+Local task create, update, move, reorder, assignment, and comment commit with an outbox row in the same transaction. Archive, restore, delete, and labels are not enqueued. Notification, Slack, and Telegram queues are unchanged. The worker claims jobs with the shared lease helpers, revalidates mapping revision, connection status, and direction, then holds the job. It does not call Trello or mutate tasks.
+
+- `POST/DELETE /integrations/task-sync/boards/{id}/webhook` registers or disconnects a board webhook. Trello HTTP happens after the local commit.
+- `GET /integrations/task-sync/status` returns inbox and outbox depth.
+- `HEAD/POST /webhooks/trello/{opaque_registration_id}` is the callback. HEAD answers webhook creation. POST verifies `X-Trello-Webhook` against the raw body and the exact registered callback URL, persists the action, then acknowledges. Duplicate action ids are ignored. The tenant comes from the registration registry.
+
+The version-controlled gateway accepts tenant-host `HEAD` and `POST /api/webhooks/trello/{uuid}`. This change does not deploy the gateway.

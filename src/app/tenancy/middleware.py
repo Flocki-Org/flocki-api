@@ -130,6 +130,23 @@ class TenantGatewayMiddleware:
                 reset_tenant(token)
             return
 
+        # Trello resolves the church from the opaque registration id. HEAD is
+        # required when the webhook is created; POST carries the signed action.
+        if method in {"HEAD", "POST"} and path.startswith("/webhooks/trello/"):
+            registration_id = path[len("/webhooks/trello/"):]
+            try:
+                from uuid import UUID
+                UUID(registration_id)
+            except ValueError:
+                await _send(send, 404, b'{"detail":"Not found"}')
+                return
+            token = set_tenant(None)
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                reset_tenant(token)
+            return
+
         if not running_on_render() and (method, path) in PUBLIC_FIXED and not headers.get(TENANT_HEADER) and not development_tenant():
             await _send(send, 200, PUBLIC_FIXED[(method, path)], content_type=b"text/plain; charset=utf-8")
             return

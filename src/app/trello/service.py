@@ -335,6 +335,8 @@ def disconnect_connection(db: Session, actor, connection_id) -> dict:
     connection.last_error = None
     connection.scopes = None
     connection.updated_at = connection.disconnected_at
+    from src.app.trello.registrations import disconnect_connection_webhooks
+    disconnect_connection_webhooks(db, connection.id)
     db.commit()
     log.info("Trello connection %s disconnected by %s", connection.id, getattr(actor, "id", None))
     return public_connection(connection, manage=True)

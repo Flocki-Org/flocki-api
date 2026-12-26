@@ -14,7 +14,16 @@ from src.app.tenancy.classification import CITYCHURCH_ID, MIDRAND_ID, RUNTIME_RO
 from src.app.tenancy.context import TenantContext, tenant_context
 from src.app.tenancy.migrate import apply_tenant_isolation
 from src.app.tenancy.session import bind_request_session
-from src.app.trello.models import TrelloBoardMapping, TrelloBoardRegistry, TrelloColumnMapping, TrelloConnection, TrelloOAuthState
+from src.app.trello.models import (
+    TrelloBoardMapping,
+    TrelloBoardRegistry,
+    TrelloColumnMapping,
+    TrelloConnection,
+    TrelloOAuthState,
+    TrelloSyncInbox,
+    TrelloSyncOutbox,
+    TrelloWebhookRegistration,
+)
 
 pytestmark = pytest.mark.skipif(
     os.getenv("FLOCKI_SKIP_PG_ISOLATION") == "1" and os.getenv("CI") != "true",
@@ -99,6 +108,7 @@ def test_schema_revision_includes_trello_auth():
     from src.app.schema_updates import REVISIONS
     assert "070_trello_auth" in REVISIONS
     assert "071_trello_mappings" in REVISIONS
+    assert "072_trello_sync" in REVISIONS
 
 
 def test_trello_mappings_are_invisible_across_tenants(pg_engine):
@@ -121,5 +131,30 @@ def test_trello_mappings_are_invisible_across_tenants(pg_engine):
             assert db.scalar(select(TrelloBoardMapping)) is None
             assert db.scalar(select(TrelloColumnMapping)) is None
             claimed = db.get(TrelloBoardRegistry, "board-city")
+            assert claimed is not None
+            assert claimed.tenant_id == city.id
+
+
+def test_trello_sync_rows_are_invisible_across_tenants(pg_engine):
+    city, other = _city(), _other()
+    mapping_id = uuid4()
+    registration_id = uuid4()
+    with tenant_context(city):
+        with Session(pg_engine) as db:
+            bind_request_session(db)
+            db.add(TrelloSyncOutbox(board_mapping_id=mapping_id, task_id=1, event_type="TASK_CREATED",
+                                    local_version=1, mapping_revision=1, payload={}, status="pending"))
+            db.add(TrelloSyncInbox(registration_id=registration_id, action_id="act-city", payload={}, status="pending"))
+            db.add(TrelloWebhookRegistration(id=registration_id, tenant_id=city.id, connection_id=uuid4(),
+                                             board_mapping_id=mapping_id, trello_board_id="board-city",
+                                             callback_url="https://citychurch.flocki.cloud/api/webhooks/trello/x",
+                                             status="active"))
+            db.commit()
+    with tenant_context(other):
+        with Session(pg_engine) as db:
+            bind_request_session(db)
+            assert db.scalar(select(TrelloSyncOutbox)) is None
+            assert db.scalar(select(TrelloSyncInbox)) is None
+            claimed = db.get(TrelloWebhookRegistration, registration_id)
             assert claimed is not None
             assert claimed.tenant_id == city.id

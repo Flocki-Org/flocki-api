@@ -32,6 +32,8 @@ async def run(stop=None):
         slack = asyncio.create_task(run_outbox(stop))
     from src.app.telegram.processor import run as run_telegram_updates
     telegram = asyncio.create_task(run_telegram_updates(stop))
+    from src.app.trello.worker import run as run_trello_sync
+    trello = asyncio.create_task(run_trello_sync(stop))
     try:
         await stop.wait()
     finally:
@@ -40,6 +42,7 @@ async def run(stop=None):
         if slack:
             await slack
         await telegram
+        await trello
 
 
 def main():

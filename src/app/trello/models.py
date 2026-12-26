@@ -2,7 +2,7 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, false, text
+from sqlalchemy import JSON, Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, false, text
 from sqlalchemy.types import Uuid
 
 from src.app.database import Base
@@ -149,4 +149,80 @@ class TrelloColumnMapping(Base):
             sqlite_where=text("default_outbound AND active"),
             postgresql_where=text("default_outbound AND active"),
         ),
+    )
+
+
+class TrelloWebhookRegistration(Base):
+    """Shared webhook registry. No tokens or task content."""
+
+    __tablename__ = "trello_webhook_registrations"
+
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    tenant_id = Column(Uuid(as_uuid=True), nullable=False, index=True)
+    connection_id = Column(Uuid(as_uuid=True), nullable=False, index=True)
+    board_mapping_id = Column(Uuid(as_uuid=True), nullable=False, index=True)
+    trello_board_id = Column(String(64), nullable=False)
+    trello_webhook_id = Column(String(64))
+    callback_url = Column(String(300), nullable=False)
+    status = Column(String(16), nullable=False, default="pending")
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+    updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
+
+    __table_args__ = (
+        Index(
+            "ux_trello_webhook_registrations_mapping",
+            "board_mapping_id",
+            unique=True,
+            sqlite_where=text("status <> 'disconnected'"),
+            postgresql_where=text("status <> 'disconnected'"),
+        ),
+    )
+
+
+class TrelloSyncOutbox(Base):
+    __tablename__ = "trello_sync_outbox"
+
+    id = Column(Integer, primary_key=True)
+    board_mapping_id = Column(Uuid(as_uuid=True), nullable=False, index=True)
+    task_id = Column(Integer, nullable=False, index=True)
+    event_type = Column(String(32), nullable=False)
+    local_version = Column(Integer, nullable=False, default=1)
+    mapping_revision = Column(Integer, nullable=False, default=1)
+    origin = Column(String(16), nullable=False, default="local")
+    correlation_id = Column(String(32))
+    payload = Column(JSON, nullable=False, default=dict)
+    status = Column(String(16), nullable=False, default="pending")
+    attempts = Column(Integer, nullable=False, default=0)
+    next_attempt = Column(DateTime, nullable=False, default=_utcnow)
+    claim_token = Column(String(32))
+    lease_expires_at = Column(DateTime)
+    last_error = Column(String(180))
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+    updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
+
+    __table_args__ = (
+        Index("ix_trello_sync_outbox_claim", "status", "next_attempt", "id"),
+        Index("ix_trello_sync_outbox_task", "board_mapping_id", "task_id", "status"),
+    )
+
+
+class TrelloSyncInbox(Base):
+    __tablename__ = "trello_sync_inbox"
+
+    id = Column(Integer, primary_key=True)
+    registration_id = Column(Uuid(as_uuid=True), nullable=False, index=True)
+    action_id = Column(String(64), nullable=False)
+    payload = Column(JSON, nullable=False, default=dict)
+    status = Column(String(16), nullable=False, default="pending")
+    attempts = Column(Integer, nullable=False, default=0)
+    next_attempt = Column(DateTime, nullable=False, default=_utcnow)
+    claim_token = Column(String(32))
+    lease_expires_at = Column(DateTime)
+    last_error = Column(String(180))
+    received_at = Column(DateTime, nullable=False, default=_utcnow)
+    processed_at = Column(DateTime)
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "registration_id", "action_id", name="ux_trello_sync_inbox_action"),
+        Index("ix_trello_sync_inbox_claim", "status", "next_attempt", "id"),
     )

@@ -67,6 +67,46 @@ def list_board_lists(access_token: str, board_id: str) -> list[dict]:
     return data
 
 
+def _send(access_token: str, method: str, path: str, payload: dict | None = None):
+    try:
+        response = requests.request(
+            method,
+            API + path,
+            json=payload,
+            headers={"Authorization": "Bearer " + access_token, "Accept": "application/json"},
+            timeout=8,
+            allow_redirects=False,
+        )
+    except requests.RequestException:
+        raise HTTPException(503, "Trello unavailable") from None
+    if response.status_code in {401, 403}:
+        raise HTTPException(409, "Reauthorise Trello")
+    if response.status_code >= 400:
+        log.warning("Trello request failed (%s %s)", path, response.status_code)
+        raise HTTPException(503, "Trello unavailable")
+    if not response.content:
+        return {}
+    try:
+        return response.json()
+    except ValueError:
+        raise HTTPException(503, "Trello unavailable") from None
+
+
+def create_webhook(access_token: str, *, callback_url: str, board_id: str, description: str) -> dict:
+    data = _send(access_token, "POST", "/webhooks", {
+        "callbackURL": callback_url,
+        "idModel": board_id,
+        "description": description,
+    })
+    if not isinstance(data, dict) or not data.get("id"):
+        raise HTTPException(503, "Trello webhook could not be registered")
+    return data
+
+
+def delete_webhook(access_token: str, webhook_id: str) -> None:
+    _send(access_token, "DELETE", f"/webhooks/{webhook_id}")
+
+
 def public_board(row: dict) -> dict:
     organization = row.get("organization") if isinstance(row.get("organization"), dict) else {}
     return {
