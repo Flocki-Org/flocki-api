@@ -40,6 +40,8 @@ def normalise_custom_value(field_type: str, value: Any, option_values: Optional[
     if field_type not in FIELD_TYPES:
         raise CustomFieldValidationError(f"Unsupported custom field type '{field_type}'")
 
+    if isinstance(value, str) and len(value) > 10000:
+        raise CustomFieldValidationError("Values are limited to 10000 characters")
     if _is_blank(value):
         if required:
             raise CustomFieldValidationError("A value is required")
@@ -49,13 +51,19 @@ def normalise_custom_value(field_type: str, value: Any, option_values: Optional[
     options = set(option_values or [])
 
     if field_type in {"text", "long_text"}:
-        text = str(value).strip()
+        if not isinstance(value, str):
+            raise CustomFieldValidationError("Text fields require text")
+        text = value.strip()
+        if len(text) > 10000:
+            raise CustomFieldValidationError("Values are limited to 10000 characters")
         if field_type == "text" and len(text) > 1000:
             raise CustomFieldValidationError("Text values are limited to 1000 characters")
         columns["value_text"] = text
     elif field_type == "number":
         if isinstance(value, bool) or not _is_int(value):
             raise CustomFieldValidationError("Number fields require a whole number")
+        if not -2147483648 <= int(value) <= 2147483647:
+            raise CustomFieldValidationError("Whole number is outside the supported range")
         columns["value_number"] = int(value)
     elif field_type == "decimal":
         try:
@@ -64,6 +72,8 @@ def normalise_custom_value(field_type: str, value: Any, option_values: Optional[
             raise CustomFieldValidationError("Decimal fields require a numeric value") from exc
         if not decimal.is_finite():
             raise CustomFieldValidationError("Decimal fields require a finite numeric value")
+        if abs(decimal) >= Decimal("10000000000") or decimal.as_tuple().exponent < -4:
+            raise CustomFieldValidationError("Decimal requires at most 10 whole and 4 fractional digits")
         columns["value_decimal"] = decimal
     elif field_type == "date":
         columns["value_date"] = _as_date(value)
@@ -71,16 +81,18 @@ def normalise_custom_value(field_type: str, value: Any, option_values: Optional[
         columns["value_bool"] = _as_bool(value)
     elif field_type == "single_select":
         selected = str(value)
-        if options and selected not in options:
-            raise CustomFieldValidationError(f"'{selected}' is not one of the allowed options")
+        if selected not in options:
+            raise CustomFieldValidationError("Select an allowed option")
         columns["value_text"] = selected
     elif field_type == "multi_select":
         if not isinstance(value, (list, tuple)):
             raise CustomFieldValidationError("Multi-select fields require a list of options")
         selected = [str(item) for item in value]
-        unknown = [item for item in selected if options and item not in options]
+        unknown = [item for item in selected if item not in options]
         if unknown:
-            raise CustomFieldValidationError(f"Unknown options: {', '.join(unknown)}")
+            raise CustomFieldValidationError("Select allowed options")
+        if len(selected) > 100 or len(set(selected)) != len(selected):
+            raise CustomFieldValidationError("Select unique options")
         columns["value_json"] = selected
     elif field_type == "url":
         url = str(value).strip()
@@ -151,7 +163,7 @@ def _as_date(value: Any) -> datetime.date:
         return value
     if isinstance(value, str):
         try:
-            return datetime.date.fromisoformat(value[:10])
+            return datetime.date.fromisoformat(value)
         except ValueError as exc:
             raise CustomFieldValidationError("Date fields require an ISO date (YYYY-MM-DD)") from exc
     raise CustomFieldValidationError("Date fields require an ISO date (YYYY-MM-DD)")

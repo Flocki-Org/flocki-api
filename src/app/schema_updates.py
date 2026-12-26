@@ -91,6 +91,7 @@ REVISIONS = (
     "066_telegram_delivery",
     "067_telegram_roster_callbacks",
     "068_telegram_review_fixes",
+    "069_people_custom_field_tabs",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -199,6 +200,9 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
         if connection.dialect.name == "postgresql" and any(r.startswith(("064_", "065_", "066_", "067_", "068_")) for r in pending):
             from src.app.tenancy.migrate import apply_telegram_isolation
             apply_telegram_isolation(connection)
+        if "069_people_custom_field_tabs" in pending and connection.dialect.name == "postgresql":
+            from src.app.tenancy.migrate import apply_custom_field_tab_isolation
+            apply_custom_field_tab_isolation(connection)
         if renamed and connection.dialect.name == "postgresql":
             _legacy_ministry_views(connection, renamed)
         for revision in pending:

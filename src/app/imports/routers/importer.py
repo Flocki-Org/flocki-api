@@ -1,6 +1,6 @@
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -44,7 +44,9 @@ def import_elvanto(bundle: ImportBundle, service: ImportService = Depends(Import
     The same external ids can be submitted again. Existing rows are updated and
     unknown source fields are stored with the external reference.
     """
-    from src.app.access.service import require_global
+    from src.app.access.service import require_global, is_superadmin
+    if (bundle.custom_fields or bundle.custom_field_values) and not is_superadmin(service.db, current_user.person_id):
+        raise HTTPException(403, "Custom field imports require a superadmin")
     if any(row.address for row in bundle.households) or any(
         row.address_parts("home") or row.address_parts("mailing") for row in bundle.people
     ):
@@ -59,4 +61,7 @@ def import_elvanto(bundle: ImportBundle, service: ImportService = Depends(Import
 @router.get("/imports/errors")
 def import_errors(source: Optional[str] = None, service: ImportService = Depends(ImportService),
                   current_user: User = Depends(get_current_user)):
+    from src.app.access.service import is_superadmin
+    if not is_superadmin(service.db, current_user.person_id):
+        raise HTTPException(403, "Import error details require a superadmin")
     return service.errors(source)

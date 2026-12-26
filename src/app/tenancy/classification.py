@@ -64,6 +64,7 @@ TENANT_TABLES = frozenset({
     "people_images",
     "household_images",
     "saved_people_views",
+    "custom_field_tabs",
     "custom_field_definitions",
     "custom_field_options",
     "custom_field_values",

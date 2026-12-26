@@ -758,3 +758,30 @@ def repair_composite_tenant_foreign_keys(connection: Connection) -> None:
     if connection.dialect.name != "postgresql":
         return
     _composite_foreign_keys(connection, _tenant_tables(connection))
+
+
+def apply_custom_field_tab_isolation(connection: Connection) -> None:
+    """Install tenant isolation on the new tabs without disturbing existing sessions."""
+    tables = _tenant_tables(connection)
+    new_tables = [item for item in tables if item[1] == "custom_field_tabs"]
+    for schema, table in new_tables:
+        _add_tenant_column(connection, schema, table, CITYCHURCH_ID)
+    _postgres_constraints(connection, new_tables)
+    _install_telegram_tenant_rls(connection, new_tables)
+    # The old value table is polymorphic. A generated person key gives new and
+    # changed Person answers a database-level same-tenant parent constraint,
+    # without deleting legacy orphan rows during rollout.
+    connection.execute(text("""
+        ALTER TABLE custom_field_values ADD COLUMN IF NOT EXISTS person_id INTEGER
+        GENERATED ALWAYS AS (CASE WHEN entity_type = 'person' THEN entity_id ELSE NULL END) STORED
+    """))
+    if not _constraint_exists(connection, "public", "custom_field_values", "fk_custom_field_value_person_tenant"):
+        connection.execute(text("""
+            ALTER TABLE custom_field_values ADD CONSTRAINT fk_custom_field_value_person_tenant
+            FOREIGN KEY (tenant_id, person_id) REFERENCES people(tenant_id, id) ON DELETE CASCADE NOT VALID
+        """))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_custom_field_values_tenant_person ON custom_field_values(tenant_id, person_id)"))
+    # Include the existing definitions when converting their new foreign key.
+    _composite_foreign_keys(connection, tables)
+    _repair_tenant_role_grants(connection)
+    _repair_tenant_policies(connection)

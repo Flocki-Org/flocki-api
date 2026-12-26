@@ -1,4 +1,6 @@
 from src.app.access.people_privacy import DirectoryRoute
+from src.app.database import get_db
+from src.app.customfields.policy import require_field_filter
 import datetime
 from typing import List, Optional
 
@@ -207,7 +209,11 @@ def build_people_filters(
         nationality: Optional[str] = Query(None, max_length=100),
         sort: Optional[str] = None,
         direction: str = Query("asc", pattern="^(asc|desc)$"),
+        db=Depends(get_db),
+        actor=Depends(get_current_user),
 ) -> PeopleSearchFilters:
+    if custom_field_id is not None:
+        require_field_filter(db, actor, custom_field_id)
     if age_min is not None and age_max is not None and age_min > age_max:
         raise HTTPException(422, "Minimum age cannot exceed maximum age")
     dates = locals()

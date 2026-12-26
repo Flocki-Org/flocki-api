@@ -112,6 +112,8 @@ def rule(method: str, path: str, module: str) -> str | None:
         return "independent"
     if (method, path) in ROUTE_OVERRIDES:
         return ROUTE_OVERRIDES[method, path]
+    if path == "/auth/me/custom-fields":
+        return "authenticated"
     if path in {"/auth/me", "/dashboard/layout", "/navigation/menu-order", "/search"} or (path == "/church/identity" and method == "GET"):
         return "authenticated"
     if path in {"/images/{id}", "/media/item/{id}"} and method in {"GET", "HEAD"}:
@@ -172,6 +174,7 @@ def enforce_access(request: Request, db: Session = Depends(get_db), auth: AuthSe
         request.state.address_view = "global" in scopes_for(db, actor.person_id, "addresses.view", user_id=actor.user_id)
         request.state.study_people = study_people(db, actor.person_id) if not request.state.address_view else set()
 
+        request.state.custom_field_admin = is_superadmin(db, actor.person_id)
         request.state.directory_private_view = "global" in scopes_for(db, actor.person_id, "people.sensitive_view", user_id=actor.user_id)
     if permission in {"authenticated", "independent"}:
         return
