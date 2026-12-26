@@ -3,6 +3,7 @@
 ENTITY_LABELS = {
     "integrations": "Integrations",
     "people_flows": "People Flows",
+    "reports": "Reports",
     "people": "People",
     "households": "Households",
     "addresses": "Addresses",
@@ -24,6 +25,7 @@ ENTITY_LABELS = {
 }
 ACTIONS = {"view": "View", "create": "Create", "edit": "Edit", "delete": "Delete"}
 EXTRAS = {
+    "reports.export": "Export authorized reports",
     "ministry.roster_view": "View this ministry’s published roster",
     "ministry.roster_manage": "Manage this ministry’s roster",
     "ministry.groups": "Manage this ministry’s group membership",
@@ -73,7 +75,7 @@ SCOPES = {
     "sermons.edit": ("global", "own"),
 }
 # Read-only/generated and singleton resources have no standalone create or delete endpoint.
-ENTITY_ACTIONS = {"integrations": (), "people_flows": (), "service_booklets": ("view",), "church": ("view", "edit")}
+ENTITY_ACTIONS = {"reports": ("view", "create"), "integrations": (), "people_flows": (), "service_booklets": ("view",), "church": ("view", "edit")}
 CATALOGUE = {}
 for entity, name in ENTITY_LABELS.items():
     for action in ENTITY_ACTIONS.get(entity, ACTIONS):

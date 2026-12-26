@@ -1,0 +1,2 @@
+-- Tables are introduced by model metadata; tenant constraints and forced RLS
+-- are installed by apply_reporting_isolation in the same migration transaction.

@@ -125,9 +125,13 @@ def seed_demo_data(db, *, admin_person_id: int, admin_user_id: int, church_id: i
         columns = [add(TaskColumn, ministry_id=ministry.id, name=label, position=n, marks_completed=n==2)
                    for n,label in enumerate(("To do", "In progress", "Done"))]
         for n,title in enumerate(("Prepare next meeting", "Review team arrangements", "Welcome new volunteers")):
+            # Fictional historical tenure for new demos only. Never infer
+            # an existing real task's entry date from its last update.
+            entered = now-timedelta(days=(3,21,6)[n])
             task = add(TaskCard, ministry_id=ministry.id, column_id=columns[n].id, title=title,
                        description="Example task for the demo team", assignee_person_id=admin_person_id if n==0 else groups[0][1][n].id,
-                       due_on=today+timedelta(days=n+3), position=0, created_by=admin_user_id)
+                       due_on=today+timedelta(days=n+3), position=0, created_by=admin_user_id,
+                       created_at=entered, column_entered_at=None if i==0 and n==0 else entered)
             db.add(TaskComment(task_id=task.id, actor=admin_user_id, author="Demo administrator", body="Example progress note."))
 
     venue = add(Venue, name="Demo church hall", address_source="manual", address="Fictional Demo Lane, Demo City",
@@ -196,6 +200,8 @@ def seed_demo_data(db, *, admin_person_id: int, admin_user_id: int, church_id: i
             occurrence.attendance_version=1
             occurrence.attendance_data={"members":[{"id":p.id,"name":p.first_name+" "+p.last_name} for p in people],
                                         "published":register}
+            from src.app.reporting.attendance import project
+            project(db, occurrence)
             db.add(ev.AttendanceChange(occurrence_id=occurrence.id, actor_id=admin_user_id,
                    snapshot=occurrence.attendance_data))
         for i,(kind,title) in enumerate([("prayer","Opening prayer"),("song",songs[week%8].name),
@@ -236,6 +242,7 @@ def seed_demo_data(db, *, admin_person_id: int, admin_user_id: int, church_id: i
     for i,person in enumerate(people[-6:]):
         run = add(pf.Run,flow=flow.id,person=person.id,step=steps[i%3].id,
                   assignee=f"user:{admin_user_id}",credits=[x.id for x in steps[:i%3]],
+                  entered=now-timedelta(days=(21,16,5,3,2,1)[i]),
                   deadline=today+timedelta(days=i-2))
         db.add(pf.CardComment(run=run.id,actor=admin_user_id, author="Demo administrator",
                              step_name=steps[i%3].name,body="Example follow-up note."))

@@ -214,6 +214,8 @@ app.include_router(domain_access_requests_router)
 app.include_router(people_flows.router)
 from src.app.ministry_tasks.router import router as ministry_tasks_router
 app.include_router(ministry_tasks_router)
+from src.app.reporting.router import router as reporting_router
+app.include_router(reporting_router)
 app.include_router(profile.router)
 app.include_router(household.router)
 app.include_router(media.router)

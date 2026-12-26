@@ -169,6 +169,7 @@ def create_task(
         due_on=due_on,
         position=next_position(db, column.id),
         created_by=created_by,
+        column_entered_at=now(),
     )
     db.add(card)
     db.flush()
@@ -222,6 +223,7 @@ def update_task(
     from src.app.domain_events.registry import publish
     from src.app.trello.outbox import enqueue_task_event
     if card.column_id != previous_column:
+        card.column_entered_at = now()
         enqueue_task_event(db, card, "TASK_MOVED")
     elif "position" in changes and changes["position"] is not None:
         enqueue_task_event(db, card, "TASK_REORDERED")

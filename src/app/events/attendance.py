@@ -311,6 +311,8 @@ def update(sid: int, day: date, change: Change, service: EventService = Depends(
     db.add(AttendanceChange(occurrence_id=row.id, actor_id=actor.id,
                             snapshot=dict(data=data, action=change.action, reason=change.reason,
                                           helpers=row.attendance_helpers)))
+    from src.app.reporting.attendance import project
+    project(db, row)
     db.commit()
     return detail(sid, day, service, actor)
 

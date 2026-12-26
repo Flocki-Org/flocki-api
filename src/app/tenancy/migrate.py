@@ -849,3 +849,13 @@ def apply_custom_field_tab_isolation(connection: Connection) -> None:
     _composite_foreign_keys(connection, tables)
     _repair_tenant_role_grants(connection)
     _repair_tenant_policies(connection)
+
+
+def apply_reporting_isolation(connection: Connection) -> None:
+    """New report definitions require the same forced RLS and composite FKs."""
+    tables = [item for item in _tenant_tables(connection) if item[1] in {"report_definitions", "report_attendance_meetings", "report_attendance_marks"}]
+    for schema, table in tables:
+        _add_tenant_column(connection, schema, table, CITYCHURCH_ID)
+    _postgres_constraints(connection, tables)
+    _install_telegram_tenant_rls(connection, tables)
+    _composite_foreign_keys(connection, _tenant_tables(connection))
