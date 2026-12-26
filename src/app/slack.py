@@ -153,41 +153,39 @@ def link_states(db):
     return db.scalars(select(State).where(or_(State.key.like("link:%"), State.key.like("person-link:%"))))
 
 
-def profile_links(db, config):
+def profile_links(db, config, resolved=None):
     if not config:
         return []
     result = []
+    resolved = links(db, config) if resolved is None else resolved
+    accounts = {u.person_id: u.id for u in db.scalars(select(User).where(User.person_id.is_not(None)))}
     for row in db.scalars(select(State).where(State.key.like("person-link:%"))):
         link = row.data
         if link.get("install") == config["install"] and link.get("verified"):
             person = db.get(Person, link["person_id"])
             if person:
-                result.append(dict(person_id=person.id, person=label(person), member=link["member"]))
+                valid = bool(valid_person_member(person, link, config))
+                uid = accounts.get(person.id) if valid and resolved.get(accounts.get(person.id)) == link["member"] else None
+                result.append(dict(person_id=person.id, person=label(person), member=link["member"],
+                                   account_uid=uid if link.get("person_identity") else None, valid=valid))
     return result
 
 
 def snapshot_email_directory(db):
-    users = defaultdict(list)
-    for u in db.scalars(select(User).where(
-        User.enabled.is_(True), User.password.is_not(None), User.password != "",
-        or_(User.person_id.is_(None), User.person_id.in_(select(Person.id).where(*live))),
-    )):
-        if email := normalized_email(u.email):
-            users[email].append({"id": u.id, "label": label(u)})
-    profiles = defaultdict(list)
-    for person in db.scalars(select(Person).where(
-        *live, ~Person.id.in_(select(User.person_id).where(User.person_id.is_not(None))),
-    )):
+    # The church directory is the source of identity, not the login directory.
+    # Accounts are relevant only to prevent replacing existing verified/pending links.
+    people = defaultdict(list)
+    accounts = {u.person_id: u.id for u in db.scalars(select(User).where(User.person_id.is_not(None)))}
+    for person in db.scalars(select(Person).where(*live)):
         if email := normalized_email(person.email):
-            profiles[email].append({"id": person.id, "label": label(person)})
+            people[email].append({"id": person.id, "label": label(person), "uid": accounts.get(person.id)})
     existing = [dict(row.data) for row in link_states(db)]
-    return {"users": users, "profiles": profiles, "existing": existing}
+    return {"people": people, "existing": existing}
 
 
 def match_email_directory(c, local, slack_directory):
     check(c and email_matching(c), "Reconnect Slack to approve email matching", 409)
-    users = local["users"]
-    profiles = local["profiles"]
+    people = local["people"]
     members = defaultdict(list)
     for member in slack_directory:
         email = normalized_email((member.get("profile") or {}).get("email"))
@@ -200,29 +198,19 @@ def match_email_directory(c, local, slack_directory):
     occupied_members = {row.get("member") for row in existing}
     occupied_people = {row.get("person_id") for row in existing}
     matches = []
-    for email in profiles.keys() & members.keys():
-        if len(profiles[email]) != 1 or len(members[email]) != 1 or email in users:
+    for email in people.keys() & members.keys():
+        if len(people[email]) != 1 or len(members[email]) != 1:
             continue
-        person, member = profiles[email][0], members[email][0]
-        if person["id"] in occupied_people or member["id"] in occupied_members:
+        person, member = people[email][0], members[email][0]
+        if (person["id"] in occupied_people or member["id"] in occupied_members
+                or (person["uid"] is not None and person["uid"] in occupied_users)):
             continue
         proof = hmac.new(setting("KEY").encode(), json.dumps(
-            [c["install"], "person", person["id"], member["id"], email]).encode(), hashlib.sha256).hexdigest()
+            [c["install"], "person", person["id"], member["id"], email, person["uid"]]).encode(), hashlib.sha256).hexdigest()
         matches.append(dict(person_id=person["id"], member=member["id"], person=person["label"],
                             slack_name=member.get("real_name") or member.get("name") or member["id"],
                             proof=proof))
-    for email in users.keys() & members.keys():
-        if len(users[email]) != 1 or len(members[email]) != 1 or email in profiles:
-            continue
-        user, member = users[email][0], members[email][0]
-        if user["id"] in occupied_users or member["id"] in occupied_members:
-            continue
-        proof = hmac.new(setting("KEY").encode(), json.dumps(
-            [c["install"], user["id"], member["id"], email]).encode(), hashlib.sha256).hexdigest()
-        matches.append(dict(uid=user["id"], member=member["id"], person=user["label"],
-                            slack_name=member.get("real_name") or member.get("name") or member["id"],
-                            proof=proof))
-    return sorted(matches, key=lambda m: (m["person"].casefold(), m.get("uid", 0)))
+    return sorted(matches, key=lambda m: (m["person"].casefold(), m["person_id"]))
 
 
 def email_matches(db, c):
@@ -267,21 +255,55 @@ def apply_email_matches(data: EmailMatchSelection, db=DB, actor=Actor):
             m = current[proof]
             info = dict(member=m["member"], install=c["install"], verified=True,
                         verified_via="email_match", verified_by=actor_id, verified_at=int(time.time()))
-            if "person_id" in m:
-                from src.app.domain_events.email_limits import digest
-                person = db.get(Person, m["person_id"])
-                put(db, f"person-link:{person.id}", dict(info, person_id=person.id, email_digest=digest(person.email)))
-            else:
-                put(db, "link:"+str(m["uid"]), dict(info, uid=m["uid"]))
+            from src.app.domain_events.email_limits import digest
+            person = db.get(Person, m["person_id"])
+            put(db, f"person-link:{person.id}", dict(info, person_id=person.id,
+                email_digest=digest(person.email), person_identity=True))
         db.commit()
         return {"linked": len(data.proofs)}
     finally:
         db.close()
 
 
-def links(db, c):
-    return {x.data["uid"]:x.data["member"] for x in db.scalars(select(State).where(
-        State.key.like("link:%"))) if x.data.get("install")==c["install"] and x.data.get("verified")}
+def valid_person_member(person, link, config):
+    from src.app.domain_events.email_limits import digest
+    if (person is not None and not person.archived_at and person.lifecycle_status != "archived"
+            and person.email and link.get("install") == config.get("install")
+            and link.get("verified") is True and link.get("person_id") == person.id
+            and link.get("email_digest") == digest(person.email)):
+        return link.get("member")
+    return None
+
+
+def links(db, c, user_ids=None):
+    """Resolve person-owned links through actual account/person relationships.
+
+    Legacy independently verified account links remain valid. Old profile-only
+    roster links do not gain account-level capabilities without a new review.
+    """
+    if not c.get("install"):
+        return {}
+    states = list(link_states(db))
+    mapping = {row.data["uid"]: row.data["member"] for row in states
+               if row.key.startswith("link:") and row.data.get("install") == c["install"]
+               and row.data.get("verified")}
+    # Consider all legacy destinations before filtering to a limited audience.
+    occupied = set(mapping.values())
+    by_person = {row.data["person_id"]: row.data for row in states
+                 if row.key.startswith("person-link:") and row.data.get("person_identity")
+                 and row.data.get("install") == c["install"] and row.data.get("person_id")}
+    if by_person:
+        query = (select(User, Person).join(Person, User.person_id == Person.id)
+                 .where(User.enabled.is_(True), User.password.is_not(None), User.password != "",
+                        *live, Person.id.in_(by_person)))
+        if user_ids is not None:
+            query = query.where(User.id.in_(user_ids))
+        for user, person in db.execute(query):
+            member = valid_person_member(person, by_person[person.id], c)
+            if user.id not in mapping and member and member not in occupied:
+                mapping[user.id] = member
+                occupied.add(member)
+    return mapping if user_ids is None else {uid: member for uid, member in mapping.items() if uid in user_ids}
 
 
 def inspect_channel_members(c, channel, sensitive=True):
@@ -330,14 +352,15 @@ def inspect_channel_released(db, c, owner, channel, sensitive=True, *, assignmen
 @router.get("")
 def status(db=DB, actor=Actor):
     c = read(db)
-    me = read(db,"link:"+str(actor.id))
-    result = dict(manage=has(db,actor,"integrations.manage"), workspace=c.get("name"),
-                  linked=bool(me.get("verified") and me.get("install")==c.get("install")),
+    manage = has(db,actor,"integrations.manage")
+    resolved = links(db, c, None if manage else {actor.id})
+    result = dict(manage=manage, workspace=c.get("name"),
+                  linked=actor.id in resolved,
                   muted=read(db,"mute:"+str(actor.id)).get("value",False))
     if result["manage"]:
         result.update(email_matching=email_matching(c), enabled=c.get("enabled",False), routes=c.get("routes",[]), fields=c.get("fields",{}),
                       channel_mappings=channel_mappings(c),
-                      accounts=links(db,c) if c else {}, profile_links=profile_links(db, c),
+                      accounts=resolved, profile_links=profile_links(db, c, resolved),
                       users={u.id:label(u) for u in db.scalars(select(User).where(User.enabled.is_(True)))},
                       owners={f"group:{x.id}":x.name for x in db.scalars(select(Group))},
                       flows={x.id:x.name for x in db.scalars(select(Flow))},
@@ -551,7 +574,13 @@ def change(op:str, data:dict, db=DB, actor=Actor):
         key="link:"+str(user)
         if op=="unlink":
             put(db,key,{})
+            account = db.get(User, user)
+            if account and account.person_id:
+                person_key = f"person-link:{account.person_id}"
+                if read(db, person_key).get("person_identity"):
+                    put(db, person_key, {})
         else:
+            check(user not in links(db, c, {user}), "Unlink the existing Slack account first", 409)
             member=data["member"]
             user_row = db.get(User,user)
             occupied = any(x.data.get("install")==c["install"] and x.data.get("member")==member and x.key!=key
@@ -566,6 +595,11 @@ def change(op:str, data:dict, db=DB, actor=Actor):
             slack(config,"chat.postMessage",channel=member,text="Enter this code in Flocki Slack settings: "+code)
             db = reopen_request_session(bind)
             try:
+                current_config = read(db, lock=True)
+                check(current_config.get("install") == config["install"], "Slack connection changed", 409)
+                check(user not in links(db, current_config, {user}), "Unlink the existing Slack account first", 409)
+                check(not any(x.data.get("install")==config["install"] and x.data.get("member")==member
+                              and x.key!=key for x in link_states(db)), "Already linked", 409)
                 put(db,key,dict(uid=user,install=config["install"],member=member,expires=time.time()+600,
                                 code=hashlib.sha256(code.encode()).hexdigest()))
                 db.commit()

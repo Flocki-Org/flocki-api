@@ -31,11 +31,7 @@ def slack_target(db, person, account):
         member = dm_member(db, account.id, cfg) if account.enabled else None
     else:
         link = slack.read(db, f"person-link:{person.id}")
-        member = link.get("member") if (
-            link.get("install") == cfg["install"] and link.get("verified") is True
-            and link.get("person_id") == person.id and person.email
-            and link.get("email_digest") == email_limits.digest(person.email)
-        ) else None
+        member = slack.valid_person_member(person, link, cfg)
     return (cfg, member) if member else None
 
 

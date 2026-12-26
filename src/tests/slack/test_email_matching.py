@@ -38,6 +38,9 @@ def reopen(db):
 
 
 def local(db, uid, email, **options):
+    if "person_id" not in options:
+        db.add(slack.Person(id=100 + uid, first_name=f"Person {uid}", email=email))
+        options["person_id"] = 100 + uid
     db.add(slack.User(**{**dict(id=uid, first_name=f"Person {uid}", email=email, password="fixture"), **options}))
 
 
@@ -77,13 +80,14 @@ def test_email_preview_excludes_conflicts_and_only_commits_selected_pairs(setup)
                   {**member("UX", "wrong-workspace@example.com"), "team_id": "TOTHER"}])
     preview = slack.preview_email_matches(db, admin)
     db = reopen(db)
-    assert [m["uid"] for m in preview] == [1, 2]
+    assert [m["person_id"] for m in preview] == [101, 102, 103, 109]
     assert "@example.com" not in str(preview)
     assert slack.links(db, slack.read(db)) == {}
     assert slack.apply_email_matches(slack.EmailMatchSelection(proofs=[preview[0]["proof"]]), db, admin) == {"linked": 1}
     db = reopen(db)
     assert slack.links(db, slack.read(db)) == {1: "U1"}
-    assert slack.read(db, "link:1")["verified_by"] == admin.id
+    assert slack.read(db, "person-link:101")["verified_by"] == admin.id
+    assert not slack.read(db, "link:1")
     assert slack.read(db, "link:8")["member"] == "UP"
 
 
@@ -192,7 +196,7 @@ def test_bulk_approval_revalidates_local_state_after_slack_io(setup, monkeypatch
     def changed_directory(*_args):
         with Session(bind) as concurrent:
             if change == "email":
-                concurrent.get(slack.User, 2).email = "changed@example.com"
+                concurrent.get(slack.Person, 102).email = "changed@example.com"
             elif change == "occupied":
                 slack.put(concurrent, "link:2", dict(uid=2, install="original", member="U2", verified=True))
             else:
@@ -207,3 +211,49 @@ def test_bulk_approval_revalidates_local_state_after_slack_io(setup, monkeypatch
     db = reopen(db)
     assert not slack.read(db, "link:1")
     assert slack.links(db, slack.read(db)) == ({2: "U2"} if change == "occupied" else {})
+
+
+def test_people_email_not_login_email_and_future_account_association(setup):
+    db, actor, members = setup
+    install(db)
+    # The user ID collides with a different person ID. Only the real person
+    # association can grant a corresponding verified account destination.
+    db.add_all([slack.Person(id=10, first_name="Jo", email="jo@example.org"),
+                slack.Person(id=20, first_name="Other", email="other@example.org")])
+    local(db, 10, "jo@example.org", person_id=20)
+    local(db, 99, "no-person@example.org", person_id=None)
+    db.commit()
+    members.extend([member("UJO", "jo@example.org"), member("UNONE", "no-person@example.org")])
+    match, = slack.preview_email_matches(db, actor)
+    assert match["person_id"] == 10 and "uid" not in match
+    db = reopen(db)
+    slack.apply_email_matches(slack.EmailMatchSelection(proofs=[match["proof"]]), db, actor)
+    db = reopen(db)
+    assert slack.links(db, slack.read(db)) == {}
+    assert slack.read(db, "person-link:10")["member"] == "UJO"
+    local(db, 30, "different-login@example.org", person_id=10)
+    db.commit()
+    assert slack.links(db, slack.read(db)) == {30: "UJO"}
+    from src.app.domain_events.router import dm_member
+    assert dm_member(db, 30) == "UJO"
+    assert dm_member(db, 10) is None
+    slack.put(db, "mute:30", {"value": True})
+    db.commit()
+    assert dm_member(db, 30) is None
+    db.get(slack.Person, 10).email = "new@example.org"
+    db.commit()
+    assert slack.links(db, slack.read(db)) == {}
+    assert slack.profile_links(db, slack.read(db))[0]["valid"] is False
+    slack.change("unlink-profile", {"person_id": 10}, db, actor)
+    assert not slack.read(db, "person-link:10")
+
+
+def test_legacy_profile_link_does_not_acquire_account_capability_without_review(setup):
+    from src.app.domain_events.email_limits import digest
+    db, actor, _ = setup
+    install(db)
+    local(db, 1, "one@example.org")
+    slack.put(db, "person-link:101", dict(install="original", member="U1", person_id=101,
+              verified=True, email_digest=digest("one@example.org")))
+    db.commit()
+    assert slack.links(db, slack.read(db)) == {}

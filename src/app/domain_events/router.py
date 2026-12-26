@@ -29,7 +29,7 @@ from src.app.groups.models.database.models import Group, GroupMembership, GroupR
 
 from src.app.people.models.database.models import Person
 from src.app.sermons.access import get_sermon_actor
-from src.app.slack import State as SlackState, read as read_slack
+from src.app.slack import State as SlackState, read as read_slack, links as slack_links
 from src.app.users.models.database.models import User
 
 router = APIRouter(prefix="/notification-rules", tags=["Notification rules"])
@@ -120,21 +120,12 @@ def person_targets(db, access):
 _SLACK_MEMBER_ID = re.compile(r"[UW][A-Z0-9]{1,32}")
 
 
-def verified_member(link, user_id, installation):
-    if (link.get("install") != installation or link.get("verified") is not True
-            or type(link.get("uid")) is not int or link["uid"] != user_id):
-        return None
-    member = link.get("member")
-    return member if isinstance(member, str) and _SLACK_MEMBER_ID.fullmatch(member) else None
-
-
 def dm_member(db, user_id, config=None):
     config = config if config is not None else read_slack(db)
     if not config.get("install"):
         return None
-    link = read_slack(db, "link:"+str(user_id))
-    member = verified_member(link, user_id, config["install"])
-    return member if member and not read_slack(db, "mute:"+str(user_id)).get("value") else None
+    member = slack_links(db, config, {user_id}).get(user_id)
+    return member if isinstance(member, str) and _SLACK_MEMBER_ID.fullmatch(member) and not read_slack(db, "mute:"+str(user_id)).get("value") else None
 
 
 def telegram_person_targets(db, access):
@@ -170,13 +161,14 @@ def dm_targets(db, people):
     if not config.get("install"):
         return []
     recipients = []
+    mapping = slack_links(db, config)
     for start in range(0, len(people), 100):
         candidates = [(option, identifier(str(option["id"]))) for option in people[start:start+100]]
-        keys = [f"{kind}:{uid}" for _, uid in candidates if uid is not None for kind in ("link", "mute")]
+        keys = [f"mute:{uid}" for _, uid in candidates if uid is not None]
         states = dict(db.execute(select(SlackState.key, SlackState.data).where(SlackState.key.in_(keys))).all())
         for option, uid in candidates:
             if (uid is not None
-                    and verified_member(states.get(f"link:{uid}", {}), uid, config["install"])
+                    and isinstance(mapping.get(uid), str) and _SLACK_MEMBER_ID.fullmatch(mapping[uid])
                     and not states.get(f"mute:{uid}", {}).get("value")):
                 recipients.append(option)
     return recipients
