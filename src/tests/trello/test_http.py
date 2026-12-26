@@ -10,6 +10,13 @@ def test_management_api_requires_sign_in(initialized_app_database):
     assert client.post("/integrations/trello/authorize").status_code == 401
     assert client.post("/integrations/trello/connections/00000000-0000-0000-0000-000000000001/refresh").status_code == 401
     assert client.delete("/integrations/trello/connections/00000000-0000-0000-0000-000000000001").status_code == 401
+    assert client.get("/integrations/trello/connections/00000000-0000-0000-0000-000000000001/boards").status_code == 401
+    assert client.get("/integrations/task-sync/boards").status_code == 401
+    assert client.post("/integrations/task-sync/boards", json={
+        "connection_id": "00000000-0000-0000-0000-000000000001",
+        "ministry_id": 1,
+        "trello_board_id": "board-1",
+    }).status_code == 401
     status = client.get("/integrations/trello")
     assert "token" not in status.text.lower()
 
@@ -46,5 +53,8 @@ def test_demo_middleware_blocks_trello_mutations(monkeypatch, initialized_app_da
     blocked = client.post("/integrations/trello/authorize")
     assert blocked.status_code == 409
     assert blocked.json()["detail"] == "External integrations are disabled in demo workspaces"
+    mapping = client.get("/integrations/task-sync/boards")
+    assert mapping.status_code == 409
+    assert mapping.json()["detail"] == "External integrations are disabled in demo workspaces"
     callback = client.get("/integrations/trello/callback", params={"state": "x", "code": "y"})
     assert callback.status_code == 409

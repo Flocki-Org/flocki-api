@@ -4,7 +4,7 @@ This is the API half of Trello setup. The web UI is a separate change. Live Trel
 
 Each church authorises a church-controlled Trello account through a confidential OAuth 2.0 client with PKCE. Demo workspaces cannot start, complete, refresh, pause, revoke, or disconnect Trello.
 
-Phase 1 covers connection states, callback state, encrypted tokens, refresh, reauthorisation, revocation, and disconnect. Board mapping, webhooks, and task sync are later phases.
+Phase 1 covers connection states, callback state, encrypted tokens, refresh, reauthorisation, revocation, and disconnect. Phase 2 adds board and column mappings. Webhooks and task sync are later phases.
 
 ## Server configuration
 
@@ -29,7 +29,7 @@ On Render, the callback URL is `https://{tenantSlug}.flocki.cloud/api/integratio
 
 `render.yaml` does not currently declare the Trello variables. Add them as private Render environment variables before enabling Trello in production.
 
-Requested scopes: `read:board:trello`, `write:board:trello`, `offline_access`. `read:organization:trello` is not requested until workspace listing needs it. Member-read and membership-write scopes are not requested.
+Requested scopes: `read:board:trello`, `write:board:trello`, `offline_access`. Workspace listing uses `GET /members/me/boards?organization=true`, which is covered by `read:board:trello`, so `read:organization:trello` is not requested. Member-read and membership-write scopes are not requested.
 
 ## Church setup
 
@@ -49,3 +49,17 @@ A Trello member already connected in the same church is rejected. Tokens stay en
 ## Schema
 
 Revision `070_trello_auth` creates tenant-owned `trello_oauth_states` and `trello_connections` with row-level security.
+
+Revision `071_trello_mappings` creates tenant-owned `trello_board_mappings` and `trello_column_mappings`, plus the shared `trello_board_registry` uniqueness table. The registry stores a Trello board id, tenant id, and mapping id. It does not store tokens or task content.
+
+## Board and column mappings
+
+Mapping routes require `integrations.manage`. Permanent Trello and Flocki IDs are stored. Names are returned only as suggestions and are never applied automatically.
+
+- `GET /integrations/trello/connections/{id}/boards` lists open boards and workspaces for a live connection.
+- `GET /integrations/trello/connections/{id}/boards/{boardId}/lists` lists lists on a board.
+- `GET/POST /integrations/task-sync/boards` lists or creates a mapping from one ministry board to one Trello board.
+- `GET/PUT/DELETE /integrations/task-sync/boards/{id}` reads, updates direction, or unlinks a mapping.
+- `PUT /integrations/task-sync/boards/{id}/columns` replaces column mappings and increments `mapping_revision`.
+
+Validation requires one inbound destination per Trello list, many-to-one inbound mappings, exactly one default outbound list per outbound-enabled local column, direction compatibility, and open lists for outbound writes. Unmapped lists and columns are valid. A Trello board can be mapped to only one Flocki board across tenants.

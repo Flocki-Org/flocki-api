@@ -14,7 +14,7 @@ from src.app.tenancy.classification import CITYCHURCH_ID, MIDRAND_ID, RUNTIME_RO
 from src.app.tenancy.context import TenantContext, tenant_context
 from src.app.tenancy.migrate import apply_tenant_isolation
 from src.app.tenancy.session import bind_request_session
-from src.app.trello.models import TrelloConnection, TrelloOAuthState
+from src.app.trello.models import TrelloBoardMapping, TrelloBoardRegistry, TrelloColumnMapping, TrelloConnection, TrelloOAuthState
 
 pytestmark = pytest.mark.skipif(
     os.getenv("FLOCKI_SKIP_PG_ISOLATION") == "1" and os.getenv("CI") != "true",
@@ -98,3 +98,28 @@ def test_trello_rows_are_invisible_across_tenants(pg_engine):
 def test_schema_revision_includes_trello_auth():
     from src.app.schema_updates import REVISIONS
     assert "070_trello_auth" in REVISIONS
+    assert "071_trello_mappings" in REVISIONS
+
+
+def test_trello_mappings_are_invisible_across_tenants(pg_engine):
+    city, other = _city(), _other()
+    mapping_id = uuid4()
+    with tenant_context(city):
+        with Session(pg_engine) as db:
+            bind_request_session(db)
+            db.add(TrelloBoardMapping(id=mapping_id, connection_id=uuid4(), ministry_id=1,
+                                      trello_board_id="board-city", direction="bidirectional",
+                                      mapping_revision=1, status="draft"))
+            db.flush()
+            db.add(TrelloColumnMapping(board_mapping_id=mapping_id, local_column_id=1,
+                                       trello_list_id="list-1", inbound_enabled=True, active=True))
+            db.add(TrelloBoardRegistry(trello_board_id="board-city", tenant_id=city.id, mapping_id=mapping_id))
+            db.commit()
+    with tenant_context(other):
+        with Session(pg_engine) as db:
+            bind_request_session(db)
+            assert db.scalar(select(TrelloBoardMapping)) is None
+            assert db.scalar(select(TrelloColumnMapping)) is None
+            claimed = db.get(TrelloBoardRegistry, "board-city")
+            assert claimed is not None
+            assert claimed.tenant_id == city.id

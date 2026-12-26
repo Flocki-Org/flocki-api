@@ -42,7 +42,7 @@ def _setting(name: str) -> str:
 
 
 def requested_scopes() -> tuple[str, ...]:
-    # Workspace listing is a later phase. Do not request organisation or member scopes yet.
+    # Workspace listing uses member boards with organization=true. Do not request organisation or member scopes.
     return REQUIRED_SCOPES
 
 

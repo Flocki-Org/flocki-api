@@ -13,6 +13,7 @@ SHARED_TABLES = frozenset({
     "tenants",
     "tenant_provisioning_credentials",
     "telegram_integrations",
+    "trello_board_registry",
 })
 
 # Compatibility views over renamed ministry tables. Not separate data.
@@ -137,6 +138,8 @@ TENANT_TABLES = frozenset({
     "telegram_updates",
     "trello_oauth_states",
     "trello_connections",
+    "trello_board_mappings",
+    "trello_column_mappings",
     "telegram_person_links",
     "telegram_challenges",
     "telegram_group_maps",

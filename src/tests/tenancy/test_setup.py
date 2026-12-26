@@ -46,6 +46,8 @@ def _cleanup(tenant_id) -> None:
             db.execute(text(f"DELETE FROM {qualified} WHERE tenant_id = :tenant_id"), {"tenant_id": str(tenant_id)})
         if schema.has_table("telegram_integrations"):
             db.execute(text("DELETE FROM telegram_integrations WHERE tenant_id = :tenant_id"), {"tenant_id": str(tenant_id)})
+        if schema.has_table("trello_board_registry"):
+            db.execute(text("DELETE FROM trello_board_registry WHERE tenant_id = :tenant_id"), {"tenant_id": str(tenant_id)})
         db.execute(text("DELETE FROM tenant_provisioning_credentials WHERE tenant_id = :tenant_id"), {"tenant_id": str(tenant_id)})
         db.execute(text("DELETE FROM tenants WHERE id = :tenant_id"), {"tenant_id": str(tenant_id)})
         if db.get_bind().dialect.name == "postgresql":

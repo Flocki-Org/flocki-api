@@ -4,11 +4,12 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from src.app.database import get_db
 from src.app.people_flows.service import has
 from src.app.sermons.access import get_sermon_actor
-from src.app.trello import service
+from src.app.trello import mapping, service
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["Trello"])
@@ -84,3 +85,75 @@ def resume(connection_id: str, db=DB, actor=Actor):
 def disconnect(connection_id: str, db=DB, actor=Actor):
     _manage(db, actor)
     return service.disconnect_connection(db, actor, connection_id)
+
+
+class BoardMappingInput(BaseModel):
+    connection_id: str
+    ministry_id: int
+    trello_board_id: str = Field(min_length=1, max_length=64)
+    direction: str = "bidirectional"
+
+
+class BoardMappingUpdate(BaseModel):
+    direction: str | None = None
+
+
+class ColumnMappingItem(BaseModel):
+    local_column_id: int
+    trello_list_id: str = Field(min_length=1, max_length=64)
+    inbound_enabled: bool = True
+    outbound_enabled: bool = False
+    default_outbound: bool = False
+
+
+class ColumnMappingsInput(BaseModel):
+    mapping_revision: int | None = None
+    mappings: list[ColumnMappingItem] = Field(default_factory=list, max_length=200)
+
+
+@router.get("/integrations/trello/connections/{connection_id}/boards")
+def connection_boards(connection_id: str, db=DB, actor=Actor):
+    _manage(db, actor)
+    return mapping.list_connection_boards(db, connection_id)
+
+
+@router.get("/integrations/trello/connections/{connection_id}/boards/{board_id}/lists")
+def connection_board_lists(connection_id: str, board_id: str, db=DB, actor=Actor):
+    _manage(db, actor)
+    return mapping.list_connection_board_lists(db, connection_id, board_id)
+
+
+@router.get("/integrations/task-sync/boards")
+def list_board_mappings(db=DB, actor=Actor):
+    _manage(db, actor)
+    return mapping.list_mappings(db)
+
+
+@router.post("/integrations/task-sync/boards")
+def create_board_mapping(data: BoardMappingInput, db=DB, actor=Actor):
+    _manage(db, actor)
+    return mapping.create_mapping(db, actor, data.model_dump())
+
+
+@router.get("/integrations/task-sync/boards/{mapping_id}")
+def get_board_mapping(mapping_id: str, db=DB, actor=Actor):
+    _manage(db, actor)
+    return mapping.mapping_workspace(db, mapping_id)
+
+
+@router.put("/integrations/task-sync/boards/{mapping_id}")
+def update_board_mapping(mapping_id: str, data: BoardMappingUpdate, db=DB, actor=Actor):
+    _manage(db, actor)
+    return mapping.update_mapping(db, mapping_id, data.model_dump())
+
+
+@router.delete("/integrations/task-sync/boards/{mapping_id}")
+def delete_board_mapping(mapping_id: str, db=DB, actor=Actor):
+    _manage(db, actor)
+    return mapping.delete_mapping(db, mapping_id)
+
+
+@router.put("/integrations/task-sync/boards/{mapping_id}/columns")
+def save_board_columns(mapping_id: str, data: ColumnMappingsInput, db=DB, actor=Actor):
+    _manage(db, actor)
+    return mapping.save_column_mappings(db, mapping_id, data.model_dump())

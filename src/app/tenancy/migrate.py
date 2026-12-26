@@ -767,6 +767,7 @@ def apply_trello_isolation(connection: Connection) -> None:
         return
     tables = [item for item in _tenant_tables(connection) if item[1] in {
         "trello_oauth_states", "trello_connections",
+        "trello_board_mappings", "trello_column_mappings",
     }]
     if tables:
         for schema, table in tables:
@@ -775,6 +776,45 @@ def apply_trello_isolation(connection: Connection) -> None:
         _install_telegram_tenant_rls(connection, tables)
     _repair_tenant_role_grants(connection)
     _repair_tenant_policies(connection)
+    if inspect(connection).has_table("trello_board_registry"):
+        connection.execute(text(
+            f"GRANT SELECT, INSERT, UPDATE, DELETE ON trello_board_registry TO {RUNTIME_ROLE}, {CONTROL_ROLE}"
+        ))
+        if not _constraint_exists(connection, "public", "trello_board_registry", "fk_trello_board_registry_tenant"):
+            connection.execute(text(
+                "ALTER TABLE trello_board_registry ADD CONSTRAINT fk_trello_board_registry_tenant "
+                "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+            ))
+        connection.execute(text("ALTER TABLE trello_board_registry ENABLE ROW LEVEL SECURITY"))
+        connection.execute(text("ALTER TABLE trello_board_registry FORCE ROW LEVEL SECURITY"))
+        connection.execute(text("DROP POLICY IF EXISTS trello_board_registry_runtime_select ON trello_board_registry"))
+        connection.execute(text(
+            f"CREATE POLICY trello_board_registry_runtime_select ON trello_board_registry "
+            f"FOR SELECT TO {RUNTIME_ROLE} USING (true)"
+        ))
+        connection.execute(text("DROP POLICY IF EXISTS trello_board_registry_runtime_write ON trello_board_registry"))
+        connection.execute(text(
+            f"""
+            CREATE POLICY trello_board_registry_runtime_write ON trello_board_registry
+            FOR ALL TO {RUNTIME_ROLE}
+            USING (tenant_id = NULLIF(current_setting('{TENANT_SETTING}', true), '')::uuid)
+            WITH CHECK (tenant_id = NULLIF(current_setting('{TENANT_SETTING}', true), '')::uuid)
+            """
+        ))
+        connection.execute(text("DROP POLICY IF EXISTS trello_board_registry_control ON trello_board_registry"))
+        connection.execute(text(
+            f"CREATE POLICY trello_board_registry_control ON trello_board_registry "
+            f"FOR ALL TO {CONTROL_ROLE} USING (true) WITH CHECK (true)"
+        ))
+        connection.execute(text("DROP POLICY IF EXISTS trello_board_registry_owner ON trello_board_registry"))
+        connection.execute(text(
+            """
+            CREATE POLICY trello_board_registry_owner ON trello_board_registry
+            FOR ALL TO CURRENT_USER
+            USING (true) WITH CHECK (true)
+            """
+        ))
+        connection.execute(text("REVOKE ALL ON trello_board_registry FROM PUBLIC"))
 
 
 def apply_custom_field_tab_isolation(connection: Connection) -> None:

@@ -2,7 +2,7 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from sqlalchemy import Column, DateTime, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, false, text
 from sqlalchemy.types import Uuid
 
 from src.app.database import Base
@@ -66,4 +66,87 @@ class TrelloConnection(Base):
             postgresql_where=text("status <> 'disconnected' AND trello_member_id IS NOT NULL"),
         ),
         Index("ix_trello_connections_status", "status"),
+    )
+
+
+class TrelloBoardRegistry(Base):
+    """Shared uniqueness registry. No tokens or task content."""
+
+    __tablename__ = "trello_board_registry"
+
+    trello_board_id = Column(String(64), primary_key=True)
+    tenant_id = Column(Uuid(as_uuid=True), nullable=False, index=True)
+    mapping_id = Column(Uuid(as_uuid=True), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+
+
+class TrelloBoardMapping(Base):
+    __tablename__ = "trello_board_mappings"
+
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    connection_id = Column(Uuid(as_uuid=True), nullable=False, index=True)
+    ministry_id = Column(Integer, nullable=False)
+    trello_board_id = Column(String(64), nullable=False)
+    trello_board_name = Column(String(160))
+    trello_organization_id = Column(String(64))
+    direction = Column(String(16), nullable=False, default="bidirectional")
+    mapping_revision = Column(Integer, nullable=False, default=1)
+    status = Column(String(16), nullable=False, default="draft")
+    created_by = Column(Integer)
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+    updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
+
+    __table_args__ = (
+        Index(
+            "ux_trello_board_mappings_ministry",
+            "tenant_id",
+            "ministry_id",
+            unique=True,
+            sqlite_where=text("status <> 'unlinked'"),
+            postgresql_where=text("status <> 'unlinked'"),
+        ),
+        Index(
+            "ux_trello_board_mappings_board",
+            "tenant_id",
+            "trello_board_id",
+            unique=True,
+            sqlite_where=text("status <> 'unlinked'"),
+            postgresql_where=text("status <> 'unlinked'"),
+        ),
+    )
+
+
+class TrelloColumnMapping(Base):
+    __tablename__ = "trello_column_mappings"
+
+    id = Column(Integer, primary_key=True)
+    board_mapping_id = Column(Uuid(as_uuid=True), ForeignKey("trello_board_mappings.id"), nullable=False, index=True)
+    local_column_id = Column(Integer, nullable=False)
+    trello_list_id = Column(String(64), nullable=False)
+    inbound_enabled = Column(Boolean, nullable=False, default=True, server_default=false())
+    outbound_enabled = Column(Boolean, nullable=False, default=False, server_default=false())
+    default_outbound = Column(Boolean, nullable=False, default=False, server_default=false())
+    active = Column(Boolean, nullable=False, default=True, server_default=false())
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+    updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
+
+    __table_args__ = (
+        Index(
+            "ux_trello_column_mappings_inbound_list",
+            "tenant_id",
+            "board_mapping_id",
+            "trello_list_id",
+            unique=True,
+            sqlite_where=text("inbound_enabled AND active"),
+            postgresql_where=text("inbound_enabled AND active"),
+        ),
+        Index(
+            "ux_trello_column_mappings_default_outbound",
+            "tenant_id",
+            "board_mapping_id",
+            "local_column_id",
+            unique=True,
+            sqlite_where=text("default_outbound AND active"),
+            postgresql_where=text("default_outbound AND active"),
+        ),
     )

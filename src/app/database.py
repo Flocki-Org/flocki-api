@@ -26,6 +26,7 @@ _SHARED_MAPPED = frozenset({
     "tenants",
     "tenant_provisioning_credentials",
     "telegram_integrations",
+    "trello_board_registry",
 })
 _MANUAL_TENANT = frozenset({"slack_state"})
 
