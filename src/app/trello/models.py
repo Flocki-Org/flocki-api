@@ -90,6 +90,7 @@ class TrelloBoardMapping(Base):
     trello_board_name = Column(String(160))
     trello_organization_id = Column(String(64))
     direction = Column(String(16), nullable=False, default="bidirectional")
+    conflict_policy = Column(String(16), nullable=False, default="manual")
     mapping_revision = Column(Integer, nullable=False, default=1)
     status = Column(String(16), nullable=False, default="draft")
     created_by = Column(Integer)
@@ -225,4 +226,76 @@ class TrelloSyncInbox(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "registration_id", "action_id", name="ux_trello_sync_inbox_action"),
         Index("ix_trello_sync_inbox_claim", "status", "next_attempt", "id"),
+    )
+
+
+class TrelloTaskMapping(Base):
+    """Persistent task-to-card mapping, including the actual external list."""
+
+    __tablename__ = "trello_task_mappings"
+
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    board_mapping_id = Column(Uuid(as_uuid=True), ForeignKey("trello_board_mappings.id"), nullable=False, index=True)
+    task_id = Column(Integer, nullable=False, index=True)
+    trello_card_id = Column(String(64))
+    trello_list_id = Column(String(64))
+    local_version = Column(Integer, nullable=False, default=1)
+    external_version_hint = Column(String(64))
+    snapshot = Column(JSON, nullable=False, default=dict)
+    preserved_member_ids = Column(JSON, nullable=False, default=list)
+    status = Column(String(24), nullable=False, default="linked")
+    operation_id = Column(String(32))
+    last_synced_at = Column(DateTime)
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+    updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
+
+    __table_args__ = (
+        Index(
+            "ux_trello_task_mappings_task",
+            "tenant_id",
+            "board_mapping_id",
+            "task_id",
+            unique=True,
+        ),
+        Index(
+            "ux_trello_task_mappings_card",
+            "tenant_id",
+            "board_mapping_id",
+            "trello_card_id",
+            unique=True,
+            sqlite_where=text("trello_card_id IS NOT NULL"),
+            postgresql_where=text("trello_card_id IS NOT NULL"),
+        ),
+        Index("ix_trello_task_mappings_status", "board_mapping_id", "status"),
+    )
+
+
+class TrelloSyncConflict(Base):
+    __tablename__ = "trello_sync_conflicts"
+
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    board_mapping_id = Column(Uuid(as_uuid=True), nullable=False, index=True)
+    task_mapping_id = Column(Uuid(as_uuid=True), ForeignKey("trello_task_mappings.id"), nullable=False, index=True)
+    field = Column(String(32), nullable=False)
+    baseline = Column(JSON)
+    local_value = Column(JSON)
+    external_value = Column(JSON)
+    local_version = Column(Integer)
+    external_version_hint = Column(String(64))
+    status = Column(String(16), nullable=False, default="open")
+    resolution = Column(String(16))
+    resolver = Column(Integer)
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+    resolved_at = Column(DateTime)
+
+    __table_args__ = (
+        Index(
+            "ux_trello_sync_conflicts_open_field",
+            "tenant_id",
+            "task_mapping_id",
+            "field",
+            unique=True,
+            sqlite_where=text("status = 'open'"),
+            postgresql_where=text("status = 'open'"),
+        ),
     )

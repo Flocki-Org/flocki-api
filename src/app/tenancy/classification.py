@@ -143,6 +143,8 @@ TENANT_TABLES = frozenset({
     "trello_column_mappings",
     "trello_sync_outbox",
     "trello_sync_inbox",
+    "trello_task_mappings",
+    "trello_sync_conflicts",
     "telegram_person_links",
     "telegram_challenges",
     "telegram_group_maps",

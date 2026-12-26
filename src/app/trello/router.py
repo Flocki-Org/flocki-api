@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -11,7 +12,7 @@ from src.app.database import get_db, running_on_render
 from src.app.people_flows.service import has
 from src.app.sermons.access import get_sermon_actor
 from src.app.tenancy.gateway import TENANT_HEADER
-from src.app.trello import mapping, registrations, service, webhooks, worker
+from src.app.trello import mapping, oauth, registrations, service, sync, webhooks, worker
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["Trello"])
@@ -40,11 +41,18 @@ def authorize(db=DB, actor=Actor):
 
 @callback_router.get("/integrations/trello/callback")
 def callback(
+    request: Request,
     db=DB,
     code: str | None = Query(default=None),
     state: str | None = Query(default=None),
     error: str | None = Query(default=None),
 ):
+    if oauth.browser_oauth_return(request.headers.get("accept"), request.headers.get("sec-fetch-dest")):
+        # Atlassian lands the browser here. The web app finishes sign-in from code and state.
+        target = oauth.settings_return_url(code=code, state=state, error=error)
+        if "token" in target.lower():
+            raise HTTPException(500, "Trello authorisation could not be completed")
+        return RedirectResponse(target, status_code=302)
     try:
         return service.complete_callback(db, code=code, state=state, error=error)
     except HTTPException:
@@ -99,6 +107,11 @@ class BoardMappingInput(BaseModel):
 
 class BoardMappingUpdate(BaseModel):
     direction: str | None = None
+    conflict_policy: str | None = None
+
+
+class ConflictResolveInput(BaseModel):
+    choice: str = Field(min_length=1, max_length=16)
 
 
 class ColumnMappingItem(BaseModel):
@@ -178,6 +191,18 @@ def unregister_board_webhook(mapping_id: str, db=DB, actor=Actor):
 def task_sync_status(db=DB, actor=Actor):
     _manage(db, actor)
     return worker.queue_snapshot(db)
+
+
+@router.get("/integrations/task-sync/boards/{mapping_id}/conflicts")
+def list_board_conflicts(mapping_id: str, db=DB, actor=Actor):
+    _manage(db, actor)
+    return sync.list_conflicts(db, mapping_id)
+
+
+@router.post("/integrations/task-sync/conflicts/{conflict_id}/resolve")
+def resolve_board_conflict(conflict_id: str, data: ConflictResolveInput, db=DB, actor=Actor):
+    _manage(db, actor)
+    return sync.resolve_conflict(db, actor, conflict_id, data.choice)
 
 
 def _webhook_registration(registration_id: str, request: Request) -> dict:

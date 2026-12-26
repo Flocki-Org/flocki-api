@@ -27,6 +27,31 @@ def test_callback_is_public_and_rejects_unknown_state(initialized_app_database):
     assert "token" not in response.text.lower()
 
 
+def test_browser_callback_redirects_to_trello_settings_without_tokens(initialized_app_database):
+    response = client.get(
+        "/integrations/trello/callback",
+        params={"code": "auth-code", "state": "nonce-1"},
+        headers={"Accept": "text/html"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 302
+    location = response.headers["location"]
+    assert "/settings/integrations/trello?" in location
+    assert "code=auth-code" in location
+    assert "state=nonce-1" in location
+    assert "token" not in location.lower()
+    assert "access" not in location.lower()
+    denied = client.get(
+        "/integrations/trello/callback",
+        params={"error": "access_denied", "state": "nonce-1"},
+        headers={"Accept": "text/html", "Sec-Fetch-Dest": "document"},
+        follow_redirects=False,
+    )
+    assert denied.status_code == 302
+    assert "error=access_denied" in denied.headers["location"]
+    assert "token" not in denied.headers["location"].lower()
+
+
 def test_manage_permission_is_required(monkeypatch):
     from fastapi import HTTPException
     from src.app.trello import router as trello_router

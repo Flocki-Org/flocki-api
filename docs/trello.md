@@ -4,7 +4,7 @@ This is the API half of Trello setup. The web UI is a separate change. Live Trel
 
 Each church authorises a church-controlled Trello account through a confidential OAuth 2.0 client with PKCE. Demo workspaces cannot start, complete, refresh, pause, revoke, or disconnect Trello.
 
-Phase 1 covers connection states, callback state, encrypted tokens, refresh, reauthorisation, revocation, and disconnect. Phase 2 adds board and column mappings. Phase 3 adds the transactional task-sync outbox, durable webhook inbox, and workers. Applying sync writes is a later phase.
+Phase 1 covers connection states, callback state, encrypted tokens, refresh, reauthorisation, revocation, and disconnect. Phase 2 adds board and column mappings. Phase 3 adds the transactional task-sync outbox, durable webhook inbox, and workers. Phase 4 applies core bidirectional sync and field conflicts.
 
 ## Server configuration
 
@@ -36,7 +36,7 @@ Requested scopes: `read:board:trello`, `write:board:trello`, `offline_access`. W
 Management routes need a signed-in account. Authorise, refresh, reauthorise, pause, resume, revoke, and disconnect require `integrations.manage`. `GET /integrations/trello` is available to a signed-in account and includes management fields only when that permission is present.
 
 1. `POST /integrations/trello/authorize` returns an Atlassian consent URL. The API stores a short-lived single-use state bound to the tenant and initiating administrator, plus an encrypted PKCE verifier.
-2. After consent, Trello redirects to `GET /integrations/trello/callback`. The callback consumes the state, exchanges the code with PKCE, checks scopes, and stores encrypted tokens.
+2. After consent, Trello redirects the browser to `GET /integrations/trello/callback`. A browser navigation is sent to `/settings/integrations/trello` with `code` and `state` and without tokens. The web app then calls the same callback as an API request, which consumes the state, exchanges the code with PKCE, checks scopes, and stores encrypted tokens.
 3. Access tokens last about one hour. `POST /integrations/trello/connections/{id}/refresh` rotates the refresh token and stores the new pair. Refresh is serialised per connection.
 4. `POST /integrations/trello/connections/{id}/reauthorise` starts a new consent flow for an existing connection.
 5. `POST /integrations/trello/connections/{id}/revoke` clears stored tokens and marks the connection `reauthorisation_required`. Atlassian does not publish an app-side OAuth 2.0 revoke endpoint; the Trello user can also remove the grant from the Atlassian account.
@@ -68,7 +68,20 @@ Revision `072_trello_sync` creates tenant-owned `trello_sync_outbox` and `trello
 
 ## Outbox, inbox, and workers
 
-Local task create, update, move, reorder, assignment, and comment commit with an outbox row in the same transaction. Archive, restore, delete, and labels are not enqueued. Notification, Slack, and Telegram queues are unchanged. The worker claims jobs with the shared lease helpers, revalidates mapping revision, connection status, and direction, then holds the job. It does not call Trello or mutate tasks.
+Local task create, update, move, reorder, assignment, and comment commit with an outbox row in the same transaction. Archive, restore, delete, and labels are not enqueued. Notification, Slack, and Telegram queues are unchanged. The worker claims jobs with the shared lease helpers, revalidates mapping revision, connection status, and direction, then applies core field sync.
+
+## Core sync and conflicts
+
+Revision `073_trello_phase4` adds tenant-owned `trello_task_mappings` and `trello_sync_conflicts`, plus `conflict_policy` on board mappings. Default conflict policy is manual.
+
+Synced fields are title, description, due date, column, position, and completion. Due dates convert with `Africa/Johannesburg`. A title edit keeps the card on its actual Trello list when that list still maps to the local column. Archive, restore, delete, comments, labels, and people mapping stay unsynced. One local assignee is unchanged; unmapped Trello members are preserved on the mapping. Inbound writes go through the Ministry Task service.
+
+An uncertain card create is paused for manual resolution. The worker does not write a visible marker on the card and does not retry that create.
+
+- `GET /integrations/task-sync/boards/{id}/conflicts` lists open field conflicts.
+- `POST /integrations/task-sync/conflicts/{id}/resolve` applies the local or external value after a version check.
+
+## Webhook routes
 
 - `POST/DELETE /integrations/task-sync/boards/{id}/webhook` registers or disconnects a board webhook. Trello HTTP happens after the local commit.
 - `GET /integrations/task-sync/status` returns inbox and outbox depth.

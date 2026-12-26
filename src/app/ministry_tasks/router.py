@@ -6,19 +6,22 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.app.database import get_db
-from src.app.domain_events.column_rules import ENTER, column_rules
-from src.app.domain_events.registry import publish
+from src.app.domain_events.column_rules import column_rules
 from src.app.ministry_tasks.models import TaskCard, TaskColumn, TaskComment
 from src.app.ministry_tasks.service import (
     board_people,
     can_manage,
     can_view,
+    card_or_404,
     card_view,
+    column_or_404,
+    columns_of,
+    create_task,
     ensure_board,
-    next_position,
     person_name,
     require_manage,
     require_view,
+    update_task,
 )
 from src.app.notifications.models import now
 from src.app.departments.models.database.models import Department
@@ -67,41 +70,6 @@ class CommentInput(BaseModel):
 def column_view(column):
     return {"id": column.id, "name": column.name, "position": column.position,
             "marks_completed": column.marks_completed}
-
-
-def columns_of(db, ministry_id):
-    return db.scalars(select(TaskColumn).where(TaskColumn.ministry_id == ministry_id).order_by(
-        TaskColumn.position, TaskColumn.id,
-    )).all()
-
-
-def card_or_404(db, ministry_id, card_id):
-    card = db.get(TaskCard, card_id)
-    if card is None or card.ministry_id != ministry_id:
-        raise HTTPException(404, "Task not found")
-    return card
-
-
-def column_or_404(db, ministry_id, column_id):
-    column = db.get(TaskColumn, column_id)
-    if column is None or column.ministry_id != ministry_id:
-        raise HTTPException(404, "Column not found")
-    return column
-
-
-def clean_title(value):
-    title = " ".join(value.split())
-    if not title:
-        raise HTTPException(422, "A task needs a title")
-    return title
-
-
-def check_assignee(db, ministry_id, person_id):
-    if person_id is None:
-        return
-    allowed = {person["id"] for person in board_people(db, ministry_id)}
-    if person_id not in allowed or db.get(Person, person_id) is None:
-        raise HTTPException(422, "Assign someone who belongs to this ministry")
 
 
 def author_name(db, actor):
@@ -181,76 +149,50 @@ def read_board(ministry_id: int, db: Session = DB, actor=Actor):
 @router.post("/ministry-tasks/{ministry_id}/cards", status_code=201)
 def create_card(ministry_id: int, payload: CardInput, db: Session = DB, actor=Actor):
     ministry = require_manage(db, actor, ministry_id)
-    ensure_board(db, ministry.id)
-    columns = columns_of(db, ministry.id)
-    column = column_or_404(db, ministry.id, payload.column_id) if payload.column_id else columns[0]
-    check_assignee(db, ministry.id, payload.assignee_person_id)
-    card = TaskCard(
+    card = create_task(
+        db,
         ministry_id=ministry.id,
-        column_id=column.id,
-        title=clean_title(payload.title),
-        description=payload.description.strip(),
+        title=payload.title,
+        description=payload.description,
         assignee_person_id=payload.assignee_person_id,
         due_on=payload.due_on,
-        position=next_position(db, column.id),
+        column_id=payload.column_id,
         created_by=actor.user_id,
+        actor_id=actor.user_id,
     )
-    db.add(card)
-    db.flush()
-    from src.app.trello.outbox import enqueue_task_event
-    enqueue_task_event(db, card, "TASK_CREATED")
-    envelope = publish(db, ENTER, entity_id=card.id, actor_id=actor.user_id)
-    envelope.entered_column_id = column.id
-    db.commit()
-    db.refresh(card)
     return card_view(db, card)
 
 
 @router.put("/ministry-tasks/{ministry_id}/cards/{card_id}")
 def update_card(ministry_id: int, card_id: int, payload: CardUpdate, db: Session = DB, actor=Actor):
     require_view(db, actor, ministry_id)
-    card = card_or_404(db, ministry_id, card_id)
-    if card.version != payload.version:
-        raise HTTPException(409, "This task changed. Reload the board and try again.")
     managing = can_manage(db, actor, ministry_id)
     fields = payload.model_fields_set
     detail_fields = {"title", "description", "assignee_person_id", "due_on"}
     if fields & detail_fields and not managing:
         raise HTTPException(403, "Only an admin or the ministry coordinator can edit this task")
-    previous_column = card.column_id
+    changes = {}
     if payload.column_id is not None:
-        column_or_404(db, ministry_id, payload.column_id)
-        card.column_id = payload.column_id
+        changes["column_id"] = payload.column_id
     if payload.position is not None:
-        card.position = payload.position
-    elif payload.column_id is not None:
-        card.position = next_position(db, payload.column_id)
+        changes["position"] = payload.position
     if managing:
         if payload.title is not None:
-            card.title = clean_title(payload.title)
+            changes["title"] = payload.title
         if "description" in fields:
-            card.description = (payload.description or "").strip()
+            changes["description"] = payload.description
         if "assignee_person_id" in fields:
-            check_assignee(db, ministry_id, payload.assignee_person_id)
-            card.assignee_person_id = payload.assignee_person_id
+            changes["assignee_person_id"] = payload.assignee_person_id
         if "due_on" in fields:
-            card.due_on = payload.due_on
-    card.version += 1
-    from src.app.trello.outbox import enqueue_task_event
-    if card.column_id != previous_column:
-        enqueue_task_event(db, card, "TASK_MOVED")
-    elif payload.position is not None:
-        enqueue_task_event(db, card, "TASK_REORDERED")
-    elif "assignee_person_id" in fields:
-        enqueue_task_event(db, card, "TASK_ASSIGNEES_CHANGED")
-    else:
-        enqueue_task_event(db, card, "TASK_UPDATED")
-    if card.column_id != previous_column:
-        envelope = publish(db, ENTER, entity_id=card.id, actor_id=actor.user_id)
-        envelope.left_column_id = previous_column
-        envelope.entered_column_id = card.column_id
-    db.commit()
-    db.refresh(card)
+            changes["due_on"] = payload.due_on
+    card = update_task(
+        db,
+        ministry_id=ministry_id,
+        card_id=card_id,
+        version=payload.version,
+        changes=changes,
+        actor_id=actor.user_id,
+    )
     return card_view(db, card)
 
 

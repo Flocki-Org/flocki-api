@@ -107,6 +107,89 @@ def delete_webhook(access_token: str, webhook_id: str) -> None:
     _send(access_token, "DELETE", f"/webhooks/{webhook_id}")
 
 
+class UncertainTrelloResult(Exception):
+    """The provider outcome is unknown. Callers must not retry a create."""
+
+
+def get_card(access_token: str, card_id: str) -> dict | None:
+    try:
+        response = requests.get(
+            API + f"/cards/{card_id}",
+            params={"fields": "id,name,desc,due,dueComplete,idList,idBoard,closed,pos,idMembers,dateLastActivity"},
+            headers={"Authorization": "Bearer " + access_token, "Accept": "application/json"},
+            timeout=8,
+            allow_redirects=False,
+        )
+    except requests.RequestException:
+        raise HTTPException(503, "Trello unavailable") from None
+    if response.status_code == 404:
+        return None
+    if response.status_code in {401, 403}:
+        raise HTTPException(409, "Reauthorise Trello")
+    if response.status_code == 429:
+        raise HTTPException(429, "Trello rate limited")
+    if response.status_code >= 400:
+        log.warning("Trello request failed (%s %s)", f"/cards/{card_id}", response.status_code)
+        raise HTTPException(503, "Trello unavailable")
+    try:
+        data = response.json()
+    except ValueError:
+        raise HTTPException(503, "Trello unavailable") from None
+    if not isinstance(data, dict) or not data.get("id"):
+        return None
+    return data
+
+
+def list_list_cards(access_token: str, list_id: str) -> list[dict]:
+    data = _get(access_token, f"/lists/{list_id}/cards", fields="id,pos,idList,closed")
+    if not isinstance(data, list):
+        raise HTTPException(503, "Trello unavailable")
+    return data
+
+
+def create_card(access_token: str, *, list_id: str, name: str, desc: str = "", due: str | None = None,
+                due_complete: bool = False, pos: float | str | None = None) -> dict:
+    payload = {"idList": list_id, "name": name, "desc": desc or "", "dueComplete": bool(due_complete)}
+    if due:
+        payload["due"] = due
+    if pos is not None:
+        payload["pos"] = pos
+    try:
+        response = requests.post(
+            API + "/cards",
+            json=payload,
+            headers={"Authorization": "Bearer " + access_token, "Accept": "application/json"},
+            timeout=8,
+            allow_redirects=False,
+        )
+    except requests.RequestException:
+        raise UncertainTrelloResult("Trello create outcome is unknown") from None
+    if response.status_code >= 500 or response.status_code == 429:
+        raise UncertainTrelloResult("Trello create outcome is unknown")
+    if response.status_code in {401, 403}:
+        raise HTTPException(409, "Reauthorise Trello")
+    if response.status_code >= 400:
+        log.warning("Trello create failed (%s)", response.status_code)
+        raise HTTPException(503, "Trello unavailable")
+    try:
+        data = response.json()
+    except ValueError:
+        raise UncertainTrelloResult("Trello create outcome is unknown") from None
+    if not isinstance(data, dict) or not data.get("id"):
+        raise UncertainTrelloResult("Trello create outcome is unknown")
+    return data
+
+
+def update_card(access_token: str, card_id: str, **fields) -> dict:
+    payload = {key: value for key, value in fields.items() if value is not None or key in {"due", "desc", "name"}}
+    if "dueComplete" in fields:
+        payload["dueComplete"] = bool(fields["dueComplete"])
+    data = _send(access_token, "PUT", f"/cards/{card_id}", payload)
+    if not isinstance(data, dict):
+        raise HTTPException(503, "Trello unavailable")
+    return data
+
+
 def public_board(row: dict) -> dict:
     organization = row.get("organization") if isinstance(row.get("organization"), dict) else {}
     return {

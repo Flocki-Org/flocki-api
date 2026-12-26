@@ -56,7 +56,7 @@ gateway rollout, migrations 063–068, disable rollback, and Render sleep delay
 are in [telegram.md](telegram.md). Live Telegram was not smoke-tested.
 
 Trello OAuth, `FLOCKI_TRELLO_KEY`, confidential-client credentials, and
-migrations 070–072 are in [trello.md](trello.md). Live Trello was not connected.
+migrations 070–073 are in [trello.md](trello.md). Live Trello was not connected.
 
 ## Coverage
 

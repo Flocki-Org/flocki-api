@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from src.app.database import running_on_render
 from src.app.tenancy.context import current_tenant
+from src.app.tenancy.links import tenant_web_origin
 from src.app.tenancy.slugs import normalize_slug
 from src.app.trello.crypto import redact
 
@@ -57,6 +58,29 @@ def redirect_uri() -> str:
         return f"https://{tenant.slug}.flocki.cloud/api/integrations/trello/callback"
     origin = os.getenv("FLOCKI_DEV_API_ORIGIN", "http://127.0.0.1:8000").rstrip("/")
     return f"{origin}/integrations/trello/callback"
+
+
+def settings_return_url(*, code: str | None = None, state: str | None = None, error: str | None = None) -> str:
+    """Church Trello settings URL. Query carries OAuth return values, never tokens."""
+    origin = tenant_web_origin()
+    if not origin:
+        raise HTTPException(400, "Tenant is required")
+    params = []
+    if code:
+        params.append(("code", code))
+    if state:
+        params.append(("state", state))
+    if error:
+        params.append(("error", error))
+    query = urlencode(params)
+    path = f"{origin}/settings/integrations/trello"
+    return f"{path}?{query}" if query else path
+
+
+def browser_oauth_return(accept: str | None, fetch_dest: str | None = None) -> bool:
+    if (fetch_dest or "").lower() == "document":
+        return True
+    return "text/html" in (accept or "").lower()
 
 
 def new_pkce() -> tuple[str, str]:

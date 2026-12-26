@@ -1,4 +1,4 @@
-"""Claim and revalidate task-sync jobs. Phase 3 does not apply sync writes."""
+"""Claim, revalidate, and apply task-sync jobs."""
 from __future__ import annotations
 
 import asyncio
@@ -18,8 +18,10 @@ from src.app.trello.models import (
     TrelloConnection,
     TrelloSyncInbox,
     TrelloSyncOutbox,
+    TrelloTaskMapping,
     TrelloWebhookRegistration,
 )
+from src.app.trello.sync import apply_inbox, apply_outbox
 
 log = logging.getLogger(__name__)
 POLL_SECONDS = 5
@@ -125,10 +127,7 @@ def revalidate_outbox(db: Session, row: TrelloSyncOutbox, at=None) -> str:
         return "held"
     if row.mapping_revision != mapping.mapping_revision:
         row.mapping_revision = mapping.mapping_revision
-    # Phase 3 holds ready jobs until sync writes are enabled. Holding is not a
-    # delivery failure, so it must not consume the retry budget or dead-letter.
-    _hold(row, at, SYNC_HOLD)
-    return "held"
+    return "ready"
 
 
 def revalidate_inbox(db: Session, row: TrelloSyncInbox, at=None) -> str:
@@ -151,8 +150,20 @@ def revalidate_inbox(db: Session, row: TrelloSyncInbox, at=None) -> str:
     if mapping.status == "paused" or connection.status == "paused":
         _hold(row, at, "paused")
         return "held"
-    _hold(row, at, SYNC_HOLD)
-    return "held"
+    return "ready"
+
+
+def _retry_or_dead(row, at, error: str) -> str:
+    if row.attempts >= leases.MAX_ATTEMPTS:
+        _finish(row, at, "dead", error)
+        return "dead"
+    leases.clear_claim(row)
+    row.status = "pending"
+    row.last_error = error
+    row.next_attempt = at + timedelta(seconds=leases.retry_delay(row.attempts, jitter=False))
+    if hasattr(row, "updated_at"):
+        row.updated_at = at
+    return "pending"
 
 
 def process_outbox_one(db: Session, at=None) -> str | None:
@@ -161,8 +172,30 @@ def process_outbox_one(db: Session, at=None) -> str | None:
         return None
     row = db.get(TrelloSyncOutbox, row.id)
     result = revalidate_outbox(db, row, at)
+    if result != "ready":
+        db.commit()
+        return result
+    try:
+        applied = apply_outbox(db, row, at)
+    except Exception as exc:
+        db.rollback()
+        row = db.get(TrelloSyncOutbox, row.id)
+        result = _retry_or_dead(row, at or _now(), type(exc).__name__)
+        db.commit()
+        return result
+    row = db.get(TrelloSyncOutbox, row.id)
+    if applied == "held":
+        mapping_row = db.scalar(select(TrelloTaskMapping).where(
+            TrelloTaskMapping.board_mapping_id == row.board_mapping_id,
+            TrelloTaskMapping.task_id == row.task_id,
+        ))
+        reason = "uncertain_create" if mapping_row is not None and mapping_row.status == "uncertain_create" else "conflict"
+        _hold(row, at or _now(), reason)
+        db.commit()
+        return "held"
+    _finish(row, at or _now(), "done" if applied == "done" else applied)
     db.commit()
-    return result
+    return applied
 
 
 def process_inbox_one(db: Session, at=None) -> str | None:
@@ -171,8 +204,27 @@ def process_inbox_one(db: Session, at=None) -> str | None:
         return None
     row = db.get(TrelloSyncInbox, row.id)
     result = revalidate_inbox(db, row, at)
+    if result != "ready":
+        db.commit()
+        return result
+    registration = db.get(TrelloWebhookRegistration, row.registration_id)
+    mapping = db.get(TrelloBoardMapping, registration.board_mapping_id) if registration is not None else None
+    try:
+        applied = apply_inbox(db, row, mapping, at) if mapping is not None else "ignored"
+    except Exception as exc:
+        db.rollback()
+        row = db.get(TrelloSyncInbox, row.id)
+        result = _retry_or_dead(row, at or _now(), type(exc).__name__)
+        db.commit()
+        return result
+    row = db.get(TrelloSyncInbox, row.id)
+    if applied == "held":
+        _hold(row, at or _now(), "conflict")
+        db.commit()
+        return "held"
+    _finish(row, at or _now(), "done" if applied == "done" else applied)
     db.commit()
-    return result
+    return applied
 
 
 def process_pending(db: Session, limit: int = BATCH) -> int:

@@ -98,3 +98,135 @@ def card_view(db, card):
 def next_position(db, column_id):
     current = db.scalars(select(TaskCard.position).where(TaskCard.column_id == column_id)).all()
     return (max(current) + 1) if current else 0
+
+
+def clean_title(value):
+    title = " ".join((value or "").split())
+    if not title:
+        raise HTTPException(422, "A task needs a title")
+    return title[:160]
+
+
+def check_assignee(db, ministry_id, person_id):
+    if person_id is None:
+        return
+    allowed = {person["id"] for person in board_people(db, ministry_id)}
+    if person_id not in allowed or db.get(Person, person_id) is None:
+        raise HTTPException(422, "Assign someone who belongs to this ministry")
+
+
+def column_or_404(db, ministry_id, column_id):
+    column = db.get(TaskColumn, column_id)
+    if column is None or column.ministry_id != ministry_id:
+        raise HTTPException(404, "Column not found")
+    return column
+
+
+def card_or_404(db, ministry_id, card_id):
+    card = db.get(TaskCard, card_id)
+    if card is None or card.ministry_id != ministry_id:
+        raise HTTPException(404, "Task not found")
+    return card
+
+
+def columns_of(db, ministry_id):
+    return db.scalars(select(TaskColumn).where(TaskColumn.ministry_id == ministry_id).order_by(
+        TaskColumn.position, TaskColumn.id,
+    )).all()
+
+
+def create_task(
+    db,
+    *,
+    ministry_id,
+    title,
+    created_by,
+    description="",
+    assignee_person_id=None,
+    due_on=None,
+    column_id=None,
+    actor_id=None,
+    commit=True,
+):
+    """Create a ministry task through the native board rules."""
+    ministry_or_404(db, ministry_id)
+    ensure_board(db, ministry_id)
+    columns = columns_of(db, ministry_id)
+    column = column_or_404(db, ministry_id, column_id) if column_id else columns[0]
+    check_assignee(db, ministry_id, assignee_person_id)
+    card = TaskCard(
+        ministry_id=ministry_id,
+        column_id=column.id,
+        title=clean_title(title),
+        description=(description or "").strip(),
+        assignee_person_id=assignee_person_id,
+        due_on=due_on,
+        position=next_position(db, column.id),
+        created_by=created_by,
+    )
+    db.add(card)
+    db.flush()
+    from src.app.domain_events.column_rules import ENTER
+    from src.app.domain_events.registry import publish
+    from src.app.trello.outbox import enqueue_task_event
+    enqueue_task_event(db, card, "TASK_CREATED")
+    if actor_id:
+        envelope = publish(db, ENTER, entity_id=card.id, actor_id=actor_id)
+        envelope.entered_column_id = column.id
+    if commit:
+        db.commit()
+        db.refresh(card)
+    return card
+
+
+def update_task(
+    db,
+    *,
+    ministry_id,
+    card_id,
+    version,
+    changes: dict,
+    actor_id=None,
+    commit=True,
+):
+    """Apply a versioned ministry task update. Callers decide which fields are allowed."""
+    card = card_or_404(db, ministry_id, card_id)
+    if card.version != version:
+        raise HTTPException(409, "This task changed. Reload the board and try again.")
+    previous_column = card.column_id
+    if "column_id" in changes and changes["column_id"] is not None:
+        column_or_404(db, ministry_id, changes["column_id"])
+        card.column_id = changes["column_id"]
+    if "position" in changes and changes["position"] is not None:
+        card.position = changes["position"]
+    elif "column_id" in changes and changes["column_id"] is not None:
+        card.position = next_position(db, changes["column_id"])
+    if "title" in changes and changes["title"] is not None:
+        card.title = clean_title(changes["title"])
+    if "description" in changes:
+        card.description = (changes["description"] or "").strip()
+    if "assignee_person_id" in changes:
+        check_assignee(db, ministry_id, changes["assignee_person_id"])
+        card.assignee_person_id = changes["assignee_person_id"]
+    if "due_on" in changes:
+        card.due_on = changes["due_on"]
+    card.version += 1
+    from src.app.domain_events.column_rules import ENTER
+    from src.app.domain_events.registry import publish
+    from src.app.trello.outbox import enqueue_task_event
+    if card.column_id != previous_column:
+        enqueue_task_event(db, card, "TASK_MOVED")
+    elif "position" in changes and changes["position"] is not None:
+        enqueue_task_event(db, card, "TASK_REORDERED")
+    elif "assignee_person_id" in changes:
+        enqueue_task_event(db, card, "TASK_ASSIGNEES_CHANGED")
+    else:
+        enqueue_task_event(db, card, "TASK_UPDATED")
+    if card.column_id != previous_column and actor_id:
+        envelope = publish(db, ENTER, entity_id=card.id, actor_id=actor_id)
+        envelope.left_column_id = previous_column
+        envelope.entered_column_id = card.column_id
+    if commit:
+        db.commit()
+        db.refresh(card)
+    return card

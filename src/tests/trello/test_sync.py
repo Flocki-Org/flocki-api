@@ -185,23 +185,24 @@ def test_disconnected_registration_does_not_mutate_tasks(db):
         assert card.version == 1
 
 
-def test_worker_holds_ready_jobs_without_sync_writes(db):
+def test_unmapped_outbound_create_is_skipped_without_a_default_list(db):
     with tenant_context(CITY):
         connected, ministry, column, created = _mapped_board(db)
         card = _card(db, ministry, column)
         enqueue_task_event(db, card, "TASK_CREATED")
         db.commit()
-        assert worker.process_outbox_one(db) == "held"
+        assert worker.process_outbox_one(db) == "skipped"
         row = db.scalar(select(TrelloSyncOutbox))
-        assert row.status == "held"
-        assert row.last_error == worker.SYNC_HOLD
+        assert row.status == "skipped"
         db.refresh(card)
         assert card.title == "Hymn"
 
 
-def test_held_jobs_are_not_dead_lettered_when_sync_is_disabled(db):
+def test_paused_jobs_are_not_dead_lettered(db):
     with tenant_context(CITY):
-        _connected, ministry, column, _created = _mapped_board(db)
+        connected, ministry, column, created = _mapped_board(db)
+        mapping_row = db.get(TrelloBoardMapping, UUID(created["id"]))
+        mapping_row.status = "paused"
         card = _card(db, ministry, column)
         enqueue_task_event(db, card, "TASK_CREATED")
         db.commit()
@@ -210,7 +211,7 @@ def test_held_jobs_are_not_dead_lettered_when_sync_is_disabled(db):
             assert worker.process_outbox_one(db, at) == "held"
             row = db.scalar(select(TrelloSyncOutbox))
             assert row.status == "held"
-            assert row.last_error == worker.SYNC_HOLD
+            assert row.last_error == "paused"
             at = row.next_attempt
 
 

@@ -55,6 +55,7 @@ def public_mapping(db: Session, row: TrelloBoardMapping) -> dict:
         "trello_board_name": row.trello_board_name,
         "trello_organization_id": row.trello_organization_id,
         "direction": row.direction,
+        "conflict_policy": row.conflict_policy or "manual",
         "mapping_revision": row.mapping_revision,
         "status": row.status,
         "columns": [
@@ -160,9 +161,17 @@ def get_mapping(db: Session, mapping_id) -> dict:
     return public_mapping(db, _mapping(db, mapping_id))
 
 
+CONFLICT_POLICIES = frozenset({"manual", "prefer_flocki", "prefer_trello"})
+
+
 def update_mapping(db: Session, mapping_id, payload: dict) -> dict:
     _reject_demo()
     row = _mapping(db, mapping_id, lock=True)
+    policy = payload.get("conflict_policy")
+    if policy is not None:
+        if policy not in CONFLICT_POLICIES:
+            raise HTTPException(422, "Choose a valid conflict policy")
+        row.conflict_policy = policy
     direction = payload.get("direction")
     if direction is not None:
         if direction not in DIRECTIONS:
