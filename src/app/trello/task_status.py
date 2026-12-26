@@ -101,7 +101,15 @@ def _status_for_card(mapping, maps, card, link, conflicted, pending_tasks, faile
     if link is None:
         if mapping.direction == "import_only" or not in_scope or default_outbound_list(maps, card.column_id) is None:
             return None
-        return {"status": "pending"}
+        if card.id in failed_tasks:
+            return {"status": "failed"}
+        if card.id in pending_tasks or (
+            mapping.status == "importing" and mapping.initial_mode in {"map", "export"}
+        ):
+            return {"status": "pending"}
+        # An eligible but unqueued local task (e.g. skipped during activation)
+        # is not awaiting delivery. Do not leave its badge polling forever.
+        return None
     url = _card_url(link.trello_card_id)
     if link.id in conflicted or link.status == "conflict":
         status = "conflict"
