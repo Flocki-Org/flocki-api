@@ -221,6 +221,70 @@ class EmailMatchSelection(BaseModel):
     proofs: list[str] = Field(min_length=1, max_length=50)
 
 
+class PersonEmailMatchApproval(BaseModel):
+    proof: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def _profile_link_status(db, actor, person_id):
+    """A Person-scoped status, never the full Slack directory or user map."""
+    can_manage = has(db, actor, "integrations.manage")
+    own = getattr(actor, "enabled", False) and getattr(actor, "person_id", None) == person_id
+    check(can_manage or own, "Integration permission required", 403)
+    person = db.scalar(select(Person).where(Person.id == person_id, *live))
+    check(person, "Person unavailable", 404)
+    config = read(db)
+    result = dict(person_id=person_id, can_manage=can_manage, connected=bool(config.get("install")),
+                  workspace=config.get("name"), email_matching=email_matching(config),
+                  has_email=bool(normalized_email(person.email)), state="unlinked", member=None)
+    if not result["connected"]:
+        result["state"] = "not_connected"
+        return result
+    link = read(db, f"person-link:{person_id}")
+    if link.get("install") == config["install"] and link.get("verified"):
+        member = valid_person_member(person, link, config)
+        result.update(state="linked" if member else "review_needed", member=member)
+        return result
+    # A manually verified legacy login link still occupies this Person.
+    accounts = db.scalars(select(User.id).where(User.person_id == person_id)).all()
+    for uid in accounts:
+        legacy = read(db, f"link:{uid}")
+        if legacy.get("install") != config["install"]:
+            continue
+        if legacy.get("verified"):
+            result.update(state="linked", member=legacy.get("member"))
+            return result
+        if legacy.get("expires", 0) > time.time():
+            result["state"] = "pending"
+    return result
+
+
+@router.get("/people/{person_id}")
+def person_slack_status(person_id: int, db=DB, actor=Actor):
+    return _profile_link_status(db, actor, person_id)
+
+
+@router.get("/people/{person_id}/email-match")
+def person_email_match(person_id: int, db=DB, actor=Actor):
+    admin(db, actor)
+    status = _profile_link_status(db, actor, person_id)
+    if status["state"] != "unlinked" or not status["has_email"] or not status["email_matching"]:
+        return {"match": None}
+    config = read(db)
+    local = snapshot_email_directory(db)
+    release_request_session(db)
+    # Keep the full-directory uniqueness check but return only this Person.
+    matches = match_email_directory(config, local, list(slack_members(None, config)))
+    return {"match": next((match for match in matches if match["person_id"] == person_id), None)}
+
+
+@router.post("/people/{person_id}/email-match")
+def approve_person_email_match(person_id: int, data: PersonEmailMatchApproval, db=DB, actor=Actor):
+    admin(db, actor)
+    state = _profile_link_status(db, actor, person_id)
+    check(state["state"] == "unlinked", "This person already has a Slack link or pending verification", 409)
+    return _apply_email_matches(EmailMatchSelection(proofs=[data.proof]), db, actor, person_id=person_id)
+
+
 @router.get("/email-matches")
 def preview_email_matches(db=DB, actor=Actor):
     admin(db, actor)
@@ -233,6 +297,10 @@ def preview_email_matches(db=DB, actor=Actor):
 
 @router.post("/email-matches")
 def apply_email_matches(data: EmailMatchSelection, db=DB, actor=Actor):
+    return _apply_email_matches(data, db, actor)
+
+
+def _apply_email_matches(data, db, actor, *, person_id=None):
     admin(db, actor)
     c = read(db)
     check(c and email_matching(c), "Reconnect Slack to approve email matching", 409)
@@ -242,6 +310,14 @@ def apply_email_matches(data: EmailMatchSelection, db=DB, actor=Actor):
     directory = list(slack_members(None, expected))
     db = reopen_request_session(bind)
     try:
+        if person_id is not None:
+            # The review may take time. Re-authorize the actor in the fresh,
+            # tenant-scoped session before approving a profile-specific match.
+            from src.app.access.service import lock_access_changes
+            lock_access_changes(db)
+            fresh_actor = db.get(User, actor_id)
+            check(fresh_actor and fresh_actor.enabled, "Integration permission required", 403)
+            admin(db, fresh_actor)
         c = read(db, lock=True)
         check(c and email_matching(c) and all(c.get(k) == expected.get(k)
               for k in ("install", "team", "bot", "token")),
@@ -249,7 +325,7 @@ def apply_email_matches(data: EmailMatchSelection, db=DB, actor=Actor):
         # Re-read local identities and occupied links under the installation lock
         # after network I/O; never apply a proof against a stale local snapshot.
         current = {m["proof"]: m for m in match_email_directory(c, snapshot_email_directory(db), directory)}
-        check(len(set(data.proofs)) == len(data.proofs) and all(p in current for p in data.proofs),
+        check(len(set(data.proofs)) == len(data.proofs) and all(p in current and (person_id is None or current[p]["person_id"] == person_id) for p in data.proofs),
               "Matches changed. Reload and review them again.", 409)
         for proof in data.proofs:
             m = current[proof]
