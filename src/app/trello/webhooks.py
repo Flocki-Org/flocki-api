@@ -7,7 +7,8 @@ import hmac
 import json
 import logging
 import os
-from uuid import UUID
+import re
+import secrets
 
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
@@ -23,6 +24,10 @@ from src.app.trello.oauth import _setting
 log = logging.getLogger(__name__)
 MAX_WEBHOOK_BYTES = 256 * 1024
 LIVE_REGISTRATION = frozenset({"pending", "active"})
+_REGISTRATION_ID = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
 
 
 def webhook_origin() -> str:
@@ -42,7 +47,21 @@ def webhook_url(registration_id) -> str:
     return f"{webhook_origin()}/webhooks/trello/{registration_id}"
 
 
+def new_registration_id() -> str:
+    """Return an opaque registration id without constructing a UUID object."""
+    hex_id = secrets.token_hex(16)
+    return f"{hex_id[:8]}-{hex_id[8:12]}-{hex_id[12:16]}-{hex_id[16:20]}-{hex_id[20:]}"
+
+
+def parse_registration_id(value) -> str | None:
+    text = str(value or "")
+    if not _REGISTRATION_ID.fullmatch(text):
+        return None
+    return text.lower()
+
+
 def sign_webhook(body: bytes, callback_url: str, secret: str | None = None) -> str:
+    # Trello signs HMAC-SHA1 over the raw body plus the exact registered callback URL.
     key = (secret if secret is not None else _setting("CLIENT_SECRET")).encode()
     digest = hmac.new(key, body + callback_url.encode(), hashlib.sha1).digest()
     return base64.b64encode(digest).decode()
@@ -54,9 +73,8 @@ def signatures_match(provided: str, body: bytes, callback_url: str) -> bool:
 
 
 def lookup_registration(registration_id: str) -> dict | None:
-    try:
-        key = UUID(str(registration_id))
-    except (TypeError, ValueError):
+    key = parse_registration_id(registration_id)
+    if key is None:
         return None
     db = SessionLocal()
     try:

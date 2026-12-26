@@ -134,10 +134,8 @@ class TenantGatewayMiddleware:
         # required when the webhook is created; POST carries the signed action.
         if method in {"HEAD", "POST"} and path.startswith("/webhooks/trello/"):
             registration_id = path[len("/webhooks/trello/"):]
-            try:
-                from uuid import UUID
-                UUID(registration_id)
-            except ValueError:
+            from src.app.trello.webhooks import parse_registration_id
+            if parse_registration_id(registration_id) is None:
                 await _send(send, 404, b'{"detail":"Not found"}')
                 return
             token = set_tenant(None)

@@ -9,7 +9,7 @@ from src.app.database import SessionLocal
 from src.app.tenancy.context import citychurch_context
 from src.app.tenancy.session import bind_request_session
 from src.app.trello.models import TrelloSyncInbox, TrelloWebhookRegistration
-from src.app.trello.webhooks import sign_webhook
+from src.app.trello.webhooks import new_registration_id, sign_webhook
 
 client = TestClient(app)
 SECRET = "trello-webhook-secret"
@@ -42,7 +42,7 @@ def test_task_sync_status_requires_sign_in(initialized_app_database):
 
 
 def _seed_registration(*, status="active"):
-    registration_id = uuid4()
+    registration_id = new_registration_id()
     callback = f"http://127.0.0.1:8000/webhooks/trello/{registration_id}"
     db = SessionLocal()
     try:
@@ -126,7 +126,7 @@ def test_production_webhook_requires_registry_tenant_match(monkeypatch):
     monkeypatch.setenv("RENDER", "true")
     monkeypatch.setenv("FLOCKI_GATEWAY_SECRET", secret)
     monkeypatch.setenv("FLOCKI_TRELLO_CLIENT_SECRET", SECRET)
-    key = uuid4()
+    key = "12345678-1234-1234-1234-123456789abc"
     callback = f"https://citychurch.flocki.cloud/api/webhooks/trello/{key}"
     monkeypatch.setattr(webhooks, "lookup_registration", lambda _: {
         "id": key,

@@ -172,7 +172,7 @@ def test_disconnected_registration_does_not_mutate_tasks(db):
         card = _card(db, ministry, column)
         db.commit()
         registration = TrelloWebhookRegistration(
-            tenant_id=CITY.id, connection_id=UUID(connected["id"]), board_mapping_id=UUID(created["id"]),
+            id=uuid4(), tenant_id=CITY.id, connection_id=UUID(connected["id"]), board_mapping_id=UUID(created["id"]),
             trello_board_id=BOARD, callback_url="https://flocki.test/webhooks/trello/x", status="disconnected",
         )
         db.add(registration)

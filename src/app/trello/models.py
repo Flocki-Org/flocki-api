@@ -157,7 +157,7 @@ class TrelloWebhookRegistration(Base):
 
     __tablename__ = "trello_webhook_registrations"
 
-    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True)
     tenant_id = Column(Uuid(as_uuid=True), nullable=False, index=True)
     connection_id = Column(Uuid(as_uuid=True), nullable=False, index=True)
     board_mapping_id = Column(Uuid(as_uuid=True), nullable=False, index=True)

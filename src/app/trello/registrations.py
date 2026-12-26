@@ -1,8 +1,6 @@
 """Board webhook registration. HTTP to Trello happens after the local commit."""
 from __future__ import annotations
 
-from uuid import uuid4
-
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -12,7 +10,7 @@ from src.app.trello import client
 from src.app.trello.mapping import _mapping, _require_live_connection
 from src.app.trello.models import TrelloWebhookRegistration
 from src.app.trello.service import _reject_demo, access_token_for
-from src.app.trello.webhooks import webhook_url
+from src.app.trello.webhooks import new_registration_id, webhook_url
 
 
 def public_registration(row: TrelloWebhookRegistration | None) -> dict:
@@ -43,7 +41,7 @@ def register_webhook(db: Session, mapping_id) -> dict:
         return public_registration(existing)
     tenant = require_tenant()
     row = existing or TrelloWebhookRegistration(
-        id=uuid4(),
+        id=new_registration_id(),
         tenant_id=tenant.id,
         connection_id=connection.id,
         board_mapping_id=mapping.id,
