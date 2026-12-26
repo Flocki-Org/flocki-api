@@ -188,6 +188,8 @@ def test_disconnected_registration_does_not_mutate_tasks(db):
 def test_unmapped_outbound_create_is_skipped_without_a_default_list(db):
     with tenant_context(CITY):
         connected, ministry, column, created = _mapped_board(db)
+        mapping_row = db.get(TrelloBoardMapping, UUID(created["id"]))
+        mapping_row.status = "active"
         card = _card(db, ministry, column)
         enqueue_task_event(db, card, "TASK_CREATED")
         db.commit()

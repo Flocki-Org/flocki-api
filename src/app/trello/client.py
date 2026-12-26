@@ -147,6 +147,35 @@ def list_list_cards(access_token: str, list_id: str) -> list[dict]:
     return data
 
 
+CARD_FIELDS = "id,name,desc,due,dueComplete,idList,idBoard,closed,pos,idMembers,dateLastActivity"
+
+
+def list_board_cards(access_token: str, board_id: str) -> list[dict]:
+    """Return every card, including archived. A failed page raises; callers must not treat that as deletion."""
+    cards = []
+    before = None
+    seen = set()
+    for _ in range(50):
+        params = {"fields": CARD_FIELDS, "filter": "all", "limit": 100}
+        if before:
+            params["before"] = before
+        page = _get(access_token, f"/boards/{board_id}/cards", **params)
+        if not isinstance(page, list):
+            raise HTTPException(503, "Trello unavailable")
+        fresh = [item for item in page if item.get("id") and item["id"] not in seen]
+        if not fresh:
+            return cards
+        for item in fresh:
+            seen.add(item["id"])
+            cards.append(item)
+        if len(page) < 100:
+            return cards
+        before = page[-1].get("id")
+        if not before:
+            raise HTTPException(503, "Trello unavailable")
+    raise HTTPException(503, "Trello card list is incomplete")
+
+
 def create_card(access_token: str, *, list_id: str, name: str, desc: str = "", due: str | None = None,
                 due_complete: bool = False, pos: float | str | None = None) -> dict:
     payload = {"idList": list_id, "name": name, "desc": desc or "", "dueComplete": bool(due_complete)}

@@ -4,7 +4,7 @@ This is the API half of Trello setup. The web UI is a separate change. Live Trel
 
 Each church authorises a church-controlled Trello account through a confidential OAuth 2.0 client with PKCE. Demo workspaces cannot start, complete, refresh, pause, revoke, or disconnect Trello.
 
-Phase 1 covers connection states, callback state, encrypted tokens, refresh, reauthorisation, revocation, and disconnect. Phase 2 adds board and column mappings. Phase 3 adds the transactional task-sync outbox, durable webhook inbox, and workers. Phase 4 applies core bidirectional sync and field conflicts. Phase 5 adds confirmed people mappings, append-only comments, and column notification behaviour.
+Phase 1 covers connection states, callback state, encrypted tokens, refresh, reauthorisation, revocation, and disconnect. Phase 2 adds board and column mappings. Phase 3 adds the transactional task-sync outbox, durable webhook inbox, and workers. Phase 4 applies core bidirectional sync and field conflicts. Phase 5 adds confirmed people mappings, append-only comments, and column notification behaviour. Phase 6 adds initial import preview, activation, checkpoints, and ongoing reconciliation.
 
 ## Server configuration
 
@@ -89,6 +89,22 @@ Comments are append-only. Local comments are posted as the connected Trello acco
 Genuine incoming column changes use the existing `ministry_task.column_entered` Notification Rules. Replaying an already applied change does not publish a second event. Bulk import can suppress those notifications. Task sync does not send email, Slack, or Telegram.
 
 - `GET/PUT /integrations/task-sync/boards/{id}/members` lists or replaces confirmed person-to-member mappings.
+
+## Initial import and reconciliation
+
+Revision `075_trello_phase6` adds tenant-owned `trello_sync_runs`, plus activation cutoff, historical card IDs, excluded card IDs, and last reconciliation timestamps on board mappings.
+
+Preview lists planned creations, updates, title-duplicate candidates, exclusions, and privacy implications. Title matches are never linked automatically. An administrator can link by ID, keep both, exclude, and choose the initial baseline. Activation rebuilds the preview and returns `409` if the fingerprint or mapping revision changed.
+
+Activation registers the board webhook first, sets the mapping to `importing`, and returns a pollable job. Inbox and outbox jobs stay buffered until import finishes. The worker snapshots cards, applies decisions, checkpoints each card and task, replays buffered events, reconciles, then marks the mapping `active`. A failed import stays `importing` and resumes from the checkpoint without creating duplicates.
+
+New-only mode stores the activation cutoff and historical card IDs. Later reconciliation and webhooks do not import those historical cards. Incremental reconciliation is due every 15 minutes and full reconciliation every 24 hours. A partial fetch, permission loss, or provider failure leaves mappings unchanged. A complete fetch that omits a card is recorded as missing and is not treated as deletion. Archive, restore, delete, and labels stay unsynced.
+
+- `POST /integrations/task-sync/boards/{id}/preview` builds a preview and stores a completed preview job.
+- `POST /integrations/task-sync/boards/{id}/activate` revalidates the preview and returns `202` with a job.
+- `POST /integrations/task-sync/boards/{id}/reconcile` queues incremental or full reconciliation and returns `202`.
+- `GET /integrations/task-sync/jobs/{id}` returns job status and progress.
+- `POST /integrations/task-sync/boards/{id}/pause` and `/resume` pause or resume an active mapping.
 
 An uncertain card create is paused for manual resolution. The worker does not write a visible marker on the card and does not retry that create.
 

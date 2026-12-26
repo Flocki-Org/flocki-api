@@ -12,7 +12,7 @@ from src.app.database import get_db, running_on_render
 from src.app.people_flows.service import has
 from src.app.sermons.access import get_sermon_actor
 from src.app.tenancy.gateway import TENANT_HEADER
-from src.app.trello import mapping, oauth, people, registrations, service, sync, webhooks, worker
+from src.app.trello import initial, mapping, oauth, people, registrations, service, sync, webhooks, worker
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["Trello"])
@@ -136,6 +136,28 @@ class MemberMappingsInput(BaseModel):
     mappings: list[MemberMappingItem] = Field(default_factory=list, max_length=200)
 
 
+class PreviewDecision(BaseModel):
+    trello_card_id: str | None = None
+    local_task_id: int | None = None
+    action: str
+    baseline: str | None = None
+
+
+class PreviewInput(BaseModel):
+    mode: str = "map"
+    baseline: str | None = None
+    decisions: list[PreviewDecision] = Field(default_factory=list, max_length=500)
+
+
+class ActivateInput(BaseModel):
+    preview_id: str
+    mapping_revision: int | None = None
+
+
+class ReconcileInput(BaseModel):
+    full: bool = False
+
+
 @router.get("/integrations/trello/connections/{connection_id}/boards")
 def connection_boards(connection_id: str, db=DB, actor=Actor):
     _manage(db, actor)
@@ -224,6 +246,42 @@ def list_board_conflicts(mapping_id: str, db=DB, actor=Actor):
 def resolve_board_conflict(conflict_id: str, data: ConflictResolveInput, db=DB, actor=Actor):
     _manage(db, actor)
     return sync.resolve_conflict(db, actor, conflict_id, data.choice)
+
+
+@router.post("/integrations/task-sync/boards/{mapping_id}/preview")
+def preview_board_mapping(mapping_id: str, data: PreviewInput, db=DB, actor=Actor):
+    _manage(db, actor)
+    return initial.preview_mapping(db, actor, mapping_id, data.model_dump())
+
+
+@router.post("/integrations/task-sync/boards/{mapping_id}/activate", status_code=202)
+def activate_board_mapping(mapping_id: str, data: ActivateInput, db=DB, actor=Actor):
+    _manage(db, actor)
+    return initial.activate_mapping(db, actor, mapping_id, data.model_dump())
+
+
+@router.post("/integrations/task-sync/boards/{mapping_id}/reconcile", status_code=202)
+def reconcile_board_mapping(mapping_id: str, data: ReconcileInput | None = None, db=DB, actor=Actor):
+    _manage(db, actor)
+    return initial.request_reconcile(db, actor, mapping_id, (data.model_dump() if data is not None else {}))
+
+
+@router.post("/integrations/task-sync/boards/{mapping_id}/pause")
+def pause_board_mapping(mapping_id: str, db=DB, actor=Actor):
+    _manage(db, actor)
+    return initial.pause_mapping(db, mapping_id)
+
+
+@router.post("/integrations/task-sync/boards/{mapping_id}/resume")
+def resume_board_mapping(mapping_id: str, db=DB, actor=Actor):
+    _manage(db, actor)
+    return initial.resume_mapping(db, mapping_id)
+
+
+@router.get("/integrations/task-sync/jobs/{job_id}")
+def read_sync_job(job_id: str, db=DB, actor=Actor):
+    _manage(db, actor)
+    return initial.get_job(db, job_id)
 
 
 def _webhook_registration(registration_id: str, request: Request) -> dict:

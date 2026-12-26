@@ -1,0 +1,2 @@
+-- Phase 6 import runs, activation cutoff, excluded cards, and reconciliation timestamps.
+-- create_all installs trello_sync_runs. Missing mapping columns are added by schema_updates.

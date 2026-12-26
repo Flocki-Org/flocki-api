@@ -13,6 +13,7 @@ from src.app.domain_events import outbox as leases
 from src.app.tenancy.context import TenantContext, tenant_context
 from src.app.tenancy.models import Tenant
 from src.app.tenancy.session import bind_registry_session, bind_request_session
+from src.app.trello.initial import claim_run, enqueue_due_reconcile, process_run
 from src.app.trello.models import (
     TrelloBoardMapping,
     TrelloCommentMapping,
@@ -126,6 +127,9 @@ def revalidate_outbox(db: Session, row: TrelloSyncOutbox, at=None) -> str:
     if mapping.status == "paused" or connection.status == "paused":
         _hold(row, at, "paused")
         return "held"
+    if mapping.status != "active":
+        _hold(row, at, "not_active")
+        return "held"
     if row.mapping_revision != mapping.mapping_revision:
         row.mapping_revision = mapping.mapping_revision
     return "ready"
@@ -150,6 +154,9 @@ def revalidate_inbox(db: Session, row: TrelloSyncInbox, at=None) -> str:
         return "ignored"
     if mapping.status == "paused" or connection.status == "paused":
         _hold(row, at, "paused")
+        return "held"
+    if mapping.status != "active":
+        _hold(row, at, "importing" if mapping.status == "importing" else "not_active")
         return "held"
     return "ready"
 
@@ -236,10 +243,18 @@ def process_inbox_one(db: Session, at=None) -> str | None:
     return applied
 
 
+def process_run_one(db: Session, at=None) -> str | None:
+    row = claim_run(db, at)
+    if row is None:
+        return None
+    return process_run(db, row, at)
+
+
 def process_pending(db: Session, limit: int = BATCH) -> int:
     processed = 0
+    enqueue_due_reconcile(db)
     for _ in range(limit):
-        if process_inbox_one(db) is None and process_outbox_one(db) is None:
+        if process_run_one(db) is None and process_inbox_one(db) is None and process_outbox_one(db) is None:
             break
         processed += 1
     return processed

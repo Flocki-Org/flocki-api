@@ -129,6 +129,10 @@ def _ready_board(db):
             {"trello_list_id": "list-done", "local_column_id": done.id, "inbound_enabled": True, "outbound_enabled": True, "default_outbound": True},
         ],
     })
+    from src.app.trello.models import TrelloBoardMapping
+    row = db.get(TrelloBoardMapping, UUID(created["id"]))
+    row.status = "active"
+    db.commit()
     return ministry, todo, doing, done, created
 
 

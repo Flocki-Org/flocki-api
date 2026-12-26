@@ -93,6 +93,12 @@ class TrelloBoardMapping(Base):
     conflict_policy = Column(String(16), nullable=False, default="manual")
     mapping_revision = Column(Integer, nullable=False, default=1)
     status = Column(String(16), nullable=False, default="draft")
+    initial_mode = Column(String(16))
+    activation_cutoff = Column(DateTime)
+    historical_card_ids = Column(JSON, nullable=False, default=list)
+    excluded_card_ids = Column(JSON, nullable=False, default=list)
+    last_incremental_at = Column(DateTime)
+    last_full_at = Column(DateTime)
     created_by = Column(Integer)
     created_at = Column(DateTime, nullable=False, default=_utcnow)
     updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
@@ -317,6 +323,32 @@ class TrelloMemberMapping(Base):
     __table_args__ = (
         Index("ux_trello_member_mappings_person", "tenant_id", "board_mapping_id", "person_id", unique=True),
         Index("ux_trello_member_mappings_member", "tenant_id", "board_mapping_id", "trello_member_id", unique=True),
+    )
+
+
+class TrelloSyncRun(Base):
+    """Resumable preview, import, and reconciliation job with pollable progress."""
+
+    __tablename__ = "trello_sync_runs"
+
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    board_mapping_id = Column(Uuid(as_uuid=True), ForeignKey("trello_board_mappings.id"), nullable=False, index=True)
+    kind = Column(String(32), nullable=False)
+    mode = Column(String(16))
+    status = Column(String(16), nullable=False, default="pending")
+    mapping_revision = Column(Integer, nullable=False, default=1)
+    preview_fingerprint = Column(String(64))
+    decisions = Column(JSON, nullable=False, default=dict)
+    preview = Column(JSON, nullable=False, default=dict)
+    checkpoint = Column(JSON, nullable=False, default=dict)
+    progress = Column(JSON, nullable=False, default=dict)
+    last_error = Column(String(180))
+    created_by = Column(Integer)
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+    updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
+
+    __table_args__ = (
+        Index("ix_trello_sync_runs_mapping_status", "board_mapping_id", "status", "id"),
     )
 
 

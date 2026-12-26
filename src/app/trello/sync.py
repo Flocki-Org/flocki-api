@@ -365,6 +365,12 @@ def apply_inbox(db: Session, row, mapping: TrelloBoardMapping, at=None) -> str:
     if remote.get("idBoard") and remote.get("idBoard") != mapping.trello_board_id:
         return "ignored"
     link = _task_mapping(db, mapping.id, card_id=card_id)
+    historical = set(mapping.historical_card_ids or [])
+    excluded = set(mapping.excluded_card_ids or [])
+    if link is None and card_id in excluded:
+        return "ignored"
+    if mapping.initial_mode == "new_only" and card_id in historical and link is None:
+        return "ignored"
     if action == "commentCard":
         if link is None:
             created = _inbound_create(db, mapping, remote, maps, at)

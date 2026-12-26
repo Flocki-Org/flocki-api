@@ -17,7 +17,7 @@ from src.app.trello.models import TrelloBoardMapping, TrelloBoardRegistry, Trell
 from src.app.trello.service import _connection, _reject_demo, access_token_for
 
 DIRECTIONS = frozenset({"bidirectional", "import_only", "export_only"})
-ACTIVE_MAPPING = frozenset({"draft", "active", "paused"})
+ACTIVE_MAPPING = frozenset({"draft", "importing", "active", "paused"})
 TOKEN_STATES = frozenset({"connected", "degraded", "paused"})
 
 
@@ -58,6 +58,8 @@ def public_mapping(db: Session, row: TrelloBoardMapping) -> dict:
         "conflict_policy": row.conflict_policy or "manual",
         "mapping_revision": row.mapping_revision,
         "status": row.status,
+        "initial_mode": row.initial_mode,
+        "activation_cutoff": row.activation_cutoff.isoformat() if row.activation_cutoff else None,
         "columns": [
             {
                 "id": item.id,
@@ -144,6 +146,8 @@ def create_mapping(db: Session, actor, payload: dict) -> dict:
         direction=direction,
         mapping_revision=1,
         status="draft",
+        historical_card_ids=[],
+        excluded_card_ids=[],
         created_by=getattr(actor, "id", None),
     )
     db.add(row)
