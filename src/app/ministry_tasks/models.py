@@ -27,6 +27,8 @@ class TaskCard(Base):
     version = Column(Integer, nullable=False, default=1)
     created_by = Column(Integer, nullable=False)
     created_at = Column(DateTime, default=now, nullable=False)
+    # Legacy rows remain unknown until the next genuine movement.
+    column_entered_at = Column(DateTime)
     updated_at = Column(DateTime, default=now, onupdate=now, nullable=False)
     __table_args__ = (Index("ix_ministry_tasks_board", "ministry_id", "column_id", "position", "id"),)
 

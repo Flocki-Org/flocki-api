@@ -50,6 +50,14 @@ def test_demo_seed_is_transactional_and_tenant_scoped(initialized_app_database):
                                     (EventOccurrence,10),(DutyAssignment,50),(TaskCard,40),
                                     (Run,6),(Sermon,5),(Song,8),(Website,1)]:
                     assert db.scalar(select(func.count()).select_from(cls))>=minimum, cls.__name__
+                # New fictional demos have examples that exercise reports:
+                # unknown legacy tenure, a known stuck task and an old run.
+                tasks=list(db.scalars(select(TaskCard)))
+                assert any(t.column_entered_at is None for t in tasks)
+                assert any(t.column_entered_at is not None and
+                           (t.updated_at-t.column_entered_at).days>=14 for t in tasks)
+                runs=list(db.scalars(select(Run)))
+                assert any((datetime.utcnow()-r.entered).days>=14 for r in runs)
                 series_rows = list(db.scalars(select(EventSeries)))
                 assert len(series_rows) == 8
                 assert sum(series.frequency == "weekly" for series in series_rows) == 5

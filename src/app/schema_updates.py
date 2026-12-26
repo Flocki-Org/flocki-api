@@ -100,6 +100,9 @@ REVISIONS = (
     "075_trello_phase6",
     "076_trello_phase7",
     "077_trello_worker_claims",
+    "078_reporting_foundation",
+    "079_reporting_attendance",
+    "080_reporting_first_visits",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -214,6 +217,9 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
         if any(revision in pending for revision in ("070_trello_auth", "071_trello_mappings", "072_trello_sync", "073_trello_phase4", "074_trello_phase5", "075_trello_phase6", "076_trello_phase7")) and connection.dialect.name == "postgresql":
             from src.app.tenancy.migrate import apply_trello_isolation
             apply_trello_isolation(connection)
+        if any(r in pending for r in ("078_reporting_foundation", "079_reporting_attendance")) and connection.dialect.name == "postgresql":
+            from src.app.tenancy.migrate import apply_reporting_isolation
+            apply_reporting_isolation(connection)
         if renamed and connection.dialect.name == "postgresql":
             _legacy_ministry_views(connection, renamed)
         for revision in pending:
@@ -289,18 +295,12 @@ def _apply_sql_file(connection: Connection, path: Path) -> None:
 
 
 def _statements(script: str) -> list[str]:
-    statements = []
-    for chunk in script.split(";"):
-        lines = []
-        for line in chunk.splitlines():
-            stripped = line.strip()
-            if stripped.startswith("--"):
-                continue
-            lines.append(line)
-        statement = "\n".join(lines).strip()
-        if statement:
-            statements.append(statement)
-    return statements
+    # Strip full-line migration comments before splitting on semicolons.
+    # Otherwise prose after a semicolon in a comment becomes executable SQL.
+    sql = "\n".join(
+        line for line in script.splitlines() if not line.lstrip().startswith("--")
+    )
+    return [statement for chunk in sql.split(";") if (statement := chunk.strip())]
 
 
 def _sync_missing_columns(connection: Connection) -> None:

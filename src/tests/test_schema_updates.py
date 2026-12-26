@@ -2,7 +2,7 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.pool import StaticPool
 
 from src.app.model_registry import import_all_models
-from src.app.schema_updates import REVISIONS, apply_schema_updates
+from src.app.schema_updates import REVISIONS, SQL_DIR, _statements, apply_schema_updates
 
 
 def _engine():
@@ -21,6 +21,27 @@ def _people_columns(engine):
 def _versions(engine):
     with engine.connect() as connection:
         return connection.execute(text("SELECT version FROM schema_migrations ORDER BY version")).scalars().all()
+
+
+def test_migration_comments_are_removed_before_statement_splitting():
+    script = """-- A migration comment; neither fragment is SQL.
+        SELECT 1;
+        -- Another comment; still not SQL.
+        SELECT 2;
+    """
+    assert _statements(script) == ["SELECT 1", "SELECT 2"]
+
+
+def test_reporting_migration_sql_statements():
+    # Revision 079 is metadata-only. Its comment must not produce a statement.
+    assert _statements((SQL_DIR / "079_reporting_attendance.sql").read_text()) == []
+    assert _statements((SQL_DIR / "078_reporting_foundation.sql").read_text()) == [
+        "ALTER TABLE ministry_tasks ADD COLUMN IF NOT EXISTS column_entered_at TIMESTAMP",
+    ]
+    assert _statements((SQL_DIR / "080_reporting_first_visits.sql").read_text()) == [
+        "ALTER TABLE report_attendance_meetings ADD COLUMN IF NOT EXISTS projection_revision INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE report_attendance_marks ADD COLUMN IF NOT EXISTS first_visit BOOLEAN NOT NULL DEFAULT FALSE",
+    ]
 
 
 def test_column_sync_preserves_existing_rows_and_transaction_rolls_back():
