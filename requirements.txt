@@ -23,6 +23,7 @@ certifi==2026.10.23
     #   httpcore
     #   httpx
     #   requests
+    #   sentry-sdk
 cffi==2.1.1
     # via cryptography
 charset-normalizer==3.5.2
@@ -141,6 +142,8 @@ requests==2.34.2
     # via google-auth
 s3transfer==0.19.3
     # via boto3
+sentry-sdk==3.1.0
+    # via -r requirements.in
 six==1.17.0
     # via python-dateutil
 sqlalchemy[asyncio]==2.1.8
@@ -166,5 +169,6 @@ urllib3==2.8.0
     # via
     #   botocore
     #   requests
+    #   sentry-sdk
 uvicorn==0.54.0
     # via -r requirements.in

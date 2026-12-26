@@ -25,3 +25,5 @@ pypdf
 reportlab
 
 pillow
+
+sentry-sdk
