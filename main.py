@@ -192,6 +192,9 @@ app.include_router(slack_router)
 from src.app.telegram.router import router as telegram_router, webhook_router as telegram_webhook_router
 app.include_router(telegram_router)
 app.include_router(telegram_webhook_router)
+from src.app.trello.router import router as trello_router, callback_router as trello_callback_router
+app.include_router(trello_router)
+app.include_router(trello_callback_router)
 from src.app.domain_events.router import router as domain_notification_router
 app.include_router(domain_notification_router)
 from src.app.domain_events.access_requests import router as domain_access_requests_router

@@ -135,6 +135,8 @@ TENANT_TABLES = frozenset({
     "slack_delivery",
     "telegram_config",
     "telegram_updates",
+    "trello_oauth_states",
+    "trello_connections",
     "telegram_person_links",
     "telegram_challenges",
     "telegram_group_maps",

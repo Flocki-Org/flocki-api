@@ -173,6 +173,7 @@ class TenantGatewayMiddleware:
         if tenant.is_demo and (
             path.startswith("/integrations/slack") and (method != "GET" or path != "/integrations/slack")
             or path.startswith("/integrations/telegram") and (method != "GET" or path != "/integrations/telegram")
+            or path.startswith("/integrations/trello") and (method != "GET" or path != "/integrations/trello")
             or method == "POST" and path == "/notification-rules/templates/test"
         ):
             await _send(send, 409, b'{"detail":"External integrations are disabled in demo workspaces"}')

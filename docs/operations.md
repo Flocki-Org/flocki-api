@@ -55,6 +55,9 @@ Telegram setup, `FLOCKI_TELEGRAM_KEY`, webhook registration, tenant-specific
 gateway rollout, migrations 063–068, disable rollback, and Render sleep delay
 are in [telegram.md](telegram.md). Live Telegram was not smoke-tested.
 
+Trello OAuth, `FLOCKI_TRELLO_KEY`, confidential-client credentials, and
+migration 070 are in [trello.md](trello.md). Live Trello was not connected.
+
 ## Coverage
 
 ```sh

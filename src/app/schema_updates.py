@@ -92,6 +92,7 @@ REVISIONS = (
     "067_telegram_roster_callbacks",
     "068_telegram_review_fixes",
     "069_people_custom_field_tabs",
+    "070_trello_auth",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"
@@ -203,6 +204,9 @@ def apply_schema_updates(bound_engine: Engine | None = None) -> None:
         if "069_people_custom_field_tabs" in pending and connection.dialect.name == "postgresql":
             from src.app.tenancy.migrate import apply_custom_field_tab_isolation
             apply_custom_field_tab_isolation(connection)
+        if "070_trello_auth" in pending and connection.dialect.name == "postgresql":
+            from src.app.tenancy.migrate import apply_trello_isolation
+            apply_trello_isolation(connection)
         if renamed and connection.dialect.name == "postgresql":
             _legacy_ministry_views(connection, renamed)
         for revision in pending:

@@ -70,6 +70,7 @@ def apply_tenant_isolation(connection: Connection) -> None:
         _migrate_local_media(connection)
         _postgres_roles_and_rls(connection, tables)
         apply_telegram_isolation(connection)
+        apply_trello_isolation(connection)
     elif dialect == "sqlite":
         _sqlite_backfill(connection, tables, citychurch)
 
@@ -758,6 +759,22 @@ def repair_composite_tenant_foreign_keys(connection: Connection) -> None:
     if connection.dialect.name != "postgresql":
         return
     _composite_foreign_keys(connection, _tenant_tables(connection))
+
+
+def apply_trello_isolation(connection: Connection) -> None:
+    """Install RLS for Trello tenant tables without re-running full tenant isolation."""
+    if connection.dialect.name != "postgresql":
+        return
+    tables = [item for item in _tenant_tables(connection) if item[1] in {
+        "trello_oauth_states", "trello_connections",
+    }]
+    if tables:
+        for schema, table in tables:
+            _add_tenant_column(connection, schema, table, CITYCHURCH_ID)
+        _postgres_constraints(connection, tables)
+        _install_telegram_tenant_rls(connection, tables)
+    _repair_tenant_role_grants(connection)
+    _repair_tenant_policies(connection)
 
 
 def apply_custom_field_tab_isolation(connection: Connection) -> None:
