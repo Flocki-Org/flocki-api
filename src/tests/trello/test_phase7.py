@@ -441,3 +441,17 @@ def test_successful_new_move_retires_older_held_snapshot_and_keeps_comments(db):
         older.last_error = "outside_scope"
         db.commit()
         assert card_view(db, card)["trello"]["status"] == "pending"
+
+
+def test_eligible_unlinked_task_without_delivery_job_is_not_pending(db):
+    with tenant_context(CITY):
+        ministry, todo, _created = _ready_board(db)
+        card = _native_card(db, ministry, todo)
+        assert "trello" not in card_view(db, card)
+        job = enqueue_task_event(db, card, "TASK_UPDATED")
+        db.commit()
+        assert card_view(db, card)["trello"]["status"] == "pending"
+        job.status = "dead"
+        job.last_error = "TimeoutError"
+        db.commit()
+        assert card_view(db, card)["trello"]["status"] == "failed"
