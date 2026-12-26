@@ -63,3 +63,25 @@ Step entry matches enrolment and advancement. Step completion matches the step l
 The central rules list and the ministry tasks board edit the same rule IDs. Creating a task publishes column entry for the starting column. Moving a task publishes one event that records the column left and the column entered. A save that leaves the column unchanged publishes nothing. Managing a column rule requires ministry task management for that board. Church-wide notification managers can also edit those rules. Recipients are people or groups. A recipient who can open the board sees the task title and a link to the board.
 
 Deploy the API first, then refresh web clients. Startup applies revision 045 and seeds the two column events. A column with notification rules cannot be deleted until those rules are removed.
+
+## Profile Communications: Slack linking
+
+The authenticated Person profile Communications tab consumes
+`GET /integrations/slack/people/{person_id}`. Only an integration manager or
+the signed-in account's own Person may inspect this limited status. It
+distinguishes a verified link, stale/review-needed link, pending legacy
+verification, unlinked profile, and disconnected workspace. Legacy verified
+login links still occupy their actual linked Person. Archived and unknown
+profiles cannot be linked.
+
+Integration managers can explicitly request a suggestion using
+`GET /integrations/slack/people/{person_id}/email-match`. The same full,
+tenant-scoped, exact one-to-one matching rules used by the bulk Slack settings
+apply, but only the requested Person's candidate is returned. No link is
+created by a GET, and no general Slack directory is exposed on the profile.
+`POST /integrations/slack/people/{person_id}/email-match` accepts that candidate's
+reviewed proof. Approval rechecks the administrator's current access after
+provider I/O and rejects a proof for any other Person. The existing installation
+lock, workspace/token checks, duplicate prevention and email-digest validation
+still apply. A Person with no Flocki account can link without creating one.
+No new credentials, database migration or notification delivery path is needed.

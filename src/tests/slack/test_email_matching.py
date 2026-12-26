@@ -257,3 +257,79 @@ def test_legacy_profile_link_does_not_acquire_account_capability_without_review(
               verified=True, email_digest=digest("one@example.org")))
     db.commit()
     assert slack.links(db, slack.read(db)) == {}
+
+
+def test_person_scoped_preview_approval_and_legacy_status(setup, monkeypatch):
+    db, admin, users = setup
+    install(db)
+    db.add(slack.User(id=99, first_name="Admin", email="admin@example.org", enabled=True, password="fixture"))
+    db.add(slack.Person(id=21, first_name="One", email="one@example.org"))
+    local(db, 2, "two@example.org")
+    db.commit()
+    monkeypatch.setattr(slack, "has", lambda _db, actor, perm: actor.id == 99 and perm == "integrations.manage")
+    users.extend([member("U21", "one@example.org"), member("U2", "two@example.org")])
+    assert slack.person_slack_status(21, db, admin)["state"] == "unlinked"
+    match = slack.person_email_match(21, db, admin)["match"]
+    assert match["person_id"] == 21 and match["member"] == "U21"
+    db = reopen(db)
+    wrong = slack.person_email_match(102, db, admin)["match"]
+    db = reopen(db)
+    with pytest.raises(HTTPException) as exc:
+        slack.approve_person_email_match(21, slack.PersonEmailMatchApproval(proof=wrong["proof"]), db, admin)
+    assert exc.value.status_code == 409
+    db = reopen(db)
+    assert slack.approve_person_email_match(21, slack.PersonEmailMatchApproval(proof=match["proof"]), db, admin) == {"linked": 1}
+    db = reopen(db)
+    assert slack.person_slack_status(21, db, admin)["state"] == "linked"
+    assert slack.person_email_match(21, db, admin)["match"] is None
+    assert not slack.read(db, "person-link:102")
+    db.get(slack.Person, 21).email = "changed@example.org"
+    slack.put(db, "link:2", dict(uid=2, install="original", member="U2", verified=True))
+    db.commit()
+    assert slack.person_slack_status(21, db, admin)["state"] == "review_needed"
+    assert slack.person_slack_status(102, db, admin)["state"] == "linked"
+    self_actor = SimpleNamespace(id=2, person_id=102, enabled=True)
+    assert slack.person_slack_status(102, db, self_actor)["can_manage"] is False
+    with pytest.raises(HTTPException) as exc:
+        slack.person_slack_status(21, db, self_actor)
+    assert exc.value.status_code == 403
+    with pytest.raises(HTTPException) as exc:
+        slack.person_email_match(102, db, self_actor)
+    assert exc.value.status_code == 403
+
+
+def test_person_preview_checks_duplicate_email_and_reconnect(setup):
+    db, admin, users = setup
+    install(db, email=False)
+    db.add_all([slack.Person(id=21, first_name="One", email="shared@example.org"),
+                slack.Person(id=22, first_name="Two", email="SHARED@example.org")])
+    db.commit()
+    assert not slack.person_slack_status(21, db, admin)["email_matching"]
+    assert slack.person_email_match(21, db, admin)["match"] is None
+    install(db)
+    users.append(member("U21", "shared@example.org"))
+    assert slack.person_email_match(21, db, admin)["match"] is None
+
+
+def test_person_approval_rechecks_admin_after_slack_io(setup, monkeypatch):
+    db, admin, users = setup
+    install(db)
+    db.add(slack.User(id=99, first_name="Admin", email="admin@example.org", enabled=True, password="fixture"))
+    db.add(slack.Person(id=21, first_name="One", email="one@example.org"))
+    db.commit()
+    monkeypatch.setattr(slack, "has", lambda _db, actor, perm: actor.id == 99 and perm == "integrations.manage")
+    users.append(member("U21", "one@example.org"))
+    match = slack.person_email_match(21, db, admin)["match"]
+    db = reopen(db)
+    bind = db.get_bind()
+    def disable_admin(*_args):
+        with Session(bind) as other:
+            other.get(slack.User, 99).enabled = False
+            other.commit()
+        return iter(users)
+    monkeypatch.setattr(slack, "slack_members", disable_admin)
+    with pytest.raises(HTTPException) as exc:
+        slack.approve_person_email_match(21, slack.PersonEmailMatchApproval(proof=match["proof"]), db, admin)
+    assert exc.value.status_code == 403
+    db = reopen(db)
+    assert not slack.read(db, "person-link:21")
