@@ -248,18 +248,25 @@ def apply_email_matches(data: EmailMatchSelection, db=DB, actor=Actor):
     admin(db, actor)
     c = read(db)
     check(c and email_matching(c), "Reconnect Slack to approve email matching", 409)
-    local = snapshot_email_directory(db)
+    actor_id = actor.id
+    expected = dict(c)
     bind = release_request_session(db)
-    current = {m["proof"]: m for m in match_email_directory(c, local, list(slack_members(None, c)))}
+    directory = list(slack_members(None, expected))
     db = reopen_request_session(bind)
     try:
         c = read(db, lock=True)
+        check(c and email_matching(c) and all(c.get(k) == expected.get(k)
+              for k in ("install", "team", "bot", "token")),
+              "Slack connection changed. Reload and review the matches again.", 409)
+        # Re-read local identities and occupied links under the installation lock
+        # after network I/O; never apply a proof against a stale local snapshot.
+        current = {m["proof"]: m for m in match_email_directory(c, snapshot_email_directory(db), directory)}
         check(len(set(data.proofs)) == len(data.proofs) and all(p in current for p in data.proofs),
               "Matches changed. Reload and review them again.", 409)
         for proof in data.proofs:
             m = current[proof]
             info = dict(member=m["member"], install=c["install"], verified=True,
-                        verified_via="email_match", verified_by=actor.id, verified_at=int(time.time()))
+                        verified_via="email_match", verified_by=actor_id, verified_at=int(time.time()))
             if "person_id" in m:
                 from src.app.domain_events.email_limits import digest
                 person = db.get(Person, m["person_id"])
@@ -474,7 +481,7 @@ def change(op:str, data:dict, db=DB, actor=Actor):
         reconnect = op == "reconnect"
         check(bool(c) == reconnect, "Restart connection", 409)
         state=secrets.token_urlsafe()
-        scope = BASE_SCOPES + (","+EMAIL_SCOPE if reconnect else "")
+        scope = BASE_SCOPES + "," + EMAIL_SCOPE
         put(db,"oauth:"+str(uid),dict(state=state,expires=time.time()+600,install=c.get("install")))
         db.commit()
         return "https://slack.com/oauth/v2/authorize?"+urlencode(dict(state=state,

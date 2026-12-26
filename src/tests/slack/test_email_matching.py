@@ -169,3 +169,41 @@ def test_unique_profile_only_match_is_reviewed_and_does_not_grant_account_access
     db = reopen(db)
     slack.change("unlink-profile", {"person_id": 12}, db, admin)
     assert slack.read(db, "person-link:12") == {}
+
+
+def test_new_connection_requests_email_matching_by_default(setup):
+    db, actor, _ = setup
+    url = slack.change("connect", {}, db, actor)
+    assert slack.EMAIL_SCOPE in parse_qs(urlparse(url).query)["scope"][0].split(",")
+
+
+@pytest.mark.parametrize("change", ["email", "occupied", "connection"])
+def test_bulk_approval_revalidates_local_state_after_slack_io(setup, monkeypatch, change):
+    db, actor, users = setup
+    install(db)
+    local(db, 1, "one@example.com")
+    local(db, 2, "two@example.com")
+    db.commit()
+    users.extend([member("U1", "one@example.com"), member("U2", "two@example.com")])
+    choices = slack.EmailMatchSelection(proofs=[m["proof"] for m in slack.preview_email_matches(db, actor)])
+    db = reopen(db)
+    bind = db.get_bind()
+
+    def changed_directory(*_args):
+        with Session(bind) as concurrent:
+            if change == "email":
+                concurrent.get(slack.User, 2).email = "changed@example.com"
+            elif change == "occupied":
+                slack.put(concurrent, "link:2", dict(uid=2, install="original", member="U2", verified=True))
+            else:
+                install(concurrent, install="new-install")
+            concurrent.commit()
+        return iter(users)
+
+    monkeypatch.setattr(slack, "slack_members", changed_directory)
+    with pytest.raises(HTTPException) as conflict:
+        slack.apply_email_matches(choices, db, actor)
+    assert conflict.value.status_code == 409
+    db = reopen(db)
+    assert not slack.read(db, "link:1")
+    assert slack.links(db, slack.read(db)) == ({2: "U2"} if change == "occupied" else {})
