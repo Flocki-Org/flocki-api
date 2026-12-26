@@ -27,6 +27,7 @@ COALESCE_EVENTS = frozenset({
 LIVE_CONNECTIONS = frozenset({"connected", "degraded", "paused"})
 OPEN_MAPPINGS = frozenset({"draft", "active", "paused"})
 _ORIGIN = ContextVar("trello_sync_origin", default="local")
+_NOTIFY = ContextVar("trello_sync_notify", default=True)
 
 
 def current_origin() -> str:
@@ -39,6 +40,18 @@ def suppress_enqueue():
 
 def restore_origin(token) -> None:
     _ORIGIN.reset(token)
+
+
+def notifications_enabled() -> bool:
+    return _NOTIFY.get()
+
+
+def suppress_notifications():
+    return _NOTIFY.set(False)
+
+
+def restore_notifications(token) -> None:
+    _NOTIFY.reset(token)
 
 
 def _mapping_for_ministry(db: Session, ministry_id: int) -> TrelloBoardMapping | None:

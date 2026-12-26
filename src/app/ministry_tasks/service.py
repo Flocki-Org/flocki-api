@@ -4,7 +4,8 @@ from sqlalchemy import select
 from src.app.access.service import is_superadmin, scopes_for
 from src.app.departments.models.database.models import Department
 from src.app.departments.organisation import affiliations, appointments
-from src.app.ministry_tasks.models import TaskCard, TaskColumn
+from src.app.ministry_tasks.models import TaskCard, TaskColumn, TaskComment
+from src.app.notifications.models import now
 from src.app.people.models.database.models import Person
 
 DEFAULT_COLUMNS = (("To Do", False), ("In Progress", False), ("Done", True))
@@ -146,6 +147,7 @@ def create_task(
     due_on=None,
     column_id=None,
     actor_id=None,
+    notify=True,
     commit=True,
 ):
     """Create a ministry task through the native board rules."""
@@ -170,7 +172,7 @@ def create_task(
     from src.app.domain_events.registry import publish
     from src.app.trello.outbox import enqueue_task_event
     enqueue_task_event(db, card, "TASK_CREATED")
-    if actor_id:
+    if notify and actor_id:
         envelope = publish(db, ENTER, entity_id=card.id, actor_id=actor_id)
         envelope.entered_column_id = column.id
     if commit:
@@ -187,6 +189,7 @@ def update_task(
     version,
     changes: dict,
     actor_id=None,
+    notify=True,
     commit=True,
 ):
     """Apply a versioned ministry task update. Callers decide which fields are allowed."""
@@ -222,7 +225,7 @@ def update_task(
         enqueue_task_event(db, card, "TASK_ASSIGNEES_CHANGED")
     else:
         enqueue_task_event(db, card, "TASK_UPDATED")
-    if card.column_id != previous_column and actor_id:
+    if notify and card.column_id != previous_column and actor_id:
         envelope = publish(db, ENTER, entity_id=card.id, actor_id=actor_id)
         envelope.left_column_id = previous_column
         envelope.entered_column_id = card.column_id
@@ -230,3 +233,21 @@ def update_task(
         db.commit()
         db.refresh(card)
     return card
+
+
+def add_comment(db, *, task_id, actor_id, author, body, commit=True):
+    """Append a ministry task comment through the native comment rules."""
+    text = (body or "").strip()
+    if not text:
+        raise HTTPException(422, "Write a comment")
+    row = TaskComment(task_id=task_id, actor=actor_id, author=author, body=text[:4000], at=now())
+    db.add(row)
+    db.flush()
+    card = db.get(TaskCard, task_id)
+    from src.app.trello.outbox import enqueue_task_event
+    if card is not None:
+        enqueue_task_event(db, card, "TASK_COMMENT_ADDED", extra={"comment_id": row.id})
+    if commit:
+        db.commit()
+        db.refresh(row)
+    return row

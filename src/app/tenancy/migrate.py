@@ -770,6 +770,7 @@ def apply_trello_isolation(connection: Connection) -> None:
         "trello_board_mappings", "trello_column_mappings",
         "trello_sync_outbox", "trello_sync_inbox",
         "trello_task_mappings", "trello_sync_conflicts",
+        "trello_member_mappings", "trello_comment_mappings",
     }]
     if tables:
         for schema, table in tables:

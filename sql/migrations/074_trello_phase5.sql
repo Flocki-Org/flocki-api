@@ -1,0 +1,1 @@
+-- Phase 5 member and comment mappings. create_all also installs these tables.

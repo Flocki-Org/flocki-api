@@ -299,3 +299,51 @@ class TrelloSyncConflict(Base):
             postgresql_where=text("status = 'open'"),
         ),
     )
+
+
+class TrelloMemberMapping(Base):
+    """Confirmed Flocki person to Trello member mapping. Names are never applied automatically."""
+
+    __tablename__ = "trello_member_mappings"
+
+    id = Column(Integer, primary_key=True)
+    board_mapping_id = Column(Uuid(as_uuid=True), ForeignKey("trello_board_mappings.id"), nullable=False, index=True)
+    person_id = Column(Integer, nullable=False)
+    trello_member_id = Column(String(64), nullable=False)
+    confirmed_by = Column(Integer)
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+    updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
+
+    __table_args__ = (
+        Index("ux_trello_member_mappings_person", "tenant_id", "board_mapping_id", "person_id", unique=True),
+        Index("ux_trello_member_mappings_member", "tenant_id", "board_mapping_id", "trello_member_id", unique=True),
+    )
+
+
+class TrelloCommentMapping(Base):
+    """Append-only comment mapping. Edits and deletes stay independent."""
+
+    __tablename__ = "trello_comment_mappings"
+
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    board_mapping_id = Column(Uuid(as_uuid=True), nullable=False, index=True)
+    task_mapping_id = Column(Uuid(as_uuid=True), ForeignKey("trello_task_mappings.id"), nullable=False, index=True)
+    local_comment_id = Column(Integer, nullable=False)
+    trello_action_id = Column(String(64))
+    status = Column(String(24), nullable=False, default="linked")
+    operation_id = Column(String(32))
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+    updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
+
+    __table_args__ = (
+        Index("ux_trello_comment_mappings_local", "tenant_id", "board_mapping_id", "local_comment_id", unique=True),
+        Index(
+            "ux_trello_comment_mappings_action",
+            "tenant_id",
+            "board_mapping_id",
+            "trello_action_id",
+            unique=True,
+            sqlite_where=text("trello_action_id IS NOT NULL"),
+            postgresql_where=text("trello_action_id IS NOT NULL"),
+        ),
+    )

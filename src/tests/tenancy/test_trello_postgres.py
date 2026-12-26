@@ -110,6 +110,7 @@ def test_schema_revision_includes_trello_auth():
     assert "071_trello_mappings" in REVISIONS
     assert "072_trello_sync" in REVISIONS
     assert "073_trello_phase4" in REVISIONS
+    assert "074_trello_phase5" in REVISIONS
 
 
 def test_trello_mappings_are_invisible_across_tenants(pg_engine):

@@ -16,6 +16,7 @@ from src.app.ministry_tasks.service import (
     card_view,
     column_or_404,
     columns_of,
+    add_comment as add_task_comment,
     create_task,
     ensure_board,
     person_name,
@@ -23,7 +24,6 @@ from src.app.ministry_tasks.service import (
     require_view,
     update_task,
 )
-from src.app.notifications.models import now
 from src.app.departments.models.database.models import Department
 from src.app.sermons.access import get_sermon_actor
 from src.app.people.models.database.models import Person
@@ -259,15 +259,12 @@ def list_comments(ministry_id: int, card_id: int, db: Session = DB, actor=Actor)
 @router.post("/ministry-tasks/{ministry_id}/cards/{card_id}/comments", status_code=201)
 def add_comment(ministry_id: int, card_id: int, payload: CommentInput, db: Session = DB, actor=Actor):
     require_view(db, actor, ministry_id)
-    card = card_or_404(db, ministry_id, card_id)
-    body = payload.body.strip()
-    if not body:
-        raise HTTPException(422, "Write a comment")
-    row = TaskComment(task_id=card_id, actor=actor.user_id, author=author_name(db, actor), body=body, at=now())
-    db.add(row)
-    db.flush()
-    from src.app.trello.outbox import enqueue_task_event
-    enqueue_task_event(db, card, "TASK_COMMENT_ADDED", extra={"comment_id": row.id})
-    db.commit()
-    db.refresh(row)
+    card_or_404(db, ministry_id, card_id)
+    row = add_task_comment(
+        db,
+        task_id=card_id,
+        actor_id=actor.user_id,
+        author=author_name(db, actor),
+        body=payload.body,
+    )
     return {"id": row.id, "author": row.author, "body": row.body, "at": row.at.isoformat()}

@@ -107,6 +107,7 @@ def _minimal_payload(payload: dict) -> dict:
     list_after = data.get("listAfter") if isinstance(data.get("listAfter"), dict) else {}
     model = payload.get("model") if isinstance(payload.get("model"), dict) else {}
     webhook = payload.get("webhook") if isinstance(payload.get("webhook"), dict) else {}
+    creator = action.get("memberCreator") if isinstance(action.get("memberCreator"), dict) else {}
     return {
         "action_id": action.get("id"),
         "action_type": action.get("type"),
@@ -117,6 +118,8 @@ def _minimal_payload(payload: dict) -> dict:
         "list_after_id": list_after.get("id") or card.get("idList"),
         "webhook_id": webhook.get("id"),
         "model_id": model.get("id"),
+        "comment_id": action.get("id") if action.get("type") == "commentCard" else None,
+        "member_id": creator.get("id") or data.get("idMember"),
     }
 
 

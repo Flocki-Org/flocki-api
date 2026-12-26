@@ -15,6 +15,7 @@ from src.app.tenancy.models import Tenant
 from src.app.tenancy.session import bind_registry_session, bind_request_session
 from src.app.trello.models import (
     TrelloBoardMapping,
+    TrelloCommentMapping,
     TrelloConnection,
     TrelloSyncInbox,
     TrelloSyncOutbox,
@@ -189,7 +190,15 @@ def process_outbox_one(db: Session, at=None) -> str | None:
             TrelloTaskMapping.board_mapping_id == row.board_mapping_id,
             TrelloTaskMapping.task_id == row.task_id,
         ))
-        reason = "uncertain_create" if mapping_row is not None and mapping_row.status == "uncertain_create" else "conflict"
+        comment_row = None
+        if mapping_row is not None:
+            comment_row = db.scalar(select(TrelloCommentMapping).where(
+                TrelloCommentMapping.task_mapping_id == mapping_row.id,
+                TrelloCommentMapping.status == "uncertain_create",
+            ).limit(1))
+        reason = "uncertain_create" if (
+            (mapping_row is not None and mapping_row.status == "uncertain_create") or comment_row is not None
+        ) else "conflict"
         _hold(row, at or _now(), reason)
         db.commit()
         return "held"

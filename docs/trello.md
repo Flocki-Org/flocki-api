@@ -4,7 +4,7 @@ This is the API half of Trello setup. The web UI is a separate change. Live Trel
 
 Each church authorises a church-controlled Trello account through a confidential OAuth 2.0 client with PKCE. Demo workspaces cannot start, complete, refresh, pause, revoke, or disconnect Trello.
 
-Phase 1 covers connection states, callback state, encrypted tokens, refresh, reauthorisation, revocation, and disconnect. Phase 2 adds board and column mappings. Phase 3 adds the transactional task-sync outbox, durable webhook inbox, and workers. Phase 4 applies core bidirectional sync and field conflicts.
+Phase 1 covers connection states, callback state, encrypted tokens, refresh, reauthorisation, revocation, and disconnect. Phase 2 adds board and column mappings. Phase 3 adds the transactional task-sync outbox, durable webhook inbox, and workers. Phase 4 applies core bidirectional sync and field conflicts. Phase 5 adds confirmed people mappings, append-only comments, and column notification behaviour.
 
 ## Server configuration
 
@@ -74,7 +74,21 @@ Local task create, update, move, reorder, assignment, and comment commit with an
 
 Revision `073_trello_phase4` adds tenant-owned `trello_task_mappings` and `trello_sync_conflicts`, plus `conflict_policy` on board mappings. Default conflict policy is manual.
 
-Synced fields are title, description, due date, column, position, and completion. Due dates convert with `Africa/Johannesburg`. A title edit keeps the card on its actual Trello list when that list still maps to the local column. Archive, restore, delete, comments, labels, and people mapping stay unsynced. One local assignee is unchanged; unmapped Trello members are preserved on the mapping. Inbound writes go through the Ministry Task service.
+Synced fields are title, description, due date, column, position, and completion. Due dates convert with `Africa/Johannesburg`. A title edit keeps the card on its actual Trello list when that list still maps to the local column. Archive, restore, delete, and labels stay unsynced. Inbound writes go through the Ministry Task service.
+
+## People, comments, and notifications
+
+Revision `074_trello_phase5` adds tenant-owned `trello_member_mappings` and `trello_comment_mappings`.
+
+People map to Trello member IDs. The API lists ministry people and board members, returns no automatic suggestions, and stores a mapping only after an administrator confirms it. Names and other members' emails are not used. Mapping does not create people, invite members, or grant permissions.
+
+A task still has one local assignee. When the mapped subset changes, an unmapped local assignee stays, and unmapped Trello members stay on the card. An imported assignment sets `assignee_person_id`, so it appears in existing My Tasks.
+
+Comments are append-only. Local comments are posted as the connected Trello account with the original author name in the text. Incoming comments keep the Trello author as `"{name} (Trello)"` and do not impersonate a Flocki user. Comment mappings persist. Edits and deletes stay independent. An uncertain comment create is paused and is not retried.
+
+Genuine incoming column changes use the existing `ministry_task.column_entered` Notification Rules. Replaying an already applied change does not publish a second event. Bulk import can suppress those notifications. Task sync does not send email, Slack, or Telegram.
+
+- `GET/PUT /integrations/task-sync/boards/{id}/members` lists or replaces confirmed person-to-member mappings.
 
 An uncertain card create is paused for manual resolution. The worker does not write a visible marker on the card and does not retry that create.
 

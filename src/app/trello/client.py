@@ -180,6 +180,68 @@ def create_card(access_token: str, *, list_id: str, name: str, desc: str = "", d
     return data
 
 
+def list_board_members(access_token: str, board_id: str) -> list[dict]:
+    data = _get(access_token, f"/boards/{board_id}/members", fields="id,username,fullName")
+    if not isinstance(data, list):
+        raise HTTPException(503, "Trello unavailable")
+    return data
+
+
+def list_card_comments(access_token: str, card_id: str) -> list[dict]:
+    data = _get(
+        access_token,
+        f"/cards/{card_id}/actions",
+        filter="commentCard",
+        fields="id,data,date,idMemberCreator,memberCreator",
+    )
+    if not isinstance(data, list):
+        raise HTTPException(503, "Trello unavailable")
+    return data
+
+
+def add_card_member(access_token: str, card_id: str, member_id: str) -> None:
+    _send(access_token, "POST", f"/cards/{card_id}/idMembers", {"value": member_id})
+
+
+def remove_card_member(access_token: str, card_id: str, member_id: str) -> None:
+    _send(access_token, "DELETE", f"/cards/{card_id}/idMembers/{member_id}")
+
+
+def add_card_comment(access_token: str, card_id: str, text: str) -> dict:
+    try:
+        response = requests.post(
+            API + f"/cards/{card_id}/actions/comments",
+            json={"text": text},
+            headers={"Authorization": "Bearer " + access_token, "Accept": "application/json"},
+            timeout=8,
+            allow_redirects=False,
+        )
+    except requests.RequestException:
+        raise UncertainTrelloResult("Trello comment create outcome is unknown") from None
+    if response.status_code >= 500 or response.status_code == 429:
+        raise UncertainTrelloResult("Trello comment create outcome is unknown")
+    if response.status_code in {401, 403}:
+        raise HTTPException(409, "Reauthorise Trello")
+    if response.status_code >= 400:
+        log.warning("Trello comment create failed (%s)", response.status_code)
+        raise HTTPException(503, "Trello unavailable")
+    try:
+        data = response.json()
+    except ValueError:
+        raise UncertainTrelloResult("Trello comment create outcome is unknown") from None
+    if not isinstance(data, dict) or not data.get("id"):
+        raise UncertainTrelloResult("Trello comment create outcome is unknown")
+    return data
+
+
+def public_member(row: dict) -> dict:
+    return {
+        "id": row.get("id"),
+        "username": row.get("username"),
+        "full_name": row.get("fullName") or row.get("full_name"),
+    }
+
+
 def update_card(access_token: str, card_id: str, **fields) -> dict:
     payload = {key: value for key, value in fields.items() if value is not None or key in {"due", "desc", "name"}}
     if "dueComplete" in fields:

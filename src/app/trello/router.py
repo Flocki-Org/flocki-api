@@ -12,7 +12,7 @@ from src.app.database import get_db, running_on_render
 from src.app.people_flows.service import has
 from src.app.sermons.access import get_sermon_actor
 from src.app.tenancy.gateway import TENANT_HEADER
-from src.app.trello import mapping, oauth, registrations, service, sync, webhooks, worker
+from src.app.trello import mapping, oauth, people, registrations, service, sync, webhooks, worker
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["Trello"])
@@ -127,6 +127,15 @@ class ColumnMappingsInput(BaseModel):
     mappings: list[ColumnMappingItem] = Field(default_factory=list, max_length=200)
 
 
+class MemberMappingItem(BaseModel):
+    person_id: int
+    trello_member_id: str = Field(min_length=1, max_length=64)
+
+
+class MemberMappingsInput(BaseModel):
+    mappings: list[MemberMappingItem] = Field(default_factory=list, max_length=200)
+
+
 @router.get("/integrations/trello/connections/{connection_id}/boards")
 def connection_boards(connection_id: str, db=DB, actor=Actor):
     _manage(db, actor)
@@ -173,6 +182,18 @@ def delete_board_mapping(mapping_id: str, db=DB, actor=Actor):
 def save_board_columns(mapping_id: str, data: ColumnMappingsInput, db=DB, actor=Actor):
     _manage(db, actor)
     return mapping.save_column_mappings(db, mapping_id, data.model_dump())
+
+
+@router.get("/integrations/task-sync/boards/{mapping_id}/members")
+def list_board_members(mapping_id: str, db=DB, actor=Actor):
+    _manage(db, actor)
+    return people.member_workspace(db, mapping_id)
+
+
+@router.put("/integrations/task-sync/boards/{mapping_id}/members")
+def save_board_members(mapping_id: str, data: MemberMappingsInput, db=DB, actor=Actor):
+    _manage(db, actor)
+    return people.save_member_mappings(db, actor, mapping_id, data.model_dump())
 
 
 @router.post("/integrations/task-sync/boards/{mapping_id}/webhook")
