@@ -33,3 +33,13 @@ For new app events and delivery rules, see [domain notifications](docs/domain-no
 ## Architecture
 
 [Church organisation and software access](docs/organisation-and-access.md)
+
+## Application monitoring (Sentry)
+
+Set `SENTRY_DSN` in the server environment to enable monitoring; leave it unset
+to disable it. Set `SENTRY_ENVIRONMENT` (defaults to development locally and
+production on Render) and optionally `SENTRY_RELEASE` (defaults to
+`RENDER_GIT_COMMIT` on Render). Traces are sampled at 100% in development and
+10% elsewhere. Exceptions retain their class and stack, but not their messages,
+request data, identity, breadcrumbs, or stack locals. Raw log forwarding,
+metrics, and outbound trace propagation to third parties are disabled.

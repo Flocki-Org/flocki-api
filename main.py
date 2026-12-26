@@ -4,6 +4,12 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
+from src.app.monitoring import init_monitoring
+
+# Initialise before importing the application modules so startup errors are covered.
+if __name__ != "__main__":
+    init_monitoring()
+
 import uvicorn
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
