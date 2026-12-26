@@ -15,6 +15,7 @@ from src.app.trello.models import (
     TrelloTaskMapping,
 )
 from src.app.trello.sync import default_outbound_list, scope_allows
+from src.app.trello.outbox import superseded_snapshot
 
 LIVE_CONNECTIONS = frozenset({"connected", "degraded", "paused"})
 OPEN_MAPPINGS = frozenset({"draft", "importing", "active", "paused"})
@@ -81,6 +82,7 @@ def statuses_for_cards(db: Session, ministry_id: int, cards: list[TaskCard]) -> 
         TrelloSyncOutbox.board_mapping_id == mapping.id,
         TrelloSyncOutbox.task_id.in_(task_ids),
         TrelloSyncOutbox.status.in_(PENDING_OUTBOX | {"dead"}),
+        ~superseded_snapshot(mapping.mapping_revision),
     )):
         if row.status == "dead" or row.last_error == "uncertain_create":
             failed_tasks.add(row.task_id)
