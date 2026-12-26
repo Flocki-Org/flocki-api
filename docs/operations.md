@@ -56,7 +56,12 @@ gateway rollout, migrations 063–068, disable rollback, and Render sleep delay
 are in [telegram.md](telegram.md). Live Telegram was not smoke-tested.
 
 Trello OAuth, `FLOCKI_TRELLO_KEY`, confidential-client credentials, and
-migrations 070–073 are in [trello.md](trello.md). Live Trello was not connected.
+migrations 070–076 are in [trello.md](trello.md). After Atlassian consent, a
+browser navigation to `GET /integrations/trello/callback` is redirected to
+`/settings/integrations/trello` with `code` and `state` and without tokens.
+The web app then completes the callback as an API request. Live Trello was
+not connected. Health, retry, conflict resolution, and sanitised audit
+history are on the task-sync management routes.
 
 ## Coverage
 

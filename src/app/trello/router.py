@@ -12,7 +12,7 @@ from src.app.database import get_db, running_on_render
 from src.app.people_flows.service import has
 from src.app.sermons.access import get_sermon_actor
 from src.app.tenancy.gateway import TENANT_HEADER
-from src.app.trello import initial, mapping, oauth, people, registrations, service, sync, webhooks, worker
+from src.app.trello import audit, health, initial, mapping, oauth, people, registrations, service, sync, webhooks, worker
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["Trello"])
@@ -236,6 +236,12 @@ def task_sync_status(db=DB, actor=Actor):
     return worker.queue_snapshot(db)
 
 
+@router.get("/integrations/task-sync/health")
+def task_sync_health(db=DB, actor=Actor):
+    _manage(db, actor)
+    return health.health_snapshot(db)
+
+
 @router.get("/integrations/task-sync/boards/{mapping_id}/conflicts")
 def list_board_conflicts(mapping_id: str, db=DB, actor=Actor):
     _manage(db, actor)
@@ -282,6 +288,18 @@ def resume_board_mapping(mapping_id: str, db=DB, actor=Actor):
 def read_sync_job(job_id: str, db=DB, actor=Actor):
     _manage(db, actor)
     return initial.get_job(db, job_id)
+
+
+@router.post("/integrations/task-sync/jobs/{job_id}/retry")
+def retry_sync_job(job_id: str, db=DB, actor=Actor):
+    _manage(db, actor)
+    return health.retry_job(db, actor, job_id)
+
+
+@router.get("/integrations/task-sync/boards/{mapping_id}/history")
+def board_sync_history(mapping_id: str, db=DB, actor=Actor):
+    _manage(db, actor)
+    return audit.list_history(db, mapping_id)
 
 
 def _webhook_registration(registration_id: str, request: Request) -> dict:

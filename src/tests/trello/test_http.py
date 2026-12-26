@@ -12,6 +12,9 @@ def test_management_api_requires_sign_in(initialized_app_database):
     assert client.delete("/integrations/trello/connections/00000000-0000-0000-0000-000000000001").status_code == 401
     assert client.get("/integrations/trello/connections/00000000-0000-0000-0000-000000000001/boards").status_code == 401
     assert client.get("/integrations/task-sync/boards").status_code == 401
+    assert client.get("/integrations/task-sync/health").status_code == 401
+    assert client.get("/integrations/task-sync/boards/00000000-0000-0000-0000-000000000001/history").status_code == 401
+    assert client.post("/integrations/task-sync/jobs/00000000-0000-0000-0000-000000000001/retry").status_code == 401
     assert client.post("/integrations/task-sync/boards", json={
         "connection_id": "00000000-0000-0000-0000-000000000001",
         "ministry_id": 1,

@@ -26,7 +26,9 @@ def _get(access_token: str, path: str, **params):
     if response.status_code == 404:
         raise HTTPException(404, "Trello board is unavailable")
     if response.status_code >= 400:
-        log.warning("Trello request failed (%s %s)", path, response.status_code)
+        from src.app.domain_events.outbox import count
+        count("trello_rate_limits" if response.status_code == 429 else "trello_provider_errors")
+        log.warning("Trello request failed path=%s status=%s", path.split("?")[0], response.status_code)
         raise HTTPException(503, "Trello unavailable")
     try:
         return response.json()

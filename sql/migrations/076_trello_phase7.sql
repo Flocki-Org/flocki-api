@@ -1,0 +1,2 @@
+-- Phase 7 sanitised audit history for Trello task sync.
+-- create_all installs trello_sync_audit.

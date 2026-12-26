@@ -278,6 +278,8 @@ def refresh_connection(db: Session, connection_id, *, force=False) -> dict:
             if previous_status != "paused":
                 connection.status = "degraded"
             connection.last_error = "Trello refresh failed"
+        from src.app.domain_events.outbox import count
+        count("trello_refresh_failures")
         db.commit()
         if exc.status_code == 422:
             raise HTTPException(409, "Reauthorise Trello") from None

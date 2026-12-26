@@ -4,7 +4,7 @@ This is the API half of Trello setup. The web UI is a separate change. Live Trel
 
 Each church authorises a church-controlled Trello account through a confidential OAuth 2.0 client with PKCE. Demo workspaces cannot start, complete, refresh, pause, revoke, or disconnect Trello.
 
-Phase 1 covers connection states, callback state, encrypted tokens, refresh, reauthorisation, revocation, and disconnect. Phase 2 adds board and column mappings. Phase 3 adds the transactional task-sync outbox, durable webhook inbox, and workers. Phase 4 applies core bidirectional sync and field conflicts. Phase 5 adds confirmed people mappings, append-only comments, and column notification behaviour. Phase 6 adds initial import preview, activation, checkpoints, and ongoing reconciliation.
+Phase 1 covers connection states, callback state, encrypted tokens, refresh, reauthorisation, revocation, and disconnect. Phase 2 adds board and column mappings. Phase 3 adds the transactional task-sync outbox, durable webhook inbox, and workers. Phase 4 applies core bidirectional sync and field conflicts. Phase 5 adds confirmed people mappings, append-only comments, and column notification behaviour. Phase 6 adds initial import preview, activation, checkpoints, and ongoing reconciliation. Phase 7 adds operational health, conflict revalidation, job retry, sanitised audit history, and metrics.
 
 ## Server configuration
 
@@ -108,8 +108,22 @@ New-only mode stores the activation cutoff and historical card IDs. Later reconc
 
 An uncertain card create is paused for manual resolution. The worker does not write a visible marker on the card and does not retry that create.
 
+## Operational health, retry, and audit
+
+Revision `076_trello_phase7` adds tenant-owned `trello_sync_audit`. History stores IDs, kinds, and short sanitised details. It does not store credentials or task content. Rows older than 90 days are pruned.
+
+`GET /integrations/task-sync/health` returns connection health, board status, last sync, conflict counts, synced task counts, webhook status, pause/resume/reconnect/disconnect/reconcile actions, queue metrics, and retryable jobs. Metrics include inbox and outbox depth, oldest pending age, dead letters, open conflicts, uncertain creates, signature failures, refresh failures, provider errors, rate limits, and reconciliation discrepancies. Structured logs contain IDs and correlation, not credentials or task content.
+
+Conflict resolution reloads the current local task and Trello card and returns `409` if either side changed since the conflict was listed. Import-only mappings cannot apply a local value to Trello. Export-only mappings cannot import an external value.
+
+Dead or held jobs can be retried. Uncertain creates stay paused and are not retried. Archive, restore, delete, and labels stay unsynced. Demo workspaces are refused. Tokens remain encrypted and are never returned.
+
+- `GET /integrations/task-sync/health` returns operational health and metrics.
 - `GET /integrations/task-sync/boards/{id}/conflicts` lists open field conflicts.
-- `POST /integrations/task-sync/conflicts/{id}/resolve` applies the local or external value after a version check.
+- `POST /integrations/task-sync/conflicts/{id}/resolve` revalidates both sides, then applies the local or external value.
+- `POST /integrations/task-sync/jobs/{id}/retry` retries a failed run or a dead or held inbox/outbox job.
+- `GET /integrations/task-sync/boards/{id}/history` returns sanitised audit history.
+- Connection pause, resume, reauthorise, and disconnect remain on `/integrations/trello/connections/{id}/...`.
 
 ## Webhook routes
 

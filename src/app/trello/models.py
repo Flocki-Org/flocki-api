@@ -352,6 +352,29 @@ class TrelloSyncRun(Base):
     )
 
 
+class TrelloSyncAudit(Base):
+    """Sanitised operation history. IDs only; no credentials or task content."""
+
+    __tablename__ = "trello_sync_audit"
+
+    id = Column(Integer, primary_key=True)
+    board_mapping_id = Column(Uuid(as_uuid=True), index=True)
+    connection_id = Column(Uuid(as_uuid=True), index=True)
+    kind = Column(String(32), nullable=False)
+    status = Column(String(16), nullable=False, default="done")
+    actor_id = Column(Integer)
+    job_id = Column(Uuid(as_uuid=True))
+    conflict_id = Column(Uuid(as_uuid=True))
+    task_id = Column(Integer)
+    trello_card_id = Column(String(64))
+    detail = Column(String(180))
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        Index("ix_trello_sync_audit_mapping_created", "board_mapping_id", "created_at", "id"),
+    )
+
+
 class TrelloCommentMapping(Base):
     """Append-only comment mapping. Edits and deletes stay independent."""
 

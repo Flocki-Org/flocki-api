@@ -21,6 +21,8 @@ from src.app.trello.models import (
     TrelloSyncConflict,
     TrelloTaskMapping,
 )
+from src.app.domain_events.outbox import count
+from src.app.trello.audit import record
 from src.app.trello.outbox import (
     notifications_enabled,
     restore_origin,
@@ -163,6 +165,7 @@ def _open_conflict(db: Session, task_mapping: TrelloTaskMapping, field: str, bas
         existing.external_value = external
         existing.local_version = task_mapping.local_version
         existing.external_version_hint = task_mapping.external_version_hint
+    count("trello_conflicts")
     task_mapping.status = "conflict"
 
 
@@ -761,6 +764,14 @@ def _public_conflict(row: TrelloSyncConflict) -> dict:
     }
 
 
+def _conflict_values_match(stored, current) -> bool:
+    if stored == current:
+        return True
+    if stored is None or current is None:
+        return stored in {None, ""} and current in {None, ""}
+    return str(stored) == str(current)
+
+
 def resolve_conflict(db: Session, actor, conflict_id, choice: str) -> dict:
     if choice not in {"local", "external"}:
         raise HTTPException(422, "Choose the local or external value")
@@ -772,19 +783,25 @@ def resolve_conflict(db: Session, actor, conflict_id, choice: str) -> dict:
     if row is None or row.status != "open":
         raise HTTPException(404, "Conflict unavailable")
     mapping = _mapping(db, row.board_mapping_id)
+    if mapping.direction == "import_only" and choice == "local":
+        raise HTTPException(409, "Import-only mappings cannot write to Trello")
+    if mapping.direction == "export_only" and choice == "external":
+        raise HTTPException(409, "Export-only mappings cannot import")
     link = db.get(TrelloTaskMapping, row.task_mapping_id)
     card = db.get(TaskCard, link.task_id) if link is not None else None
     if link is None or card is None:
         raise HTTPException(404, "Conflict unavailable")
-    if card.version != (row.local_version or card.version) and choice == "external":
-        raise HTTPException(409, "This task changed. Reload the board and try again.")
     maps = _column_maps(db, mapping.id)
     token = access_token_for(db, mapping.connection_id)
     db.commit()
     remote = client.get_card(token, link.trello_card_id) if link.trello_card_id else None
-    if remote is None:
+    if remote is None or remote.get("closed"):
         raise HTTPException(409, "Trello card is unavailable")
     field = row.field
+    local = local_snapshot(db, card, link.trello_list_id)
+    external = external_snapshot(remote, maps)
+    if not _conflict_values_match(row.local_value, local.get(field)) or not _conflict_values_match(row.external_value, external.get(field)):
+        raise HTTPException(409, "Conflict changed; reload and try again")
     if choice == "external":
         changes = {}
         if field == "title":
@@ -834,5 +851,11 @@ def resolve_conflict(db: Session, actor, conflict_id, choice: str) -> dict:
     ).limit(1))
     if remaining is None:
         _store_link(link, card, remote, maps, _now())
+        link.status = "linked"
+    record(
+        db, kind="conflict_resolve", mapping_id=mapping.id, connection_id=mapping.connection_id,
+        actor_id=getattr(actor, "id", None), conflict_id=row.id, task_id=card.id,
+        card_id=link.trello_card_id, detail=f"{field}:{choice}",
+    )
     db.commit()
     return _public_conflict(row)

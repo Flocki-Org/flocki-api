@@ -13,6 +13,8 @@ from src.app.domain_events import outbox as leases
 from src.app.tenancy.context import TenantContext, tenant_context
 from src.app.tenancy.models import Tenant
 from src.app.tenancy.session import bind_registry_session, bind_request_session
+from src.app.domain_events.outbox import count
+from src.app.trello.audit import log_ids
 from src.app.trello.initial import claim_run, enqueue_due_reconcile, process_run
 from src.app.trello.models import (
     TrelloBoardMapping,
@@ -164,6 +166,8 @@ def revalidate_inbox(db: Session, row: TrelloSyncInbox, at=None) -> str:
 def _retry_or_dead(row, at, error: str) -> str:
     if row.attempts >= leases.MAX_ATTEMPTS:
         _finish(row, at, "dead", error)
+        count("trello_dead_letters")
+        log_ids("dead_letter", job_id=getattr(row, "id", None), error=error)
         return "dead"
     leases.clear_claim(row)
     row.status = "pending"
@@ -211,6 +215,7 @@ def process_outbox_one(db: Session, at=None) -> str | None:
         return "held"
     _finish(row, at or _now(), "done" if applied == "done" else applied)
     db.commit()
+    log_ids("outbox", mapping_id=row.board_mapping_id, task_id=row.task_id, job_id=row.id, result=applied)
     return applied
 
 
@@ -240,6 +245,7 @@ def process_inbox_one(db: Session, at=None) -> str | None:
         return "held"
     _finish(row, at or _now(), "done" if applied == "done" else applied)
     db.commit()
+    log_ids("inbox", job_id=row.id, registration_id=row.registration_id, result=applied)
     return applied
 
 

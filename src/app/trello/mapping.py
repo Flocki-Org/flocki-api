@@ -60,6 +60,9 @@ def public_mapping(db: Session, row: TrelloBoardMapping) -> dict:
         "status": row.status,
         "initial_mode": row.initial_mode,
         "activation_cutoff": row.activation_cutoff.isoformat() if row.activation_cutoff else None,
+        "last_incremental_at": row.last_incremental_at.isoformat() if row.last_incremental_at else None,
+        "last_full_at": row.last_full_at.isoformat() if row.last_full_at else None,
+        "last_sync": (row.last_incremental_at or row.last_full_at).isoformat() if (row.last_incremental_at or row.last_full_at) else None,
         "columns": [
             {
                 "id": item.id,

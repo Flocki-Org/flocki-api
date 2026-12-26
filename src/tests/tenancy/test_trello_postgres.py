@@ -20,6 +20,7 @@ from src.app.trello.models import (
     TrelloColumnMapping,
     TrelloConnection,
     TrelloOAuthState,
+    TrelloSyncAudit,
     TrelloSyncInbox,
     TrelloSyncOutbox,
     TrelloWebhookRegistration,
@@ -112,6 +113,7 @@ def test_schema_revision_includes_trello_auth():
     assert "073_trello_phase4" in REVISIONS
     assert "074_trello_phase5" in REVISIONS
     assert "075_trello_phase6" in REVISIONS
+    assert "076_trello_phase7" in REVISIONS
 
 
 def test_trello_mappings_are_invisible_across_tenants(pg_engine):
@@ -161,3 +163,17 @@ def test_trello_sync_rows_are_invisible_across_tenants(pg_engine):
             claimed = db.get(TrelloWebhookRegistration, registration_id)
             assert claimed is not None
             assert claimed.tenant_id == city.id
+
+
+def test_trello_audit_rows_are_invisible_across_tenants(pg_engine):
+    city, other = _city(), _other()
+    mapping_id = uuid4()
+    with tenant_context(city):
+        with Session(pg_engine) as db:
+            bind_request_session(db)
+            db.add(TrelloSyncAudit(board_mapping_id=mapping_id, kind="pause", status="done", detail="paused"))
+            db.commit()
+    with tenant_context(other):
+        with Session(pg_engine) as db:
+            bind_request_session(db)
+            assert db.scalar(select(TrelloSyncAudit)) is None

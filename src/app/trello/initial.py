@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 
 from src.app.ministry_tasks.models import TaskCard
 from src.app.trello import client, registrations, sync
+from src.app.trello.audit import log_ids, record
+from src.app.domain_events.outbox import count
 from src.app.trello.mapping import _mapping, _require_live_connection
 from src.app.trello.models import TrelloBoardMapping, TrelloSyncInbox, TrelloSyncRun, TrelloTaskMapping
 from src.app.trello.outbox import restore_notifications, suppress_notifications
@@ -282,8 +284,11 @@ def activate_mapping(db: Session, actor, mapping_id, payload: dict) -> dict:
         created_by=getattr(actor, "id", None),
     )
     db.add(run)
+    record(db, kind="activate", mapping_id=mapping.id, connection_id=mapping.connection_id,
+           actor_id=getattr(actor, "id", None), job_id=run.id, detail=preview_row.mode)
     db.commit()
     db.refresh(run)
+    log_ids("activate", mapping_id=mapping.id, job_id=run.id)
     return public_run(run)
 
 
@@ -304,8 +309,11 @@ def request_reconcile(db: Session, actor, mapping_id, payload: dict | None = Non
         created_by=getattr(actor, "id", None),
     )
     db.add(run)
+    record(db, kind="reconcile", mapping_id=mapping.id, connection_id=mapping.connection_id,
+           actor_id=getattr(actor, "id", None), job_id=run.id, detail=kind)
     db.commit()
     db.refresh(run)
+    log_ids("reconcile", mapping_id=mapping.id, job_id=run.id, kind=kind)
     return public_run(run)
 
 
@@ -319,6 +327,7 @@ def pause_mapping(db: Session, mapping_id) -> dict:
     if mapping.status not in {"active", "paused"}:
         raise HTTPException(409, "Only an active mapping can be paused")
     mapping.status = "paused"
+    record(db, kind="pause", mapping_id=mapping.id, connection_id=mapping.connection_id)
     db.commit()
     from src.app.trello.mapping import public_mapping
     return public_mapping(db, mapping)
@@ -330,6 +339,7 @@ def resume_mapping(db: Session, mapping_id) -> dict:
     if mapping.status != "paused":
         raise HTTPException(409, "Only a paused mapping can be resumed")
     mapping.status = "active"
+    record(db, kind="resume", mapping_id=mapping.id, connection_id=mapping.connection_id)
     db.commit()
     from src.app.trello.mapping import public_mapping
     return public_mapping(db, mapping)
@@ -547,6 +557,7 @@ def _run_reconcile(db, mapping, run, at, *, full: bool, activate: bool = True) -
         if card is None:
             # A complete fetch that omits a card is still not treated as deletion.
             missing += 1
+            count("trello_reconciliation_missing")
             done += 1
             continue
         if card.get("closed"):
