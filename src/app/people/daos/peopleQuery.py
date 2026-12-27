@@ -65,7 +65,9 @@ def apply_people_filters(query, filters):
         query = query.filter(extract("month", person.date_of_birth) == filters.birthday_month)
     if filters.membership_status:
         query = query.filter(person.membership_status == filters.membership_status)
-    if filters.lifecycle_status:
+    if filters.lifecycle_status == "unknown":
+        query = query.filter(or_(person.lifecycle_status.is_(None), person.lifecycle_status == "unknown"))
+    elif filters.lifecycle_status:
         query = query.filter(person.lifecycle_status == filters.lifecycle_status)
     if filters.archived is True:
         query = query.filter(person.lifecycle_status == "archived")
