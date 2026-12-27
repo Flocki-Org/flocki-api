@@ -281,3 +281,25 @@ def test_get_people_not_in_household(test_db):
     assert people[1].last_name == "b_last_name"
     assert people[2].first_name == "test"
     assert people[2].last_name == "c_last_name"
+
+
+def test_household_filters_before_paging(test_db):
+    from fastapi_pagination import Params
+
+    with TestingSessionLocal() as session:
+        dao = HouseholdDAO(session)
+        session.add_all([models.Person(id=i, first_name=f"Name{i}", last_name="Smith",
+                                       preferred_name="Sam" if i == 2 else None) for i in range(1, 7)])
+        session.add(models.Address(id=1, city="Midrand"))
+        session.flush()
+        for i, size in enumerate([1, 2, 6], start=1):
+            home = models.Household(id=i, leader_id=1, address_id=1, name=f"Family {i}")
+            home.people = [session.get(models.Person, n) for n in range(1, size + 1)]
+            session.add(home)
+        session.commit()
+        matches = dao.get_all_households(Params(page=2, size=1), search="sam SMITH")
+        assert matches.total == 2 and matches.items[0].id == 3
+        assert dao.get_all_households(search="Family 2").total == 1
+        assert dao.get_all_households(search="Smith", member_count=2).total == 1
+        assert dao.get_all_households(search="Smith", member_count=5).total == 1
+        assert dao.get_all_households(search="%").total == 0
