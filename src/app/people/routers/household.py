@@ -3,7 +3,7 @@ from fastapi_pagination import Page, Params
 
 from ..models.household import CreateHousehold, ViewHousehold, UpdateHousehold
 from fastapi import APIRouter
-from typing import List, Union
+from typing import Annotated, List, Union
 
 from ..models.people import BasicViewPerson
 from ..services.householdService import HouseholdService, NoHouseholdException, HouseholdMembershipException, LeaderMustBeMemberOfHouseholdException
@@ -19,9 +19,18 @@ from src.app.access.service import require_global
 router = APIRouter(tags=['Household'], route_class=DirectoryRoute)
 
 @router.get('/households', response_model=Page[ViewHousehold])
-def get_households(page: int = 1, page_size:int = 10, household_service: HouseholdService = Depends(HouseholdService), current_user: User = Depends(get_current_user)):
+def get_households(page: int = 1, page_size: int = 10,
+                   household_service: HouseholdService = Depends(HouseholdService),
+                   current_user: User = Depends(get_current_user),
+                   search: Annotated[str, Query(max_length=150)] = "",
+                   member_count: Annotated[int | None, Query(ge=1, le=5, description="5 includes larger households")] = None):
     params: Params = Params(page=page, size=page_size)
-    return household_service.get_all_households(params=params)
+    filters = {}
+    if search.strip():
+        filters["search"] = search
+    if member_count:
+        filters["member_count"] = member_count
+    return household_service.get_all_households(params=params, **filters)
 
 # get list of people that can be added to this household (excludes list of people already in the household,
 # and sorts the list by last name, but prioritizes people with the same last name of the existing household

@@ -49,9 +49,9 @@ class HouseholdService:
         self.address_DAO = address_DAO
         self.household_utils = household_utils
 
-    def get_all_households(self, params: Params = Params(page=1, size=100)) -> Page[ViewHousehold]:
+    def get_all_households(self, params: Params = Params(page=1, size=100), **filters) -> Page[ViewHousehold]:
         households_response = []
-        households_page = self.household_DAO.get_all_households(params=params)
+        households_page = self.household_DAO.get_all_households(params=params, **filters)
         if households_page:
             for household in households_page.items:
                 households_response.append(self.household_factory.createHouseholdFromHouseholdEntity(household_entity=household,  include_household_image=True))
