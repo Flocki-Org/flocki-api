@@ -483,6 +483,35 @@ def cancel_slot(department_id: int, slot_id: int, payload: SlotVersion, actor=De
     return view(db, row, editor=True)
 
 
+def needs_cover(db, duty):
+    if duty.group_id:
+        return any(personal_response(duty, person.id) == "declined"
+                   for person in db.scalars(replies.assignees(duty)))
+    return personal_response(duty) == "declined"
+
+
+@router.get("/dashboard/declines", dependencies=[Depends(private)])
+def dashboard_declines(start: date, end: date, actor=Depends(get_current_user),
+                       service: EventService = Depends(EventService)):
+    """Count published duties with declines only where the caller can arrange cover."""
+    if not 0 <= (end - start).days < 30:
+        raise HTTPException(422, "Choose up to 30 days")
+    db = service.dao.db
+    # Service duties use the original occurrence key, even when the event moves.
+    keys = [(event.series_id, event.original_date) for event in service.list_occurrences(
+        start, end, include_cancelled=False, order_of_service_only=False)]
+    query = select(DutyAssignment).join(Department).where(
+        DutyAssignment.state == "published",
+        or_(DutyAssignment.duty_date.between(start, end),
+            tuple_(DutyAssignment.service_series_id, DutyAssignment.service_original_date).in_(keys)),
+        Department.active.is_(True), Department.roster_enabled.is_(True))
+    if not (is_superadmin(db, actor.person_id) or _global(db, actor, "departments.edit")):
+        if not actor.person_id:
+            return {"count": 0}
+        query = query.where(DutyAssignment.department_id.in_(roster_ids(db, actor.person_id, write=True)))
+    return {"count": sum(needs_cover(db, duty) for duty in db.scalars(query))}
+
+
 @router.get("/calendar/duties")
 def calendar_duties(start: date, end: date, actor=Depends(get_current_user),
                     service: EventService = Depends(EventService)):
