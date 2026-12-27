@@ -5,7 +5,7 @@ from fastapi_pagination import Page, Params
 from fastapi_pagination.ext.sqlalchemy import paginate
 
 from fastapi import Depends
-from sqlalchemy import case, and_, or_
+from sqlalchemy import case, and_, or_, func, select
 
 from src.app.database import get_db, SessionLocal
 from src.app.people.models.database import models
@@ -16,8 +16,29 @@ class HouseholdDAO:
     def __init__(self, db: SessionLocal = Depends(get_db)):
         self.db=db
 
-    def get_all_households(self, params: Params = Params(page=1, size=100)) -> Page[models.Household]:
-        return paginate(self.db.query(models.Household).order_by(models.Household.id), params)
+    def get_all_households(self, params: Params = Params(page=1, size=100), *, search="", member_count=None) -> Page[models.Household]:
+        household, person = models.Household, models.Person
+        query = self.db.query(household)
+        term = " ".join(search.split())
+        if term:
+            # EXISTS keeps pagination stable when several members match the same name.
+            surname = func.coalesce(person.last_name, "")
+            names = [
+                func.trim(func.coalesce(first, "") + " " + surname)
+                for first in (person.first_name, person.preferred_name)
+            ]
+            matches = or_(*(name.icontains(term, autoescape=True) for name in names))
+            query = query.filter(or_(
+                household.name.icontains(term, autoescape=True),
+                household.leader.has(matches),
+                household.people.any(matches),
+            ))
+        if member_count:
+            links = models.HouseholdPerson.c
+            count = select(func.count(links.person_id.distinct())).where(
+                links.household_id == household.id).scalar_subquery()
+            query = query.filter(count >= 5 if member_count == 5 else count == member_count)
+        return paginate(query.order_by(household.id), params)
 
     def get_household_by_id(self, id):
         return self.db.query(models.Household).filter(models.Household.id == id).first()
