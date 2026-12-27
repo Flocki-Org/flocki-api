@@ -497,8 +497,13 @@ def dashboard_declines(start: date, end: date, actor=Depends(get_current_user),
     if not 0 <= (end - start).days < 30:
         raise HTTPException(422, "Choose up to 30 days")
     db = service.dao.db
+    # Service duties use the original occurrence key, even when the event moves.
+    keys = [(event.series_id, event.original_date) for event in service.list_occurrences(
+        start, end, include_cancelled=False, order_of_service_only=False)]
     query = select(DutyAssignment).join(Department).where(
-        DutyAssignment.state == "published", DutyAssignment.duty_date.between(start, end),
+        DutyAssignment.state == "published",
+        or_(DutyAssignment.duty_date.between(start, end),
+            tuple_(DutyAssignment.service_series_id, DutyAssignment.service_original_date).in_(keys)),
         Department.active.is_(True), Department.roster_enabled.is_(True))
     if not (is_superadmin(db, actor.person_id) or _global(db, actor, "departments.edit")):
         if not actor.person_id:
