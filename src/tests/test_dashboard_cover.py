@@ -24,11 +24,13 @@ def test_count_scoped_to_editor_and_published_duties(monkeypatch):
     ids = Mock(return_value=[8])
     monkeypatch.setattr(router, "roster_ids", ids)
     monkeypatch.setattr(router, "needs_cover", lambda db, duty: duty)
-    service = SimpleNamespace(dao=SimpleNamespace(db=db))
+    service = SimpleNamespace(dao=SimpleNamespace(db=db), list_occurrences=Mock(return_value=[
+        SimpleNamespace(series_id=12, original_date=date(2026, 11, 29))]))
     day = date(2026, 12, 1)
     assert router.dashboard_declines(day, day, SimpleNamespace(person_id=2), service) == {"count": 1}
     ids.assert_called_once_with(db, 2, write=True)
     sql = str(db.scalars.call_args.args[0].compile(compile_kwargs={"literal_binds": True}))
     assert "department_id IN (8)" in sql and "'published'" in sql
+    assert "2026-11-29" in sql
     with pytest.raises(HTTPException):
         router.dashboard_declines(day, date(2026, 12, 31), SimpleNamespace(person_id=2), service)
