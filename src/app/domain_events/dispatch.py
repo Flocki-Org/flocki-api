@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from src.app.i18n import language, delivery_locale, tr
 from src.app.domain_events import content, email_templates, email_transport, outbox
 from src.app.domain_events.models import AccessRequest, Delivery, DomainEvent, Rule
 from src.app.domain_events.registry import CATALOG
@@ -399,7 +400,10 @@ async def claim_delivery(session, *, at=None):
         _finish(job, "blocked", at, error="external delivery is disabled in demo workspaces")
         return prepared
     try:
-        label = CATALOG[rule.event_type].label
+        if not job.delivery_locale:
+            job.delivery_locale = await session.run_sync(delivery_locale, job)
+        prepared["locale"] = job.delivery_locale
+        label = tr(CATALOG[rule.event_type].label, job.delivery_locale)
         if job.target_kind == "email":
             job.rule_id = rule.id
             provider = email_transport.provider()
@@ -449,6 +453,11 @@ async def claim_delivery(session, *, at=None):
 
 
 async def recheck_delivery(session, claimed, *, at=None):
+    with language(claimed.get("locale")):
+        return await _recheck_delivery(session, claimed, at=at)
+
+
+async def _recheck_delivery(session, claimed, *, at=None):
     """Recheck cancellation, eligibility and configuration after the claim commit."""
     at = at or now()
     job = await session.get(Delivery, claimed["id"], with_for_update=True)
@@ -539,7 +548,7 @@ async def recheck_delivery(session, claimed, *, at=None):
             claimed["config"], trust = destination
             claimed["options"] = {"trusted_members": trust}
     if claimed.get("send") and job.target_kind != "email":
-        label = CATALOG[rule.event_type].label
+        label = tr(CATALOG[rule.event_type].label)
         if job.target_kind in {"telegram_dm", "telegram_chat"}:
             from src.app.telegram.delivery import notice_text, user_id_for_person
             shared = job.target_kind == "telegram_chat"
@@ -573,6 +582,11 @@ def trusted_channel_details(db, event, config, trust):
 
 
 async def send_claimed_delivery(claimed):
+    with language(claimed.get("locale")):
+        return await _send_claimed_delivery(claimed)
+
+
+async def _send_claimed_delivery(claimed):
     from src.app.domain_events.slack_transport import send_notice
 
     if claimed.get("transport") == "email":

@@ -53,6 +53,7 @@ class DutyAssignment(Base):
 class DutyReply(Base):
     """One invitation and answer per person, including individual team members."""
     __tablename__ = "ministry_duty_replies"
+    delivery_locale = Column(String(16))
     assignment_id = Column(Integer, ForeignKey("ministry_duty_assignments.id", ondelete="CASCADE"), primary_key=True)
     person_id = Column(Integer, ForeignKey("people.id", ondelete="CASCADE"), primary_key=True)
     response = Column(String(16))

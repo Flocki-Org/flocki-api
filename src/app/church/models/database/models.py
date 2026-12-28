@@ -6,6 +6,7 @@ from sqlalchemy.orm import relationship
 
 class Church(Base):
     __tablename__ = 'church'
+    default_locale = Column(String(16), nullable=False, server_default="en", default="en")
     id = Column(Integer, primary_key=True, index=True)
     created = Column(DateTime, nullable=False)
     website = Column(String)

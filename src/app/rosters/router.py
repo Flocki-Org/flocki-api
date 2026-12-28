@@ -977,6 +977,7 @@ def remind(department_id: int, slot_id: int, person_id: int, actor=Depends(get_c
         reply = m.DutyReply(assignment_id=slot_id, person_id=person_id)
         db.add(reply)
     reply.delivery = "pending"
+    reply.delivery_locale = None
     reply.attempts = 0
     reply.next_attempt = stamp
     reply.token_hash = reply.destination_hash = None

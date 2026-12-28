@@ -10,6 +10,8 @@ anyio==4.16.0
     # via
     #   httpx
     #   starlette
+babel==2.19.0
+    # via -r requirements.in
 bcrypt==5.0.0
     # via -r requirements.in
 boto3==1.43.123

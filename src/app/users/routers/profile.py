@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.app.database import get_db
+from src.app.i18n import Locale
 from src.app.people.models.database.models import Person
 from src.app.users.models.database.models import ProfileAvatar, User
 from src.app.users.models.login import TokenData
@@ -25,6 +26,7 @@ Phone = Annotated[str, StringConstraints(strip_whitespace=True, max_length=32, p
 
 
 class ProfileDetails(BaseModel):
+    ui_locale: Locale | None = None
     model_config = ConfigDict(extra="forbid")
     first_name: Name
     last_name: Name
@@ -69,6 +71,8 @@ def update_profile(payload: ProfileDetails, response: Response, actor: TokenData
     old_names = (account.first_name, account.last_name)
     account.first_name, account.last_name = payload.first_name, payload.last_name
     account.mobile_number = payload.mobile_number
+    if "ui_locale" in payload.model_fields_set:
+        account.ui_locale = payload.ui_locale
     if old_names != (payload.first_name, payload.last_name) and account.person_id is not None:
         person = db.get(Person, account.person_id)
         if person and person.archived_at is None:

@@ -5,6 +5,7 @@ from sqlalchemy import select
 from hashlib import sha256
 from sqlalchemy.orm import Session
 
+from src.app.i18n import tr
 from src.app.domain_events.models import Delivery
 from src.app.domain_events.registry import CATALOG
 from src.app.rosters.models import DutyAssignment
@@ -156,7 +157,7 @@ def notice_text(*, label: str, open_link: str | None, shared: bool, event_type: 
     # Rich summaries have already been access-filtered. Keep the escaped HTML
     # and intact link inside Telegram's limit, including unusually escaped input.
     from html import escape as escape_attribute
-    link = f'<a href="{escape_attribute(open_link, quote=True)}">Open in Flocki</a>' if open_link else ""
+    link = f'<a href="{escape_attribute(open_link, quote=True)}">{tr("Open in Flocki")}</a>' if open_link else ""
     parts = (body if body is not None else heading).splitlines()
     lines = []
     used = len(link) + 1

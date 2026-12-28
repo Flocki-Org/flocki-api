@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 
 from src.app.domain_events import email_templates, email_transport
 from src.app.domain_events.models import Delivery, EmailVersion, EmailSuppression, EmailTemplate, EventType, Rule
+from src.app.i18n import tr
 from src.app.domain_events.registry import CATALOG
 
 from src.app.domain_events.rule_input import RuleInput
@@ -452,7 +453,7 @@ def list_rules(capability_only: bool = False, db=DB, actor=Actor):
         email_configured=bool(email_transport.provider() and email_origin()),
         email_templates=[describe_template(t) for t in templates],
         can_manage=True, admin=access.admin,
-        types=[dict(key=t.key, label=t.label, scope_kind=CATALOG[t.key].scope_kind,
+        types=[dict(key=t.key, label=tr(t.label), scope_kind=CATALOG[t.key].scope_kind,
                     variables=email_templates.available(t.key), filter_kinds=list(CATALOG[t.key].filter_kinds)) for t in db.scalars(event_types)],
         rules=[describe(rule) for rule in db.scalars(rules)],
         groups=[dict(id=i, label=name) for i, name in groups.items()],

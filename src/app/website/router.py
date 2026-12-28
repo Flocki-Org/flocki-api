@@ -202,7 +202,8 @@ def public_image(
 
 @public_router.get("/website")
 def website(doc=Depends(hosted), db=Depends(get_db)):
-    return {**public_data(db, doc), "is_demo": require_tenant().is_demo}
+    from src.app.i18n import church_locale
+    return {**public_data(db, doc), "default_locale": church_locale(db), "is_demo": require_tenant().is_demo}
 
 
 @public_router.get("/events")

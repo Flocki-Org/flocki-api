@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import Float, String, cast, func, literal, select, or_, and_, false, case, Date
 from sqlalchemy.orm import aliased, selectinload
+from src.app.i18n import tr
 from src.app.access.service import scopes_for, is_superadmin
 from src.app.customfields.policy import FieldAccess
 from src.app.customfields.models.database.models import CustomFieldDefinition, CustomFieldValue
@@ -43,7 +44,7 @@ class Field:
         return ["eq", "ne", "in", "is_set", "not_set"] if self.choices is not None else OPS[self.type]
 
     def metadata(self, key):
-        return dict(key=key, label=self.label, type=self.type, operators=self.operators(),
+        return dict(key=key, label=self.label if key.startswith("person.custom.") else tr(self.label), type=self.type, operators=self.operators(),
                     choices=[{"value":value,"label":label} for value,label in self.choices] if self.choices is not None else None)
 
 
@@ -70,7 +71,7 @@ class RelatedScope:
     relations: dict = dataclass_field(default_factory=dict)
 
     def metadata(self, key):
-        return dict(key=key, label=self.label,
+        return dict(key=key, label=self.label if key.startswith("person.custom.") else tr(self.label),
                     fields=[f.metadata(k) for k,f in self.fields.items()])
 
 

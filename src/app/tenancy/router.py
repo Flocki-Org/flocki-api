@@ -39,6 +39,7 @@ LOGO_MAX_PIXELS = 24_000_000
 
 
 class BootstrapView(BaseModel):
+    default_locale: str = "en"
     slug: str
     status: str
     name: str | None
@@ -115,18 +116,12 @@ def _validated_logo(file: UploadFile) -> UploadFile:
     return UploadFile(output, filename=uuid4().hex + ".webp", headers=Headers({"content-type": "image/webp"}))
 
 
-def _church_name(db: Session, fallback: str) -> str:
-    church = db.scalar(select(Church).limit(1))
-    if church and church.name:
-        return church.name
-    return fallback
-
-
 @router.get("/tenant/bootstrap", response_model=BootstrapView, response_model_exclude_defaults=True)
 def bootstrap(db: Session = DB):
     tenant = require_tenant()
-    name = tenant.slug if tenant.status == "pending_setup" else _church_name(db, tenant.slug)
-    return BootstrapView(slug=tenant.slug, status=tenant.status, name=name, is_demo=tenant.is_demo)
+    church = None if tenant.status == "pending_setup" else db.scalar(select(Church).limit(1))
+    name = church.name if church and church.name else tenant.slug
+    return BootstrapView(default_locale=church.default_locale if church else "en", slug=tenant.slug, status=tenant.status, name=name, is_demo=tenant.is_demo)
 
 
 @router.post("/internal/provisioning/tokens")
@@ -230,6 +225,7 @@ def complete_setup(
             church = Church(
                 created=datetime.now(),
                 name=payload.church.name,
+                default_locale=payload.church.default_locale,
                 website=str(payload.church.website) if payload.church.website else None,
                 email=str(payload.church.email) if payload.church.email else None,
                 phone=payload.church.phone,

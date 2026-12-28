@@ -103,6 +103,7 @@ REVISIONS = (
     "078_reporting_foundation",
     "079_reporting_attendance",
     "080_reporting_first_visits",
+    "081_localisation",
 )
 REVISION = REVISIONS[-1]
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql" / "migrations"

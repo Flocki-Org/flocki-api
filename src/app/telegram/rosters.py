@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from src.app.i18n import tr, assignment_date
 from src.app.events.daos.eventDAO import EventDAO
 from src.app.events.services.eventService import EventService
 from src.app.rosters.models import DutyReply
@@ -19,6 +20,7 @@ from src.app.telegram.service import _now
 from src.app.tenancy.context import current_tenant
 
 log = logging.getLogger(__name__)
+
 ACTIONS = (("accepted", "Accept"), ("declined", "Decline"), ("tentative", "Tentative"))
 ACTION_VALUES = {choice for choice, _ in ACTIONS}
 LABELS = {"accepted": "Accepted", "declined": "Declined", "tentative": "Tentative"}
@@ -58,16 +60,14 @@ def _expires_at(day, clock) -> datetime:
     return local.astimezone(UTC).replace(tzinfo=None)
 
 
-def assignment_text(slot, info, *, response=None) -> str:
+def assignment_text(slot, info, *, response=None, locale=None) -> str:
     from src.app.rosters.replies import ZONE
 
     day, clock = info["date"], info["time"]
-    when = day.strftime("%A, %d %B %Y")
-    if clock:
-        when += clock.strftime(" at %H:%M")
+    when = assignment_date(day, clock, locale)
     when += f" ({ZONE.key})"
     lines = [
-        escape("Flocki: Can you serve?"),
+        escape("Flocki: " + tr("Can you serve?", locale)),
         escape(slot.label or "Duty"),
         escape(info.get("ministry") or ""),
         escape(when),
@@ -77,9 +77,9 @@ def assignment_text(slot, info, *, response=None) -> str:
     if info.get("team"):
         lines.append(escape(info["team"]))
     if slot.note:
-        lines.append(escape(f"Notes: {slot.note}"))
+        lines.append(escape(tr("Notes", locale) + ": " + slot.note))
     if response:
-        lines.append(escape(f"Your reply: {LABELS.get(response, response)}"))
+        lines.append(escape(tr("Your reply", locale) + ": " + tr(LABELS.get(response, response), locale)))
     return "\n".join(line for line in lines if line)
 
 
@@ -110,10 +110,10 @@ def prepare_buttons(db: Session, job: DutyReply, slot, info, config: TelegramCon
             created_at=now,
             updated_at=now,
         ))
-        buttons.append({"text": label, "callback_data": token})
+        buttons.append({"text": tr(label, job.delivery_locale), "callback_data": token})
     db.flush()
     return {
-        "text": assignment_text(slot, info),
+        "text": assignment_text(slot, info, locale=job.delivery_locale),
         "reply_markup": {"inline_keyboard": [buttons]},
         "chat_id": int(link.private_chat_id),
         "user_id": int(link.telegram_user_id),
@@ -203,12 +203,13 @@ def handle_callback(db: Session, config: TelegramConfig, query: dict) -> dict:
         result["toast"] = "This assignment changed. Use the latest invitation."
         return result
     reply = next((row for row in slot.replies if row.person_id == person.id), None)
+    locale = reply.delivery_locale if reply else None
     current_response = reply.response if reply else None
     if current_response == interaction.action:
         interaction.state = "used"
         interaction.updated_at = now
-        result["toast"] = f"Already recorded: {LABELS[interaction.action]}."
-        result["edit"] = _edit_payload(config, link, interaction, slot, info, current_response)
+        result["toast"] = tr("Already recorded", locale) + ": " + tr(LABELS[interaction.action], locale) + "."
+        result["edit"] = _edit_payload(config, link, interaction, slot, info, current_response, locale)
         return result
     try:
         replies.record(db, slot, person.id, interaction.action, source="telegram", commit=False)
@@ -217,18 +218,18 @@ def handle_callback(db: Session, config: TelegramConfig, query: dict) -> dict:
         return result
     interaction.state = "used"
     interaction.updated_at = _now()
-    result["toast"] = f"Recorded: {LABELS[interaction.action]}."
-    result["edit"] = _edit_payload(config, link, interaction, slot, info, interaction.action)
+    result["toast"] = tr("Recorded", locale) + ": " + tr(LABELS[interaction.action], locale) + "."
+    result["edit"] = _edit_payload(config, link, interaction, slot, info, interaction.action, locale)
     return result
 
 
-def _edit_payload(config, link, interaction, slot, info, response):
+def _edit_payload(config, link, interaction, slot, info, response, locale):
     message_id = interaction.message_id
     if not message_id:
         return None
     return {
         "chat_id": int(link.private_chat_id),
         "message_id": int(message_id),
-        "text": assignment_text(slot, info, response=response),
+        "text": assignment_text(slot, info, response=response, locale=locale),
         "token": config.token_encrypted,
     }
