@@ -1317,3 +1317,25 @@ def test_final_service_notification_includes_running_order_and_sermon(events, db
     db.flush()
     assert not content.details(db, event, shared=True)
     assert content.recipient_details(db, 1, event) is None
+
+
+def test_past_services_exclude_today_and_preserve_service_scope(monkeypatch):
+    from unittest.mock import Mock
+    from src.app.events.routers import event
+
+    service, actor = Mock(), object()
+    service.list_occurrences.return_value = ["older", "hidden", "recent"]
+    visible = Mock(return_value=["older", "recent"])
+    monkeypatch.setattr(event, "visible_occurrences", visible)
+    monkeypatch.setattr(event.leading, "annotate", Mock())
+    monkeypatch.setattr(event, "grant_scopes", lambda *_: {"assigned"})
+    today = datetime.date.today()
+    assert event.past_services(14, service, actor) == ["recent", "older"]
+    service.list_occurrences.assert_called_once_with(
+        today - datetime.timedelta(days=14), today - datetime.timedelta(days=1), None, None, True, True
+    )
+    visible.assert_called_once_with(service.dao.db, actor, service.list_occurrences.return_value, services_only=True)
+    monkeypatch.setattr(event, "grant_scopes", lambda *_: set())
+    with pytest.raises(event.HTTPException) as exc:
+        event.past_services(14, service, actor)
+    assert exc.value.status_code == 403

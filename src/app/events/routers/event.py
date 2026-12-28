@@ -182,9 +182,22 @@ def upcoming_services(days: int = Query(28, ge=1, le=180), service: EventService
                       current_user=Depends(get_sermon_actor)):
     """Upcoming events whose type has an order of service, with their planning state."""
     today = datetime.date.today()
+    return _service_window(service, current_user, today, today + datetime.timedelta(days=days))
+
+
+@router.get("/services/past", response_model=List[OccurrenceView])
+def past_services(days: int = Query(28, ge=1, le=180), service: EventService = Depends(EventService),
+                  current_user=Depends(get_sermon_actor)):
+    """Previous calendar days, newest service first. Today stays in upcoming."""
+    today = datetime.date.today()
+    rows = _service_window(service, current_user, today - datetime.timedelta(days=days), today - datetime.timedelta(days=1))
+    return list(reversed(rows))
+
+
+def _service_window(service, current_user, start, end):
     if not grant_scopes(service.dao.db, current_user, "services.view"):
         forbid()
-    rows = _handle(service.list_occurrences, today, today + datetime.timedelta(days=days), None, None, True, True)
+    rows = _handle(service.list_occurrences, start, end, None, None, True, True)
     visible = visible_occurrences(service.dao.db, current_user, rows, services_only=True)
     leading.annotate(service.dao.db, visible)
     return visible
