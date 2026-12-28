@@ -159,6 +159,8 @@ def get_current_user(token: str = Depends(oauth2_scheme), auth_service: AuthServ
 
 
 class CurrentAccount(BaseModel):
+    ui_locale: str | None = None
+    effective_locale: str = "en"
     user: DisplayUser
     person: BasicViewPerson | None
     grants: list[dict]
@@ -185,7 +187,9 @@ def auth_me(response: Response, actor: TokenData = Depends(get_current_user), au
         raise invalid_credentials()
     db = auth_service.user_DAO.db
     from src.app.access.group_scope import administered_groups, study_groups
+    from src.app.i18n import church_locale
     return CurrentAccount(
+        ui_locale=user.ui_locale, effective_locale=user.ui_locale or church_locale(db),
         user=auth_service.user_factory.create_display_user_from_user_entity(user),
         person=auth_service.linked_person(user),
         grants=[grant.model_dump() for grant in load_grants(db, user.person_id, user_id=user.id)],

@@ -15,6 +15,7 @@ class ChurchFactory:
     def create_church_entity_from_church(self, church):
         church_entity = models.Church(
                 name=church.name,
+                default_locale=church.default_locale,
                 description=church.description,
                 address_id=church.address_id,
                 phone=church.phone,
@@ -39,6 +40,7 @@ class ChurchFactory:
             id=church_entity.id,
             created=church_entity.created,
             name=church_entity.name,
+            default_locale=church_entity.default_locale or "en",
             description=church_entity.description,
             address=address_response,
             logo_image=logo_image_response,

@@ -5,6 +5,7 @@ from html import escape
 
 from sqlalchemy import or_, select
 
+from src.app.i18n import tr, language, assignment_date, recipient_locale
 from src.app import slack
 from src.app.domain_events import dispatch, email_limits, email_transport, outbox, slack_transport
 from src.app.domain_events.models import EmailSuppression
@@ -19,8 +20,8 @@ from src.app.users.models.database.models import User
 OPTIONS = (("accepted", "Accept"), ("tentative", "Tentatively accept"), ("declined", "Decline"))
 
 
-def links(origin, token):
-    return [(label, f"{origin}/roster-reply#{choice}.{token}") for choice, label in OPTIONS]
+def links(origin, token, locale=None):
+    return [(tr(label, locale), f"{origin}/roster-reply#{choice}.{token}") for choice, label in OPTIONS]
 
 
 def slack_target(db, person, account):
@@ -70,19 +71,20 @@ def prepare(db, job):
     from src.app.rosters.lineups import serving_team
     group_id = serving_team(db, slot) if slot.purpose == "position" else slot.group_id
     day, clock = info["date"], info["time"]
-    when = day.strftime("%A, %d %B %Y") + (clock.strftime(" at %H:%M") if clock else "")
+    job.delivery_locale = job.delivery_locale or recipient_locale(db, person, account)
+    when = assignment_date(day, clock, job.delivery_locale)
     description = " · ".join(filter(None, (slot.label, info["ministry"], info["team"], info["service"])))
     description = f"{description}\n{when}"
     if slot.note:
-        description += f"\nAssignment notes: {slot.note}"
+        description += f"\n{tr('Assignment notes', job.delivery_locale)}: {slot.note}"
     return (description, slack_target(db, person, account),
             email_target(db, person, account, group_id),
             account.id if account else f"person-{person.id}", group_id)
 
 
-def message(recipient, description, actions):
-    heading = "Can you serve?"
-    note = "Confirm your first reply without signing in. To change it later, sign in to Flocki."
+def message(recipient, description, actions, locale=None):
+    heading = tr("Can you serve?", locale)
+    note = tr("Confirm your first reply without signing in. To change it later, sign in to Flocki.", locale)
     text = "\n\n".join([heading, description, *(f"{name}: {url}" for name, url in actions), note])
     buttons = " ".join(
         f'<a style="display:inline-block;background:{colour};color:white;padding:12px 16px;'
@@ -91,9 +93,9 @@ def message(recipient, description, actions):
     )
     html = f"""<!doctype html><html><body style="background:#f1f5f9;padding:20px">
     <div style="margin:auto;max-width:520px;background:white;padding:24px;font:16px/1.6 Arial,sans-serif;color:#1e293b">
-    <strong>Flocki · Roster assignment</strong><h1>{heading}</h1>
+    <strong>{tr('Flocki · Roster assignment', locale)}</strong><h1>{heading}</h1>
     <p>{escape(description).replace(chr(10), '<br>')}</p>{buttons}<p>{note}</p></div></body></html>"""
-    return email_transport.Message(recipient, "Can you serve? Your Flocki roster assignment", text, html)
+    return email_transport.Message(recipient, tr("Can you serve? Your Flocki roster assignment", locale), text, html)
 
 
 def _finish(job, delivery, at, *, error=None, provider_message_id=None):
@@ -176,6 +178,7 @@ async def claim_one(session, *, at=None):
         _finish(job, "obsolete", at, error="assignment is no longer eligible")
         return claimed
     description, target, address, principal, group_id = prepared
+    claimed["locale"] = job.delivery_locale
     reply_token = secrets.token_urlsafe(32)
     job.token_hash = token_digest(reply_token)
     try:
@@ -197,7 +200,7 @@ async def claim_one(session, *, at=None):
         provider, origin = email_transport.provider(), dispatch.email_origin()
         if not address or not provider or not origin:
             raise email_transport.EmailBlocked()
-        mail = email_limits.with_unsubscribe(message(address, description, links(origin, reply_token)),
+        mail = email_limits.with_unsubscribe(message(address, description, links(origin, reply_token, job.delivery_locale), job.delivery_locale),
                                              principal, group_id)
         job.destination_hash = email_limits.digest(address)
         claimed.update(send=True, transport="email", provider=provider, mail=mail,
@@ -209,6 +212,11 @@ async def claim_one(session, *, at=None):
 
 
 async def recheck_one(session, claimed, *, at=None):
+    with language(claimed.get("locale")):
+        return await _recheck_one(session, claimed, at=at)
+
+
+async def _recheck_one(session, claimed, *, at=None):
     at = at or now()
     job = await session.get(DutyReply, (claimed["assignment_id"], claimed["person_id"]), with_for_update=True)
     if not job or job.claim_token != claimed["token"] or job.delivery != "pending" or job.response:
@@ -259,6 +267,11 @@ async def recheck_one(session, claimed, *, at=None):
 
 
 async def send_claimed(claimed):
+    with language(claimed.get("locale")):
+        return await _send_claimed(claimed)
+
+
+async def _send_claimed(claimed):
     if claimed.get("transport") == "telegram":
         from src.app.telegram import transport as telegram_transport
         payload = claimed["telegram"]
@@ -278,7 +291,7 @@ async def send_claimed(claimed):
         try:
             message_id = await slack_transport.send_notice(
                 claimed["config"], claimed["member"], direct_message=True,
-                label="Can you serve?\n" + claimed["description"],
+                label=tr("Can you serve?") + "\n" + claimed["description"],
                 roster_links=links(claimed["origin"], claimed["reply_token"]))
         except slack_transport.SlackBlocked:
             if claimed.get("address") and email_transport.provider() and dispatch.email_origin():

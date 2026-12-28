@@ -157,7 +157,8 @@ def test_email_without_account_requires_confirmation_and_supports_opt_out(setup)
     for _ in range(2):
         result = client.post(PREVIEW, json=dict(token=token))
         assert result.status_code == 200 and result.headers["cache-control"] == "private, no-store"
-        assert set(result.json()) == {"label", "ministry", "team", "date", "time", "service", "note"}
+        assert set(result.json()) == {"label", "ministry", "team", "date", "time", "service", "note", "display_locale"}
+        assert result.json()["display_locale"] == "en"
         assert result.json()["note"] == "Romans 8:1–11 <not markup>"
     assert client.get(CONFIRM).status_code == 405
     assert client.post(CONFIRM, json=dict(ANSWER, token="a" * 43)).status_code == 410
@@ -331,3 +332,18 @@ def test_existing_person_and_team_invitations_follow_account_link_without_republ
     db.expire_all()
     assert details(direct)["response"] == "accepted"
     assert details(team)["team_replies"][-1]["response"] == "accepted"
+
+
+def test_invitation_follows_person_language_and_keeps_original_date_and_actions(setup):
+    db, client, mail = setup
+    db.get(Person, 3).preferred_language = "Deutsch"
+    db.commit()
+    slot = duty(db, 3, note="Bring the blue folder")
+    drain(db)
+    sent = mail.send.await_args.args[0]
+    assert "Zusagen" in sent.html and "Bring the blue folder" in sent.text
+    assert "Januar" in sent.text
+    token = re.search(r"/roster-reply#accepted\.([\w-]+)", sent.html)[1]
+    assert db.get(DutyReply, (slot, 3)).delivery_locale == "de"
+    assert client.post(PREVIEW, json={"token": token}).json()["display_locale"] == "de"
+    assert client.post(CONFIRM, json=dict(ANSWER, token=token, response="accepted")).json() == {"response": "accepted"}

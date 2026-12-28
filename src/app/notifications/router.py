@@ -6,6 +6,7 @@ from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
+from src.app.i18n import tr, date_label
 from src.app.database import get_db
 from src.app.events.models.database.models import EventOccurrence
 from src.app.events.permissions import allows_plan, grant_scopes, visible_occurrences
@@ -182,7 +183,7 @@ def audiences(db, actor, service):
                 day = slot.duty_date or service.get_occurrence(slot.service_series_id, slot.service_original_date).date
             except (HTTPException, NoOccurrenceException, NoSeriesException):
                 return None
-            return f"{slot.label} · {day:%d %b}", f"/ministries/{slot.department_id}/roster?start={day}"
+            return f"{slot.label} · {date_label(day, '%d %b', 'd MMM')}", f"/ministries/{slot.department_id}/roster?start={day}"
         if kind == "leader_review":
             from src.app.rosters import leading
             from src.app.rosters.models import DutyAssignment
@@ -196,13 +197,13 @@ def audiences(db, actor, service):
             if personal_response(slot) != "declined" and slot.response != "withdrawn" and not occ.leader_review:
                 return None
             day = occ.moved_to_date or occ.original_date
-            return f"Service leader · {day:%d %b}", f"/ministries/{slot.department_id}/roster?start={day}"
+            return f"Service leader · {date_label(day, '%d %b', 'd MMM')}", f"/ministries/{slot.department_id}/roster?start={day}"
         if kind == "roster_release":
             from src.app.rosters.models import DutyAssignment as ReleasedDuty
             released = db.get(ReleasedDuty, id)
             if (released and released.person_id == actor.person_id and released.state == "cancelled"
                     and released.service_original_date):
-                return f"{released.label} · {released.service_original_date:%d %b}", "/my-assignments"
+                return f"{released.label} · {date_label(released.service_original_date, '%d %b', 'd MMM')}", "/my-assignments"
             return None
         if kind == "roster_duty":
             from src.app.rosters.replies import current, local_now
@@ -212,7 +213,7 @@ def audiences(db, actor, service):
                 return None
             slot, _, details = context
             offset = max(0, (details["date"] - local_now().date()).days // 30 * 30)
-            return f"{slot.label} · {details['date']:%d %b}", f"/my-assignments?offset={offset}"
+            return f"{slot.label} · {date_label(details['date'], '%d %b', 'd MMM')}", f"/my-assignments?offset={offset}"
         if kind == "flow_entry":
             from src.app.people_flows.service import resolve_entry
             return resolve_entry(db, actor, id)
@@ -257,7 +258,7 @@ def audiences(db, actor, service):
         else:
             return None
         path = f"{view.series_id}/{view.original_date}"
-        detail = f"{view.title} · {view.date:%d %b %Y}"
+        detail = f"{view.title} · {date_label(view.date, '%d %b %Y', 'medium')}"
         service_grants = scopes("services.view")
         if view.event_type.has_order_of_service and service_grants:
             if "global" in service_grants or allows_plan(db, actor, service.get_plan(view.series_id, view.original_date)):
@@ -342,7 +343,7 @@ def inbox(before: int | None = Query(None, gt=0), limit: int = Query(20, ge=1, l
             if key and CATALOG[key].target_type == item.target_type:
                 label = details(db, type("Activity", (), {"event_type": key, "entity_id": item.target_id})()) or label
         items.append({"id": item.id, "section": ({"people_flows": "People Flows", "activity": "Activity"}[item.section]
-                                            if item.section in {"people_flows", "activity"} else SECTIONS[item.section][0]), "title": title,
+                                            if item.section in {"people_flows", "activity"} else SECTIONS[item.section][0]), "title": tr(title),
                       "detail": label, "path": link, "created_at": item.created_at.replace(tzinfo=timezone.utc),
                       "read": item.read_at is not None})
     return {"items": items, "unread_count": unread_count, "next_before": cursor}

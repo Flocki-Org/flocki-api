@@ -5,6 +5,7 @@ from src.app.database import Base
 
 class User(Base):
     __tablename__ = 'users'
+    ui_locale = Column(String(16))
     id = Column(Integer, primary_key=True, index=True)
     first_name = Column(String)
     last_name = Column(String)

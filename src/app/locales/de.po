@@ -1,0 +1,1007 @@
+#, python-brace-format
+msgid ", until {date}"
+msgstr ", bis {date}"
+
+msgid "1st"
+msgstr "1."
+
+msgid "2nd"
+msgstr "2."
+
+msgid "3rd"
+msgstr "3."
+
+msgid "4th"
+msgstr "4."
+
+msgid "5th"
+msgstr "5."
+
+msgid "A source sheet has invalid page dimensions."
+msgstr "Ein Quellblatt hat ungültige Seitenabmessungen."
+
+msgid "A source sheet has no pages."
+msgstr "Ein Quelltext hat keine Seiten."
+
+msgid "A source sheet is encrypted."
+msgstr "Ein Source Sheet ist verschlüsselt."
+
+msgid "A source sheet is not a PDF."
+msgstr "Ein Source Sheet ist kein PDF."
+
+msgid "A volunteer declined · review roster"
+msgstr "Ein Freiwilliger abgelehnt · Überprüfungsdienstplan"
+
+msgid "A volunteer is unavailable · review roster"
+msgstr "Ein Freiwilliger ist nicht verfügbar · Übersichtsliste"
+
+msgid "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+msgstr "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+
+msgid "Absent at last selected meetings"
+msgstr "Nicht anwesend bei den letzten ausgewählten Sitzungen"
+
+msgid "Accept"
+msgstr "Zusagen"
+
+msgid "Accepted"
+msgstr "Zugesagt"
+
+msgid "Access requested"
+msgstr "Antrag auf Zugang"
+
+msgid "Active enrollments past their effective deadline."
+msgstr "Aktive Registrierungen über ihre effektive Frist hinaus."
+
+msgid "Active flow enrollments older than 14 days."
+msgstr "Aktive Flow-Registrierungen älter als 14 Tage."
+
+msgid "Active published People Flow"
+msgstr "Aktiv veröffentlicht People Flow"
+
+msgid "Activity"
+msgstr "Tätigkeit"
+
+msgid "Activity details"
+msgstr "Angaben Tätigkeit"
+
+msgid "Activity summary"
+msgstr "Zusammenfassung der Tätigkeit"
+
+msgid "Add one envelope to the caller's transaction without fan-out or external I/O."
+msgstr "Fügen Sie einen Umschlag zur Transaktion des Anrufers ohne Fan-Out oder externe E / A hinzu."
+
+msgid "Administrator access required"
+msgstr "Administratorzugriff erforderlich"
+
+msgid "All day"
+msgstr "Ganztägig"
+
+msgid "Already recorded"
+msgstr "Bereits gespeichert"
+
+msgid "Anonymous guests"
+msgstr "Anonyme Gäste"
+
+msgid "Apologies"
+msgstr "Entschuldigt"
+
+msgid "Assemble downloads without carrying over source links, actions or annotations."
+msgstr "Setzen Sie Downloads zusammen, ohne Quelllinks, Aktionen oder Anmerkungen zu übertragen."
+
+msgid "Assigned"
+msgstr "Zuweisend"
+
+msgid "Assigned to"
+msgstr "Beauftragt an"
+
+msgid "Assigned to (current)"
+msgstr "Zugeordnet an (current)"
+
+msgid "Assignee"
+msgstr "Empfänger"
+
+msgid "Assignment notes"
+msgstr "Hinweise zum Einsatz"
+
+msgid "Attendance and overdue follow-ups"
+msgstr "Teilnahme und überfällige Folgemaßnahmen"
+
+msgid "Attendance by meeting"
+msgstr "Teilnahme an Sitzungen"
+
+msgid "Attendance by person"
+msgstr "Anwesenheit von Personen"
+
+msgid "Attendance mode"
+msgstr "Anwesenheitsmodus"
+
+msgid "Attendance reporting requires administrator access"
+msgstr "Anwesenheitsmeldungen erfordern Administratorzugriff"
+
+msgid "Attendance trends"
+msgstr "Präsenztrends"
+
+msgid "Authorization"
+msgstr "Genehmigung"
+
+msgid "Back on the calendar"
+msgstr "Zurück im Kalender"
+
+msgid "Bearer "
+msgstr "Träger"
+
+msgid "Bible study confirmed absences"
+msgstr "Bibelstudium bestätigt Abwesenheiten"
+
+msgid "Bounded repeatable batch. Lock source rows against simultaneous edits."
+msgstr "Wiederholbarer Batch, Quelle sperren Reihen gegen simultane Bearbeitungen."
+
+msgid "Cache-Control"
+msgstr "Cache-Steuerung"
+
+msgid "Calendar event created"
+msgstr "Kalenderereignis erstellt"
+
+msgid "Can you serve?"
+msgstr "Kannst du diesen Dienst übernehmen?"
+
+msgid "Can you serve? Your Flocki roster assignment"
+msgstr "Kannst du diesen Dienst übernehmen? Dein Einsatz in Flocki"
+
+msgid "Cancelled"
+msgstr "Gestorben"
+
+msgid "Channel audience cannot be used for a direct message"
+msgstr "Channel Audience kann nicht für eine direkte Nachricht verwendet werden"
+
+msgid "Choose an attendance event series"
+msgstr "Wählen Sie eine Anwesenheitsveranstaltungsreihe"
+
+msgid "Choose an available attendance series"
+msgstr "Wählen Sie eine verfügbare Anwesenheitsserie aus"
+
+msgid "Choose assignee"
+msgstr "Wählen Sie Assignee"
+
+msgid "Choose board column"
+msgstr "Wählen Sie Board Spalte"
+
+msgid "Choose flow"
+msgstr "Wählen Sie den Fluss"
+
+msgid "Choose ministry"
+msgstr "Wählen Sie das Dienstbereich"
+
+msgid "Choose profile fields and filter the active directory."
+msgstr "Wählen Sie Profilfelder aus und filtern Sie das aktive Verzeichnis."
+
+msgid "Choose step"
+msgstr "Wählen Sie Schritt"
+
+msgid "Column"
+msgstr "Säule"
+
+msgid "Compare actual meetings and known totals. Missing registers remain unknown."
+msgstr "Vergleichen Sie die tatsächlichen Besprechungen mit den bekannten Gesamtzahlen. Fehlende Register bleiben unbekannt."
+
+msgid "Completed"
+msgstr "Abgeschlossen"
+
+msgid "Completed step"
+msgstr "Abgeschlossene Stufe"
+
+msgid "Confirm your first reply without signing in. Changes require a Flocki login."
+msgstr "Bestätigen Sie Ihre erste Antwort, ohne sich anzumelden. Änderungen erfordern ein Flocki-Login."
+
+msgid "Confirm your first reply without signing in. To change it later, sign in to Flocki."
+msgstr "Bestätige deine erste Antwort ohne Anmeldung. Für spätere Änderungen melde dich bei Flocki an."
+
+msgid "Conflicting linked identity"
+msgstr "In Konflikt stehende verknüpfte Identität"
+
+msgid "Conflicting person identity"
+msgstr "Identität einer Person, die im Widerspruch steht"
+
+msgid "Conflicting visitor identity"
+msgstr "In Konflikt stehende Besucheridentität"
+
+msgid "Content-Disposition"
+msgstr "Inhaltsbestimmung"
+
+msgid "Count active enrollments by current step and review the longest waits."
+msgstr "Zählen Sie aktive Einschreibungen nach aktuellen Schritten und überprüfen Sie die längsten Wartezeiten."
+
+msgid "Current column"
+msgstr "Aktuelle Spalte"
+
+msgid "Current group membership"
+msgstr "Aktuelle Gruppenmitgliedschaft"
+
+msgid "Current owner"
+msgstr "Derzeitiger Eigentümer"
+
+msgid "Current step"
+msgstr "Aktueller Schritt"
+
+msgid "Date joined"
+msgstr "Datum des Beitritts"
+
+msgid "Days in column"
+msgstr "Tage in Spalte"
+
+msgid "Days in current step"
+msgstr "Tage im aktuellen Schritt"
+
+msgid "Days in step"
+msgstr "Tage in Schritt"
+
+msgid "Decline"
+msgstr "Absagen"
+
+msgid "Declined"
+msgstr "Abgesagt"
+
+msgid "Description"
+msgstr "Beschreibung"
+
+msgid "Domain event requires positive database identifiers"
+msgstr "Domain-Event erfordert positive Datenbank-Identifikatoren"
+
+msgid "Due"
+msgstr "Fällig"
+
+msgid "Due date"
+msgstr "Fälligkeitsdatum"
+
+msgid "Duty"
+msgstr "Dienst"
+
+msgid "Email notifications"
+msgstr "E-Mail-Benachrichtigungen"
+
+msgid "Email · "
+msgstr "E-Mail:"
+
+msgid "Entered a People Flow step"
+msgstr "Betreten eines People Flow-Schrittes"
+
+msgid "Entered column"
+msgstr "Eingetragene Spalte"
+
+msgid "Entered column (UTC)"
+msgstr "Eingetragene Spalte (UTC)"
+
+msgid "Entered step"
+msgstr "Eingetretene Stufe"
+
+msgid "Entered step (UTC)"
+msgstr "Eingesprungene Stufe (UTC)"
+
+msgid "Event"
+msgstr "Veranstaltung"
+
+msgid "Event does not accept this activity party"
+msgstr "Event akzeptiert diese Aktivitätsparty nicht"
+
+msgid "Event not found"
+msgstr "Ereignis nicht gefunden"
+
+#, python-brace-format
+msgid "Every {n} months on the {day}"
+msgstr "Alle {n} Monate am {day}"
+
+#, python-brace-format
+msgid "Every {n} weeks on {days}"
+msgstr "Alle {n} Wochen · {days}"
+
+#, python-brace-format
+msgid "Every {n} years on {date}"
+msgstr "Alle {n} Jahre am {date}"
+
+msgid "Expand only a single explicit series over a bounded, church-local window."
+msgstr "Erweitern Sie nur eine einzige explizite Serie über ein begrenztes, kirchennahes Fenster."
+
+msgid "Explicit absences"
+msgstr "Ausdrückliche Abwesenheiten"
+
+msgid "Explicit absences at the last three actual meetings. Choose a Bible study series."
+msgstr "Ausdrückliche Abwesenheiten bei den letzten drei Treffen. Wählen Sie eine Bibelstudienreihe."
+
+msgid "External delivery is disabled in demo workspaces"
+msgstr "Externe Lieferung ist in Demo-Arbeitsbereichen deaktiviert"
+
+msgid "Final service plan updated"
+msgstr "Endgültiger Serviceplan aktualisiert"
+
+msgid "Find people who are not currently in a particular group or automatic ministry container. Choose the group before running."
+msgstr "Suchen Sie Personen, die sich derzeit nicht in einer bestimmten Gruppe oder einem automatischen Dienstcontainer befinden. Wählen Sie die Gruppe aus, bevor Sie laufen."
+
+msgid "First-time guests"
+msgstr "Erstbesucher"
+
+msgid "First-time visitors"
+msgstr "Erstbesucher"
+
+msgid "First-time visitors needing follow-up"
+msgstr "Erstbesucher benötigen Follow-up"
+
+msgid "Flocki · Roster assignment"
+msgstr "Flocki · Diensteinteilung"
+
+msgid "Flocki: "
+msgstr "Flocki:"
+
+msgid "Flow"
+msgstr "Durchfluss"
+
+msgid "Flow bottlenecks"
+msgstr "Durchflussengpässe"
+
+msgid "For the intended recipient only. Please do not print, copy, or forward this booklet."
+msgstr "Nur für die vorgesehene Person. Bitte dieses Heft nicht ausdrucken, kopieren oder weiterleiten."
+
+msgid "Former team"
+msgstr "Ehemaliges Team"
+
+msgid "Fri"
+msgstr "Fr"
+
+msgid "Friday"
+msgstr "Freitag"
+
+msgid "Group"
+msgstr "Gruppe"
+
+msgid "Has active enrollment"
+msgstr "Aktive Einschreibung"
+
+msgid "Has any recorded flow enrollment"
+msgstr "Hat eine erfasste Stromgrößeneinbuchung"
+
+msgid "Has overdue follow-up"
+msgstr "Hat überfällig Follow-up"
+
+msgid "Helvetica"
+msgstr "Helvetica"
+
+msgid "INTERVAL '1 day'"
+msgstr "INTERVAL '1 Tag'"
+
+msgid "INTERVAL '2 hours'"
+msgstr "INTERVAL '2 Stunden'"
+
+msgid "Inconsistent room count"
+msgstr "Inkonsistente Zimmerzahl"
+
+msgid "Insufficient named-register evidence for a no-recorded-presence conclusion."
+msgstr "Unzureichende Named-Register-Beweise für eine Schlussfolgerung ohne Aufzeichnung der Präsenz."
+
+msgid "Invalid character"
+msgstr "Invaliditätszeichen"
+
+msgid "Invalid first-visit identity"
+msgstr "Ungültige First-Visit-Identität"
+
+msgid "Invalid frozen register"
+msgstr "Ungültiges eingefrorenes Register"
+
+msgid "Invalid register"
+msgstr "Invaliditätsregister"
+
+msgid "Invalid register extra"
+msgstr "Invaliditätsregister extra"
+
+msgid "Invalid register extras"
+msgstr "Extras für ungültige Register"
+
+msgid "Invalid totals"
+msgstr "Ungültige Gesamtsummen"
+
+msgid "Key"
+msgstr "Tonart"
+
+msgid "Known minimum is not added to room headcount. Room headcount is shown only if explicitly recorded."
+msgstr "Bekanntes Minimum wird nicht zur Zimmerzahl hinzugerechnet, sondern nur dann, wenn die Zimmerzahl explizit erfasst wird."
+
+msgid "Last"
+msgstr "Letzter"
+
+msgid "Last recorded presence in window"
+msgstr "Letzte aufgezeichnete Präsenz im Fenster"
+
+msgid "Last updated (UTC)"
+msgstr "Zuletzt aktualisiert (UTC)"
+
+msgid "Left column"
+msgstr "linke Spalte"
+
+msgid "Legacy open tasks without recorded column-entry time."
+msgstr "Legacy offene Aufgaben ohne aufgezeichnete Spalteneingabezeit."
+
+msgid "Legacy task column ages may be unknown. Blank ages are not counted as stuck tasks."
+msgstr "Legacy Task Column Alter können unbekannt sein, Leeralter werden nicht als festgefahrene Tasks gezählt."
+
+msgid "Lifecycle status"
+msgstr "Lebenszyklusstatus"
+
+msgid "Manage email preferences or unsubscribe"
+msgstr "E-Mail-Einstellungen verwalten oder abmelden"
+
+msgid "Meeting date"
+msgstr "Sitzungstermin"
+
+msgid "Member"
+msgstr "Mitglied"
+
+msgid "Membership"
+msgstr "Mitgliedschaft"
+
+msgid "Membership status"
+msgstr "Status der Mitgliedschaft"
+
+msgid "Ministry"
+msgstr "Dienstbereich"
+
+msgid "Ministry Tasks"
+msgstr "Dienstaufgaben"
+
+msgid "Ministry roster"
+msgstr "Dienstplan"
+
+msgid "Ministry task entered a column"
+msgstr "Dienstaufgabe in eine Spalte verschoben"
+
+msgid "Ministry task left a column"
+msgstr "Dienstaufgabe hat eine Spalte verlassen"
+
+msgid "Missing attendance scope"
+msgstr "Fehlender Anwesenheitsumfang"
+
+msgid "Mon"
+msgstr "Mo"
+
+msgid "Monday"
+msgstr "Montag"
+
+#, python-brace-format
+msgid "Monthly on the {day}"
+msgstr "Monatlich am {day}"
+
+msgid "More details in Flocki."
+msgstr "Mehr Details zu Flocki."
+
+msgid "Name"
+msgstr "Name"
+
+msgid "Named presences"
+msgstr "Benannte Präsenzen"
+
+msgid "Narrow your report to fewer than 5,000 rows before exporting"
+msgstr "Engen Sie Ihren Bericht auf weniger als 5.000 Zeilen vor dem Export"
+
+msgid "Native async Slack delivery for generic, catalogue-defined notices."
+msgstr "Native async Slack Lieferung für generische, katalogdefinierte Mitteilungen."
+
+msgid "Network delivery must release the database session before sending"
+msgstr "Die Netzwerkbereitstellung muss die Datenbanksitzung vor dem Senden freigeben"
+
+msgid "New Flocki notification"
+msgstr "Neue Flocki-Meldung"
+
+msgid "New access role"
+msgstr "Neue Zugangsrolle"
+
+msgid "New calendar event"
+msgstr "Neues Kalenderereignis"
+
+msgid "New group"
+msgstr "Neue Gruppe"
+
+msgid "New household"
+msgstr "Neuer Haushalt"
+
+msgid "New ministry"
+msgstr "Neues Dienstbereich"
+
+msgid "New person record"
+msgstr "Datensatz für neue Personen"
+
+msgid "New sermon"
+msgstr "Neue Predigt"
+
+msgid "New service"
+msgstr "Neuer Dienst"
+
+msgid "New service template"
+msgstr "Neues Service-Template"
+
+msgid "New song"
+msgstr "Neuer Song"
+
+msgid "No recorded attendance in the selected 42-day window; requires adequate named registers."
+msgstr "Keine aufgezeichnete Teilnahme im ausgewählten 42-Tage-Fenster; erfordert angemessene benannte Register."
+
+msgid "No recorded presence"
+msgstr "Keine aufgezeichnete Präsenz"
+
+msgid "No recorded presence is not proof of absence. Room totals and unidentified visitors are not person evidence."
+msgstr "Keine aufgezeichnete Anwesenheit ist kein Abwesenheitsnachweis, Zimmersummen und nicht identifizierte Besucher sind kein Personenbeweis."
+
+msgid "Notes"
+msgstr "Notizen"
+
+msgid "Notification section not available"
+msgstr "Meldeabschnitt nicht verfügbar"
+
+msgid "Notifications"
+msgstr "Meldungen"
+
+msgid "Once-off"
+msgstr "Einmalig"
+
+msgid "One row per Person linked to an explicit first-time visit"
+msgstr "Eine Zeile pro Person, die mit einem expliziten Erstbesuch verknüpft ist"
+
+msgid "One row per active directory person"
+msgstr "Eine Zeile pro Active Directory Person"
+
+msgid "One row per actual attendance-enabled meeting"
+msgstr "Eine Zeile pro tatsächlicher Anwesenheitssitzung"
+
+msgid "One row per eligible person in the selected series"
+msgstr "Eine Zeile pro berechtigter Person in der ausgewählten Serie"
+
+msgid "One row per flow enrollment"
+msgstr "Eine Zeile pro Zuflusseintragung"
+
+msgid "One row per person with an active flow waiting more than 14 days. Add flow and step conditions to the same enrollment."
+msgstr "Eine Zeile pro Person mit einem aktiven Fluss, der länger als 14 Tage wartet. Fügen Sie Fluss- und Schrittbedingungen zur gleichen Einschreibung hinzu."
+
+msgid "One row per task in accessible boards"
+msgstr "Eine Zeile pro Aufgabe in barrierefreien Boards"
+
+msgid "Only explicit catalogue fields can be interpolated. Never evaluate template code."
+msgstr "Es können nur explizite Katalogfelder interpoliert werden."
+
+msgid "Only explicitly flagged first visits with a verified linked Person are listed. Anonymous and unlinked guests are excluded; first visit means recorded in this selected window."
+msgstr "Es werden nur explizit gekennzeichnete Erstbesuche mit einer verifizierten verknüpften Person aufgeführt. Anonyme und nicht verknüpfte Gäste sind ausgeschlossen; Erstbesuch bedeutet in diesem ausgewählten Fenster aufgezeichnet."
+
+msgid "Only verified, explicitly marked first visits; never identify anonymous guests."
+msgstr "Nur verifizierte, explizit markierte erste Besuche; nie anonyme Gäste identifizieren."
+
+msgid "Open in Flocki"
+msgstr "In Flocki öffnen"
+
+msgid "Open tasks grouped by assigned person."
+msgstr "Offene Aufgaben, gruppiert nach zugewiesener Person."
+
+msgid "Open tasks in their current column for more than 14 days."
+msgstr "Öffnen Sie Aufgaben in der aktuellen Spalte für mehr als 14 Tage."
+
+msgid "Open tasks past their due date."
+msgstr "Offene Aufgaben nach ihrem Fälligkeitsdatum."
+
+msgid "Overdue"
+msgstr "Überfällig"
+
+msgid "Overdue follow-ups"
+msgstr "Überfällige Follow-ups"
+
+msgid "Overdue ministry tasks"
+msgstr "Überfällige Aufgaben des Dienstbereichs"
+
+msgid "Passage"
+msgstr "Durchfahrt"
+
+msgid "People"
+msgstr "Personen"
+
+msgid "People Flow step completed"
+msgstr "People Flow-Schritt abgeschlossen"
+
+msgid "People Flow step entered"
+msgstr "People Flow-Schritt eingegeben"
+
+msgid "People Flow task assigned"
+msgstr "People Flow Task zugewiesen"
+
+msgid "People Flow task completed"
+msgstr "People Flow-Aufgabe abgeschlossen"
+
+msgid "People Flow task moved"
+msgstr "People Flow-Aufgabe verschoben"
+
+msgid "People Flows"
+msgstr "Betreuungsabläufe"
+
+msgid "People directory"
+msgstr "Personenverzeichnis"
+
+msgid "People not in a selected group"
+msgstr "Personen nicht in einer ausgewählten Gruppe"
+
+msgid "People stuck in a flow"
+msgstr "Menschen, die in einem Flow stecken"
+
+msgid "People waiting for follow-up"
+msgstr "Menschen warten auf Follow-up"
+
+msgid "People with no recorded presence and an overdue active People Flow."
+msgstr "Menschen ohne aufgezeichnete Präsenz und überfälliger aktiver People Flow."
+
+msgid "Permanent configuration, audience, or Slack request failure."
+msgstr "Permanente Konfiguration, Audience oder Slack Request fehlgeschlagen."
+
+msgid "Permission-filtered, typed dataset registry with explicit row grain."
+msgstr "Erlaubnisgefiltertes, typisiertes Dataset-Register mit explizitem Zeilenkorn."
+
+msgid "Person"
+msgstr "Person"
+
+msgid "Person added"
+msgstr "Hinzugefügte Person"
+
+msgid "Person entered a People Flow"
+msgstr "Person trat in einen People Flow ein"
+
+msgid "Preacher"
+msgstr "Preacher"
+
+msgid "Private Telegram roster invitations and verified callback replies."
+msgstr "Private Telegram-Dienstplan-Einladungen und verifizierte Rückrufantworten."
+
+msgid "Private, on-demand reports; a saved definition never grants source access."
+msgstr "Private, On-Demand-Berichte; eine gespeicherte Definition gewährt niemals den Zugriff auf die Quelle."
+
+msgid "Published register contains unknown marks"
+msgstr "Veröffentlichtes Register enthält unbekannte Markierungen"
+
+msgid "Read model of published register evidence. Never infer absence from silence."
+msgstr "Lesen Sie das Modell der veröffentlichten Registernachweise."
+
+msgid "Receive emails from matching church rules."
+msgstr "Erhalten Sie E-Mails von passenden Kirchenregeln."
+
+msgid "Recorded"
+msgstr "Gespeichert"
+
+msgid "Recorded first-visit date"
+msgstr "Datum des Erstbesuchs"
+
+msgid "Recorded known minimum"
+msgstr "Registriertes bekanntes Minimum"
+
+msgid "Recorded presences"
+msgstr "Aufgezeichnete Präsenzen"
+
+msgid "Recorded room headcount"
+msgstr "Aufgezeichnete Mitarbeiterzahl im Zimmer"
+
+msgid "Register status"
+msgstr "Registerstatus"
+
+msgid "Registered date"
+msgstr "Registriertes Datum"
+
+msgid "Remove an old report before creating another"
+msgstr "Entfernen Sie einen alten Bericht, bevor Sie einen anderen erstellen"
+
+msgid "Repeats"
+msgstr "Wiederholungen"
+
+msgid "Replace one occurrence's projection atomically with the source write."
+msgstr "Ersetzen Sie die Projektion eines Ereignisses atomar mit dem Quellschreiben."
+
+msgid "Reply from your private chat with the bot."
+msgstr "Antworten sie aus ihrem privaten chat mit dem bot."
+
+msgid "Report changed. Reload before saving."
+msgstr "Bericht geändert. Vor dem Speichern erneut laden."
+
+msgid "Report could not complete. Try a narrower report."
+msgstr "Der Bericht konnte nicht vervollständigt werden. Versuchen Sie einen engeren Bericht."
+
+msgid "Report preview expired or changed. Run it again."
+msgstr "Die Vorschau des Berichts ist abgelaufen oder geändert. Führen Sie sie erneut aus."
+
+msgid "Report unavailable"
+msgstr "Bericht nicht verfügbar"
+
+msgid "Reporting permission required"
+msgstr "Meldeerlaubnis erforderlich"
+
+msgid "Reports"
+msgstr "Berichte"
+
+msgid "Reports are busy. Try again shortly."
+msgstr "Die Berichte sind voll. Versuchen Sie es gleich noch einmal."
+
+msgid "Resolve Telegram destinations and skip reasons for the shared dispatcher."
+msgstr "Lösen Sie Telegrammziele und überspringen Sie Gründe für den freigegebenen Dispatcher."
+
+msgid "Retry-After"
+msgstr "Nach dem Wiederholen"
+
+msgid "Return allowlisted details; callers must authorize private recipients."
+msgstr "Rückgabe erlaubte details; anrufer müssen private empfänger autorisieren."
+
+msgid "Review ministry membership"
+msgstr "Mitgliedschaft im Dienstbereich prüfen"
+
+msgid "Review service leader"
+msgstr "Review Service Leader"
+
+msgid "Roster coverage requested"
+msgstr "Dienstplan-Abdeckung beantragt"
+
+msgid "Roster invitations require a direct message"
+msgstr "Dienstplan-Einladungen erfordern eine direkte Nachricht"
+
+msgid "Run the report before requesting another page."
+msgstr "Führen Sie den Bericht aus, bevor Sie eine andere Seite anfordern."
+
+msgid "Running order"
+msgstr "Ablauf"
+
+msgid "SET LOCAL statement_timeout = '8000ms'"
+msgstr "SET LOCAL statement_timeout = '8000ms'"
+
+msgid "Sat"
+msgstr "Sa"
+
+msgid "Saturday"
+msgstr "Samstag"
+
+msgid "Schedule changed"
+msgstr "Zeitplan geändert"
+
+msgid "Seed stable catalogue keys idempotently; rules survive changes to labels."
+msgstr "Seed stabile Katalogschlüssel idempotently; Regeln überleben Änderungen an Etiketten."
+
+msgid "Series"
+msgstr "Reihe"
+
+msgid "Sermon"
+msgstr "Predigt"
+
+msgid "Sermon created"
+msgstr "Predigt geschaffen"
+
+msgid "Sermon ready to share"
+msgstr "Predigt bereit zum Teilen"
+
+msgid "Service"
+msgstr "Gottesdienst"
+
+msgid "Service leader"
+msgstr "Gottesdienstleitung"
+
+msgid "Service leader · "
+msgstr "Serviceleiter ·"
+
+msgid "Service plan marked final"
+msgstr "Gottesdienstablauf abgeschlossen"
+
+msgid "Shared attempt budgets and suppression checks for tests and rule deliveries."
+msgstr "Gemeinsame Versuchsbudgets und Unterdrückungsüberprüfungen für Tests und Regellieferungen."
+
+msgid "Sign in to Flocki to view this activity or request access."
+msgstr "Melden Sie sich bei Flocki an, um diese Aktivität anzuzeigen oder den Zugriff anzufordern."
+
+msgid "Single-recipient roster invitations delivered by the existing async dispatcher."
+msgstr "Einzelne empfänger-listeneinladungen, die vom bestehenden async-dispatcher geliefert werden."
+
+msgid "Slack channel contains unapproved members"
+msgstr "Slack-Kanal enthält nicht genehmigte Mitglieder"
+
+msgid "Slack channel is unavailable or unsafe"
+msgstr "Slack-Kanal ist nicht verfügbar oder unsicher"
+
+msgid "Slack channel membership could not be verified"
+msgstr "Slack-Kanal-Mitgliedschaft konnte nicht verifiziert werden"
+
+msgid "Slack credentials are invalid"
+msgstr "Slack Anmeldeinformationen sind ungültig"
+
+msgid "Slack credentials are unavailable"
+msgstr "Slack Anmeldeinformationen sind nicht verfügbar"
+
+msgid "Slack delivery is disabled or the channel is invalid"
+msgstr "Slack-Lieferung ist deaktiviert oder der Kanal ist ungültig"
+
+msgid "Slack delivery temporarily unavailable"
+msgstr "Slack-Lieferung vorübergehend nicht verfügbar"
+
+msgid "Slack has no verified audience"
+msgstr "Slack hat kein verifiziertes Publikum"
+
+msgid "Slack rejected the request"
+msgstr "Slack lehnte den Antrag ab"
+
+msgid "Stable event names and deliberately small, transactional envelopes."
+msgstr "Stabile Ereignisnamen und bewusst kleine, transaktionale Umschläge."
+
+msgid "Status"
+msgstr "Status"
+
+msgid "Step"
+msgstr "Schritt"
+
+msgid "Subscribe to remove this email exclusion."
+msgstr "Abonnieren Sie, um diesen E-Mail-Ausschluss zu entfernen."
+
+msgid "Sun"
+msgstr "So"
+
+msgid "Sunday"
+msgstr "Sonntag"
+
+msgid "Sunday attendance follow-up"
+msgstr "Follow-up für die Teilnahme am Sonntag"
+
+msgid "Task"
+msgstr "Aufgabe"
+
+msgid "Task instructions"
+msgstr "Aufgabenanweisungen"
+
+msgid "Task workload"
+msgstr "Task Workload"
+
+msgid "Tasks stuck in progress"
+msgstr "In Arbeit befindliche Aufgaben"
+
+msgid "Tasks with unknown column age"
+msgstr "Aufgaben mit unbekanntem Spaltenalter"
+
+msgid "Telegram credentials were rejected"
+msgstr "Telegramm-Zugangsdaten wurden abgelehnt"
+
+msgid "Telegram is disabled."
+msgstr "Telegramm ist deaktiviert."
+
+msgid "Telegram is unavailable in this workspace."
+msgstr "Telegramm ist in diesem Arbeitsbereich nicht verfügbar."
+
+msgid "Tentative"
+msgstr "Vorläufig"
+
+msgid "Tentatively accept"
+msgstr "Vorläufig zusagen"
+
+msgid "The booklet exceeds "
+msgstr "Das Booklet übertrifft"
+
+msgid "The recent confirmed absence sequence is incomplete."
+msgstr "Die kürzlich bestätigte Abwesenheitssequenz ist unvollständig."
+
+msgid "Theme"
+msgstr "Thema"
+
+msgid "This assignment changed. Use the latest invitation."
+msgstr "Diese Aufgabe hat sich geändert. Verwenden Sie die letzte Einladung."
+
+msgid "This assignment is no longer available."
+msgstr "Diese Zuordnung ist nicht mehr verfügbar."
+
+msgid "This invitation has expired."
+msgstr "Diese Einladung ist abgelaufen."
+
+msgid "This invitation is no longer available."
+msgstr "Diese Einladung ist nicht mehr verfügbar."
+
+msgid "This reply could not be verified."
+msgstr "Diese Antwort konnte nicht überprüft werden."
+
+msgid "This report cannot be exported"
+msgstr "Dieser Bericht kann nicht exportiert werden"
+
+msgid "Thu"
+msgstr "Do"
+
+msgid "Thursday"
+msgstr "Donnerstag"
+
+msgid "Title"
+msgstr "Titel"
+
+msgid "Too many attendance occurrences. Choose a shorter time window."
+msgstr "Zu viele Anwesenheiten. Wählen Sie ein kürzeres Zeitfenster."
+
+msgid "Tue"
+msgstr "Di"
+
+msgid "Tuesday"
+msgstr "Dienstag"
+
+msgid "Type"
+msgstr "Typ"
+
+msgid "Unavailable attendance scope"
+msgstr "Nicht verfügbarer Anwesenheitsumfang"
+
+msgid "Unavailable dataset"
+msgstr "Nicht verfügbarer Datensatz"
+
+msgid "Undo a reservation when a definite send failure did not consume it."
+msgstr "Eine Reservierung rückgängig machen, wenn ein bestimmter Sendefehler sie nicht verbraucht hat."
+
+msgid "Unknown email variable"
+msgstr "Unbekannte E-Mail-Variable"
+
+msgid "Unknown person"
+msgstr "Unbekannte Person"
+
+msgid "Unknown visitor"
+msgstr "Unbekannter Besucher"
+
+msgid "Untitled sermon"
+msgstr "Titellose Predigt"
+
+msgid "Usable named registers"
+msgstr "Benutzbare Namensregister"
+
+msgid "Use double braces around each variable"
+msgstr "Verwenden Sie doppelte Klammern um jede Variable"
+
+msgid "Validate source identity/mark shape without copying names or notes."
+msgstr "Validieren Sie die Quellidentität/Markierungsform, ohne Namen oder Notizen zu kopieren."
+
+msgid "Verified linked people explicitly marked first-time visitors, with no recorded non-draft flow enrollment. Choose an event series."
+msgstr "Verifizierte verknüpfte Personen haben die Erstbesucher ausdrücklich markiert, ohne dass eine Nicht-Entwurfs-Flow-Einschreibung aufgezeichnet wurde."
+
+msgid "Wed"
+msgstr "Mi"
+
+msgid "Wednesday"
+msgstr "Mittwoch"
+
+#, python-brace-format
+msgid "Weekly on {days}"
+msgstr "Wöchentlich · {days}"
+
+msgid "When"
+msgstr "Zeitpunkt"
+
+msgid "Worship team"
+msgstr "Lobpreisteam"
+
+#, python-brace-format
+msgid "Yearly on {date}"
+msgstr "Jährlich am {date}"
+
+msgid "You do not have access to this report dataset"
+msgstr "Sie haben keinen Zugriff auf diesen Berichtsdatensatz"
+
+msgid "You have a new notification"
+msgstr "Sie haben eine neue Benachrichtigung"
+
+msgid "You were added to a group"
+msgstr "Du wurdest einer Gruppe hinzugefügt"
+
+msgid "Your reply"
+msgstr "Deine Antwort"
+
+msgid "You’re no longer scheduled"
+msgstr "Du bist nicht mehr eingeteilt"
+
+msgid "You’re on the roster"
+msgstr "Du bist zum Dienst eingeteilt"
+
+msgid "at"
+msgstr "um"
+
+msgid "every month"
+msgstr "jeden Monat"
+
+#, python-brace-format
+msgid "every {n} months"
+msgstr "alle {n} Monate"
+
+msgid "last"
+msgstr "letzter"
+
+#, python-brace-format
+msgid "{positions} {days} of {every}"
+msgstr "{every} · {positions} {days}"

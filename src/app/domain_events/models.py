@@ -66,6 +66,7 @@ class DomainEvent(Base):
 
 class Delivery(Base):
     __tablename__ = "domain_notification_deliveries"
+    delivery_locale = Column(String(16))
     id = Column(Integer, primary_key=True)
     event_id = Column(Integer, ForeignKey("domain_events.id", ondelete="CASCADE"), nullable=False)
     rule_id = Column(Integer)

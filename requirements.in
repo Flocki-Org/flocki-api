@@ -1,4 +1,5 @@
 fastapi
+babel
 uvicorn
 pydantic[email]
 pydantic-settings

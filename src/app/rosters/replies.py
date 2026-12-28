@@ -10,6 +10,7 @@ from sqlalchemy import delete, or_, select, tuple_
 from src.app.departments.models.database.models import Department
 from src.app.departments.organisation import group_ids, group_members, member_ids
 from src.app.groups.models.database.models import Group, GroupMembership
+from src.app.i18n import MessageError
 from src.app.notifications.models import Notice, now
 from src.app.people.models.database.models import Person
 from src.app.people_flows.service import live, label
@@ -213,10 +214,10 @@ def record(db, slot, pid, choice, *, source=None, commit=True):
 def signed_in_reply(service, actor, slot_id, data):
     context = current(service, slot_id, actor.person_id, lock=True)
     if not context:
-        raise HTTPException(404, "Assignment unavailable")
+        raise MessageError(404, "roster.assignment_unavailable", "Assignment unavailable")
     slot, person, details = context
     if slot.revision != data.revision or details["date"] != data.date or details["time"] != data.time:
-        raise HTTPException(409, "The assignment changed. Refresh your assignments.")
+        raise MessageError(409, "roster.assignment_changed", "The assignment changed. Refresh your assignments.")
     return record(service.dao.db, slot, person.id, data.response)
 
 
@@ -232,7 +233,7 @@ def invitation(service, data, *, save=False):
     ids = db.execute(select(DutyReply.assignment_id, DutyReply.person_id).where(
         DutyReply.token_hash == digest, DutyReply.response.is_(None))).first()
     context = current(service, *ids, lock=save) if ids else None
-    invalid = HTTPException(410, "This invitation has been used or is no longer available.")
+    invalid = MessageError(410, "roster.invitation_unavailable", "This invitation has been used or is no longer available.")
     if not context:
         raise invalid
     slot, person, details = context
@@ -242,7 +243,7 @@ def invitation(service, data, *, save=False):
             or not destination_matches(db, person, reply)):
         raise invalid
     if not save:
-        return details
+        return {**details, "display_locale": reply.delivery_locale} if reply.delivery_locale else details
     if details["date"] != data.date or details["time"] != data.time:
-        raise HTTPException(409, "The schedule changed. Review it before confirming.")
+        raise MessageError(409, "roster.invitation_changed", "The schedule changed. Review it before confirming.")
     return record(db, slot, person.id, data.response)

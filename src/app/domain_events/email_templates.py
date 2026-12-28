@@ -4,6 +4,7 @@ from html import escape
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from src.app.i18n import tr, date_label
 from src.app.domain_events.email_transport import EmailBlocked, Message, address
 from src.app.domain_events.registry import CATALOG
 
@@ -69,8 +70,8 @@ def context(db, user, event, detail, recipient):
     values = {
         "recipient.name": " ".join(filter(None, (first, last))),
         "recipient.firstName": first, "recipient.email": recipient,
-        "event.label": CATALOG[event.event_type].label,
-        "event.date": event.created_at.strftime("%d %b %Y"),
+        "event.label": tr(CATALOG[event.event_type].label),
+        "event.date": date_label(event.created_at, "%d %b %Y", "medium"),
     }
     kind = CATALOG[event.event_type].target_type
     if kind == "sermon":
@@ -109,7 +110,7 @@ def render(template, values, recipient, link, *, activity_details=""):
     existing = "\n".join((subject, heading, body, footer))
     missing = [line for line in activity_details.splitlines() if line and line not in existing]
     if missing:
-        body += "\n\n## Activity details\n" + "\n".join(missing)
+        body += "\n\n## " + tr("Activity details") + "\n" + "\n".join(missing)
     if not subject or sum(map(len, (heading, body, footer, button))) > 30000:
         raise EmailBlocked()
     text = f"{heading}\n\n{body}\n\n{button}: {link}\n\n{footer}".strip()
@@ -161,10 +162,10 @@ def prepare(db, rule, event, job, link):
         # variables may contain information beyond the approved summary.
         from src.app.domain_events.content import safe_summary
         summary = safe_summary(db, event)
-        label = CATALOG[event.event_type].label
-        generic = TemplateInput(name="Activity summary", subject=label if summary else "New Flocki notification",
-                                heading=label if summary else "You have a new notification",
-                                body="Sign in to Flocki to view this activity or request access.")
+        label = tr(CATALOG[event.event_type].label)
+        generic = TemplateInput(name="Activity summary", button=tr("Open in Flocki"), subject=label if summary else tr("New Flocki notification"),
+                                heading=label if summary else tr("You have a new notification"),
+                                body=tr("Sign in to Flocki to view this activity or request access."))
         return render(generic, {}, recipient, link, activity_details=summary or "")
     from src.app.domain_events.content import details
     values = context(db, user, event, detail, recipient)

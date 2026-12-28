@@ -104,6 +104,7 @@ async def send_notice(
     approved Slack route. An uncertain network result is safe to retry but may
     have been accepted by Slack before the response was lost.
     """
+    from src.app.i18n import tr
     from src.app.tenancy.context import current_tenant
 
     tenant = current_tenant()
@@ -162,7 +163,7 @@ async def send_notice(
             elif direct_message and open_link:
                 payload["blocks"] = [
                     {"type": "section", "text": {"type": "plain_text", "text": payload["text"]}},
-                    {"type": "section", "text": {"type": "mrkdwn", "text": f"<{open_link}|Open in Flocki>"}},
+                    {"type": "section", "text": {"type": "mrkdwn", "text": f"<{open_link}|{tr('Open in Flocki')}>"}},
                 ]
             posted = await _call(client, "chat.postMessage", payload=payload)
             return posted.get("ts") if isinstance(posted, dict) else None

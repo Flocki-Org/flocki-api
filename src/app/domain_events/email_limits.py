@@ -5,6 +5,7 @@ import os
 from sqlalchemy.dialects.postgresql import insert as postgres
 from sqlalchemy.dialects.sqlite import insert as sqlite
 
+from src.app.i18n import tr
 from src.app.domain_events.models import EmailCounter, EmailSuppression
 from src.app.notifications.models import now
 
@@ -74,7 +75,7 @@ def with_unsubscribe(message, user_id, group_id=None):
     payload = f"{user_id}:{digest(message.recipient)}:{group_id or 0}".encode()
     token = unsubscribe_cipher().encrypt(payload).decode()
     url = f"{origin}/unsubscribe#{token}"
-    label = "Manage email preferences or unsubscribe"
+    label = tr("Manage email preferences or unsubscribe")
     footer = (f'<p style="text-align:center;font:14px Arial,sans-serif">'
               f'<a style="color:#475569" href="{escape(url)}">{label}</a></p>')
     return replace(message, text=f"{message.text}\\n\\n{label}: {url}",

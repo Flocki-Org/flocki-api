@@ -14,6 +14,7 @@ import uvicorn
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from src.app.i18n import LanguageMiddleware, MessageError, message_error_response
 from src.app import geocoding
 from src.app.venues import router as venue_routes
 from src.app.access import directory as access_directory, router as access_router
@@ -249,6 +250,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_exception_handler(MessageError, message_error_response)
+app.add_middleware(LanguageMiddleware)
 app.add_middleware(TenantGatewayMiddleware)
 
 

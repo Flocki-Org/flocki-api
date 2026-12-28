@@ -7,6 +7,7 @@ Operational service/sermon details and public calendar summaries may also be
 sent to a configured direct recipient without record access. Personal
 activities and non-public calendar details require current record access.
 """
+from src.app.i18n import tr, date_label as local_date
 from src.app.domain_events.registry import CATALOG
 
 GENERIC = "You have a new notification"
@@ -25,7 +26,7 @@ def bounded(lines, limit=MAX_DETAIL):
     used = 0
     for line in filter(None, lines):
         if used + len(line) + 1 > limit - 32:
-            result.append("More details in Flocki.")
+            result.append(tr("More details in Flocki."))
             break
         result.append(line)
         used += len(line) + 1
@@ -34,7 +35,7 @@ def bounded(lines, limit=MAX_DETAIL):
 
 def field(label, value, limit=300):
     value = clean(value, limit)
-    return f"{label}: {value}" if value else ""
+    return f"{tr(label)}: {value}" if value else ""
 
 
 def name(db, person_id, fallback=None):
@@ -44,11 +45,11 @@ def name(db, person_id, fallback=None):
 
 
 def date_label(day):
-    return day.strftime("%a, %d %b %Y") if day else ""
+    return local_date(day, "%a, %d %b %Y", "medium") if day else ""
 
 
 def schedule(day, start, end, all_day=False):
-    times = "All day" if all_day else "–".join(t.strftime("%H:%M") for t in (start, end) if t)
+    times = tr("All day") if all_day else "–".join(t.strftime("%H:%M") for t in (start, end) if t)
     return " · ".join(filter(None, (date_label(day), times)))
 
 
@@ -73,12 +74,12 @@ def service_lines(db, occurrence):
             lines.extend([field("Sermon", item.title), field("Passage", item.scripture_reference),
                           field("Preacher", item.person_display_name or item.person_name)])
     if plan.roster_duties:
-        lines.append("Ministry roster")
+        lines.append(tr("Ministry roster"))
         for duty in plan.roster_duties:
             lines.append(" · ".join(filter(None, (clean(duty.ministry, 100), clean(duty.label, 100),
                                                     clean(duty.person_name, 150)))))
     if plan.items:
-        lines.append("Running order")
+        lines.append(tr("Running order"))
     last_section = None
     for item in plan.items:
         if item.section_title and item.section_title != last_section:
@@ -194,5 +195,5 @@ def recipient_details(db, user_id, event):
 def message(db, event, label, *, user_id=None, shared=False, shared_group_id=None):
     content = details(db, event, shared=True, shared_group_id=shared_group_id) if shared else recipient_details(db, user_id, event)
     if content is None or (shared and not content):
-        return GENERIC
+        return tr(GENERIC)
     return "\n".join(filter(None, (label, content)))

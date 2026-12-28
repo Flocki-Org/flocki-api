@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select, text, func
 from sqlalchemy.exc import DBAPIError
 
+from src.app.i18n import language, current, tr
 from src.app.audit.models.database.models import AuditLog
 from src.app.database import get_db
 from src.app.config import settings
@@ -55,7 +56,7 @@ def resolve(db, actor, definition, as_of):
 
 
 def template(key, title, description, dataset, columns, conditions, sort):
-    return dict(key=key, title=title, description=description, definition=dict(schema_version=1, dataset=dataset,
+    return dict(key=key, title=tr(title), description=tr(description), definition=dict(schema_version=1, dataset=dataset,
         columns=columns, filters=dict(logic="all", children=[dict(field=f, op=o, value=v) for f,o,v in conditions]),
         sort=[dict(field=f, direction=d) for f,d in sort]))
 
@@ -123,7 +124,7 @@ def catalogue(db=DB, actor=Actor):
             ["task.title","task.assignee","task.ministry","task.due"],[("task.completed","eq",False)],[("task.due","asc")])
         work["definition"]["group_by"]="task.assignee_id"
         templates.append(work)
-    return dict(attendance_series=series,datasets=[dict(key=d.key, label=d.label, grain=d.grain, defaults=d.defaults,
+    return dict(attendance_series=series,datasets=[dict(key=d.key, label=tr(d.label), grain=tr(d.grain), defaults=d.defaults,
         fields=[f.metadata(key) for key,f in d.fields.items()],
         relations=[r.metadata(key) for key,r in d.relations.items()]) for d in datasets.values()],
         templates=[t for t in templates if t["definition"]["dataset"] in datasets],
@@ -168,7 +169,7 @@ def execute(db, actor, definition, limit, offset=0, as_of=None):
         columns = [dataset.fields[k].metadata(k) for k in definition.columns]
         rows = [dict(key=r["_row"], cells={key: serial(r[key]) for key in definition.columns},
                      link=f"{dataset.link}{r['_link']}"+("/tasks" if dataset.key=="tasks" else "") if dataset.link else None) for r in results[:limit]]
-        return dict(dataset=dataset.key, grain=dataset.grain, as_of=as_of.isoformat()+"Z", columns=columns,
+        return dict(dataset=dataset.key, grain=tr(dataset.grain), as_of=as_of.isoformat()+"Z", columns=columns,
                     rows=rows, summary=summary, trend=trend, next_offset=offset+limit if len(results)>limit and offset+limit <= 10000 else None,
                     warnings=(dataset.warnings or []) + (["Legacy task column ages may be unknown. Blank ages are not counted as stuck tasks."]
                         if dataset.key == "tasks" else []))
@@ -339,7 +340,7 @@ def safe_csv(value):
 
 
 @router.post("/export")
-def export(definition: Definition, db=DB, actor=Actor):
+def export(definition: Definition, db=DB, actor=Actor, translated: bool = False):
     guard(db, actor, "reports.export")
     # Export begins with the established People export boundary only. Custom
     # fields require a distinct export-policy decision and are excluded.
@@ -352,7 +353,8 @@ def export(definition: Definition, db=DB, actor=Actor):
         or non_directory_filter(definition.filters)
         or any(not item.field.startswith("person.") or item.field.startswith("person.custom.") for item in definition.sort)):
         raise HTTPException(403, "This report cannot be exported")
-    result = execute(db, actor, definition, 5000)
+    with language(current.get() if translated else "en"):
+        result = execute(db, actor, definition, 5000)
     if result["next_offset"] is not None:
         raise HTTPException(422, "Narrow your report to fewer than 5,000 rows before exporting")
     sink = io.StringIO()

@@ -4,6 +4,7 @@ from math import isfinite
 
 from pypdf import PdfReader, PdfWriter, Transformation
 from reportlab.pdfgen.canvas import Canvas
+from src.app.i18n import tr
 
 NOTICE = "For the intended recipient only. Please do not print, copy, or forward this booklet."
 PAGE = (595.28, 841.89)
@@ -21,7 +22,7 @@ def build_pdf(sources: list[bytes], title: str) -> bytes:
     stamp = Canvas(stamp_buffer, pagesize=PAGE)
     stamp.setFillGray(.25)
     stamp.setFont("Helvetica", 8)
-    stamp.drawCentredString(PAGE[0] / 2, 11, NOTICE)
+    stamp.drawCentredString(PAGE[0] / 2, 11, tr(NOTICE))
     stamp.save()
     footer = PdfReader(stamp_buffer).pages[0]
     output = PdfWriter()

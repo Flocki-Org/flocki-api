@@ -50,6 +50,8 @@ class ChurchService:
 
     def update_church(self, update_church: UpdateChurch):
         update_values = update_church.model_dump()
+        if "default_locale" not in update_church.model_fields_set:
+            update_values.pop("default_locale", None)
         try:
             update_values.pop('id')
         except:

@@ -11,6 +11,8 @@ import datetime
 from dataclasses import dataclass, field
 
 from dateutil import rrule
+from babel.lists import format_list
+from src.app.i18n import current, tr, date_label
 
 WEEKDAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
 FREQUENCIES = ("weekly", "monthly", "yearly")
@@ -151,6 +153,8 @@ def next_date(schedule: Schedule, after: datetime.date) -> datetime.date | None:
 
 
 def _join(words: list[str]) -> str:
+    if not current.get().startswith('en'):
+        return format_list(words, locale=current.get().replace('-', '_'))
     if len(words) <= 1:
         return "".join(words)
     return f"{', '.join(words[:-1])} and {words[-1]}"
@@ -159,24 +163,28 @@ def _join(words: list[str]) -> str:
 def describe(schedule: Schedule) -> str:
     """A short human label, for example '1st and 3rd Monday of every month'."""
     if not schedule.is_recurring:
-        return "Once-off"
-    days = _join([_DAY_NAMES[day] for day in schedule.weekdays])
+        return tr("Once-off")
+    days = _join([tr(_DAY_NAMES[day]) for day in schedule.weekdays])
     every = schedule.interval
     if schedule.frequency == "weekly":
-        label = f"Weekly on {days}" if every == 1 else f"Every {every} weeks on {days}"
+        label = tr("Weekly on {days}" if every == 1 else "Every {n} weeks on {days}").format(n=every, days=days)
     elif schedule.frequency == "monthly":
-        unit = "every month" if every == 1 else f"every {every} months"
+        unit = tr("every month" if every == 1 else "every {n} months").format(n=every)
         if schedule.weekdays:
-            positions = _join([_ORDINALS[value] for value in schedule.positions])
-            label = f"{positions} {days} of {unit}"
+            positions = _join([tr(_ORDINALS[value]) for value in schedule.positions])
+            label = tr("{positions} {days} of {every}").format(positions=positions, days=days, every=unit)
         else:
             day = schedule.start_date.day
             suffix = "th" if 11 <= day % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
-            label = f"Monthly on the {day}{suffix}" if every == 1 else f"On the {day}{suffix} {unit}"
+            if current.get().startswith("en"):
+                label = f"Monthly on the {day}{suffix}" if every == 1 else f"On the {day}{suffix} {unit}"
+            else:
+                number = f"{day}." if current.get().startswith("de") else str(day)
+                label = tr("Monthly on the {day}" if every == 1 else "Every {n} months on the {day}").format(day=number, n=every)
         label = label[0].upper() + label[1:]
     else:
-        when = schedule.start_date.strftime("%-d %B")
-        label = f"Yearly on {when}" if every == 1 else f"Every {every} years on {when}"
+        when = date_label(schedule.start_date, "%-d %B", "d MMMM")
+        label = tr("Yearly on {date}" if every == 1 else "Every {n} years on {date}").format(n=every, date=when)
     if schedule.until:
-        label += f", until {schedule.until.strftime('%-d %b %Y')}"
+        label += tr(", until {date}").format(date=date_label(schedule.until, "%-d %b %Y", "medium"))
     return label
